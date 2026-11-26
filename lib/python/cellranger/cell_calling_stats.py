@@ -1,8 +1,7 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2024 10X Genomics, Inc. All rights reserved.
 #
 """Helper statistical methods for cell calling."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -11,7 +10,6 @@ import numpy as np
 from scipy.special import gammaln
 
 if TYPE_CHECKING:
-
     from cellranger.matrix import CountMatrixView
 
 # Pre-seed the RNG on package import

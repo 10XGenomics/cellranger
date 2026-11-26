@@ -33,7 +33,7 @@ stage CELL_TYPING_MULTIPLEXER(
 """
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.disable_cloud_cell_types:
         outs.cas_success = args.cloud_cas_success
         outs.disable_cas_ws = args.cloud_disable_cas_ws
@@ -72,7 +72,7 @@ def main(args, outs):
         martian.clear(outs=outs)
 
 
-def propagate_cell_type_results(cloud_cell_type_results) -> CellTypeResults:
+def propagate_cell_type_results(cloud_cell_type_results) -> CellTypeResults:  # noqa: ANN001
     """Propagate cell type results to a new struct."""
     if cloud_cell_type_results.cell_types:
         cell_types = martian.make_path("cell_types.csv").decode()

@@ -1,7 +1,7 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2015 10X Genomics, Inc. All rights reserved.
 #
+
+"""BCL run folder parsing: RunInfo.xml, bases masks, sequencer and RTA version detection."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import os
 import re
 import shutil
 import subprocess
-import xml.etree.ElementTree as etree
+import xml.etree.ElementTree as etree  # noqa: N813
 from collections.abc import Iterable
 from enum import Enum, auto, unique
 from typing import TypedDict
@@ -21,9 +21,11 @@ import martian
 
 @unique
 class Bcl2FastqVersion(Enum):
+    """Supported bcl2fastq major versions."""
+
     V2 = auto()
 
-    def __str__(self):
+    def __str__(self):  # noqa: ANN204
         # These used to be represented as old/new, preserving for error messages
         if self == Bcl2FastqVersion.V2:
             return "NEW"
@@ -33,7 +35,11 @@ class Bcl2FastqVersion(Enum):
 
 @unique
 class IlluminaSequencer(Enum):
-    iSeq = auto()
+    """Illumina sequencer models that can produce a run folder."""
+
+    # Member names preserve Illumina's official product name capitalization.
+
+    iSeq = auto()  # noqa: N815
     MiSeq = auto()
     MiSeqi100 = auto()
     HiSeq = auto()
@@ -49,7 +55,7 @@ class RTAVersionInformation:
     If the R2 needs to be reverse complemented, and what the version of the RTA software was.
     """
 
-    def __init__(self, input_path: str):
+    def __init__(self, input_path: str):  # noqa: ANN204
         """Create information about the RTA version used.
 
         Rather complicated due to all the changes in the Illumina
@@ -75,7 +81,7 @@ class RTAVersionInformation:
             )
             raise SystemExit()
 
-        tree = etree.parse(run_parameters_xml)
+        tree = etree.parse(run_parameters_xml)  # noqa: S314
 
         # TENKIT-60 NovaSeq / NovaSeqX RunParameters.xml doesn't have the "Setup" node
         root = tree.getroot()
@@ -118,8 +124,7 @@ class RTAVersionInformation:
 
             self.rta_version = rta_tag.text
             assert self.rta_version is not None
-            if self.rta_version.startswith("v"):
-                self.rta_version = self.rta_version[1:]
+            self.rta_version = self.rta_version.removeprefix("v")
 
     def log_version_info(self) -> None:
         """Logs information about the RTA version to martian."""
@@ -159,9 +164,9 @@ class RTAVersionInformation:
         ):
             # Doing a second check to try and future proof this
             # <InstrumentType>NovaSeqXPlus</InstrumentType>
-            assert (
-                self._root.find("InstrumentType").text.count("NovaSeqX") > 0
-            ), "Found `control-software` for application but couldn't confirm this was NovaSeqX"
+            assert self._root.find("InstrumentType").text.count("NovaSeqX") > 0, (
+                "Found `control-software` for application but couldn't confirm this was NovaSeqX"
+            )
             return IlluminaSequencer.NovaSeqX
         else:
             return IlluminaSequencer.Unknown
@@ -205,9 +210,9 @@ class RTAVersionInformation:
             )
             self.rc_i2 = None
         else:
-            raise RuntimeError("Invalid code path encountered.")
+            raise RuntimeError("Invalid code path encountered.")  # noqa: TRY003
 
-    def _get_rci2_from_newer_xml(self):
+    def _get_rci2_from_newer_xml(self):  # noqa: ANN202
         """Determine whether we need to RC the I2 read by parsing the XML files in the run directory.
 
         The NovaSeqX and NextSeq 1000/2000 contain that IsReverseComplement tag.   Presumably any theoretical instruments released
@@ -241,7 +246,7 @@ class RTAVersionInformation:
             raise SystemExit()
         cycles = None
         read_index = None
-        for read_index, child in enumerate(reads):
+        for read_index, child in enumerate(reads):  # noqa: B007
             read_name = child.attrib["ReadName"]
             if read_name == "Index2":
                 cycles = child.attrib["Cycles"]
@@ -254,7 +259,7 @@ class RTAVersionInformation:
         if not os.path.exists(run_info):
             martian.exit(f"Expected to find file: {run_info} but it doesn't exist.")
             raise SystemExit()
-        tree = etree.parse(run_info)
+        tree = etree.parse(run_info)  # noqa: S314
         reads = tree.getroot().find("Run").find("Reads")
         if len(reads) < read_index + 1:
             martian.exit(
@@ -277,7 +282,7 @@ class RTAVersionInformation:
         rc_txt = index2_read.attrib["IsReverseComplement"]
         return bool(rc_txt)
 
-    def check_bcl2fastq(self, hostname: str) -> tuple[Bcl2FastqVersion | str]:
+    def check_bcl2fastq(self, hostname: str) -> tuple[Bcl2FastqVersion | str]:  # noqa: RET503
         """Determine the best available bcl2fastq version to use .
 
         Will call martian.exit() with an error message if
@@ -316,13 +321,13 @@ def _get_bcl2fastq_v2(hostname: str) -> tuple[bytes, None] | tuple[None, str]:
         new_environ = dict(os.environ)
         new_environ["LD_LIBRARY_PATH"] = os.environ.get("_TENX_LD_LIBRARY_PATH", "")
         try:
-            output = subprocess.check_output(
+            output = subprocess.check_output(  # noqa: S603
                 [bcl2fastq, "--version"], env=new_environ, stderr=subprocess.STDOUT
             )
         except subprocess.CalledProcessError:
             msg = f"On machine: {hostname}, bcl2fastq does not work."
             return (None, msg)
-        for l in output.split(b"\n"):
+        for l in output.split(b"\n"):  # noqa: E741
             match = re.match(b"bcl2fastq v([0-9.]+)", l)
             if match is not None:
                 return match.groups()[0], None
@@ -336,7 +341,10 @@ def _get_bcl2fastq_v2(hostname: str) -> tuple[bytes, None] | tuple[None, str]:
         return (None, msg)
 
 
-def _detect_rc_i2_via_recipe_novaseq(flowcell_path: str, application_version) -> bool | None:
+def _detect_rc_i2_via_recipe_novaseq(
+    flowcell_path: str,
+    application_version,  # noqa: ANN001
+) -> bool | None:
     """Determine if I2 is RC by inspecting the Recipe xml file.
 
     Finds the recipe xml file given the flowcell_path. Return true if I2 is RC,
@@ -354,7 +362,7 @@ def _detect_rc_i2_via_recipe_novaseq(flowcell_path: str, application_version) ->
     run_info_xml = os.path.join(flowcell_path, "RunInfo.xml")
     if not os.path.exists(run_info_xml):
         return None
-    (_, flowcell) = load_run_info(run_info_xml)
+    _, flowcell = load_run_info(run_info_xml)
 
     recipe_file = None
 
@@ -386,7 +394,7 @@ def _old_novaseq_detect_rc_i2_from_recipe_xml(recipe_xml: str) -> bool:
     Based on a scheme from Illumina, if the "IndexPreparation-i5" or "Index2Preparation" ChemistryStep
     exists and uses the "BP14" reagent, the the I2 read is RC.
     """
-    tree = etree.parse(recipe_xml)
+    tree = etree.parse(recipe_xml)  # noqa: S314
     chem_steps = [x for x in tree.iter() if x.tag == "ChemistryStep"]
     i5_steps = [x for x in chem_steps if x.attrib.get("Description").startswith("Index")]
 
@@ -400,14 +408,14 @@ def _old_novaseq_detect_rc_i2_from_recipe_xml(recipe_xml: str) -> bool:
     return "BP14" in reagents
 
 
-def _new_novaseq_detect_rc_i2_from_recipe_xml(recipe_xml) -> bool | None:
+def _new_novaseq_detect_rc_i2_from_recipe_xml(recipe_xml) -> bool | None:  # noqa: ANN001
     """New scheme for detecting workflow mode in NovaSeq SW version 1.8.0 and above.
 
     Parse if  `<ChemistryRef Description="PETurnaround" ChemistryName="PETurnaround" />`
     comes before or after `<ReadRef Description="IndexRead i5" ReadName="IndexRead2" />`.
     If PETuraround comes after, then you're in workflow A, if it comes before IndexRead2workflow B.
     """
-    tree = etree.parse(recipe_xml)
+    tree = etree.parse(recipe_xml)  # noqa: S314
     protocol = next(x for x in tree.iter() if x.tag == "Protocol")
 
     # find the 2 key steps in the protocol list
@@ -424,7 +432,7 @@ def _new_novaseq_detect_rc_i2_from_recipe_xml(recipe_xml) -> bool | None:
 
     # Check which step comes first
     if len(index_read2) == 1 and len(turnaround) == 1:
-        if turnaround > index_read2:
+        if turnaround > index_read2:  # noqa: SIM103
             # workflow A
             return False
         else:
@@ -437,6 +445,8 @@ def _new_novaseq_detect_rc_i2_from_recipe_xml(recipe_xml) -> bool | None:
 
 
 class ReadInfo(TypedDict):
+    """A single read's metadata as parsed from RunInfo.xml."""
+
     read_length: int
     read_name: str
     index_read: bool
@@ -451,7 +461,7 @@ def load_tile_ids(run_info_xml: str) -> list[str] | None:
     FlowcellLayout attributes and do not support bcl-convert's --tiles
     filtering, so we return None for those.
     """
-    tree = etree.parse(run_info_xml)
+    tree = etree.parse(run_info_xml)  # noqa: S314
     layout = tree.getroot().find("Run").find("FlowcellLayout")
 
     tileset = layout.find("TileSet")
@@ -467,7 +477,7 @@ def load_tile_ids(run_info_xml: str) -> list[str] | None:
 
 def load_run_info(run_info_xml: str) -> tuple[list[ReadInfo], str | None]:
     """Get the read names and read lengths from the Illumina RunInfo.xml file."""
-    tree = etree.parse(run_info_xml)
+    tree = etree.parse(run_info_xml)  # noqa: S314
     reads_node = tree.getroot().find("Run").find("Reads")
     reads = reads_node.findall("Read")
 
@@ -486,7 +496,9 @@ def load_run_info(run_info_xml: str) -> tuple[list[ReadInfo], str | None]:
             read_name=(
                 "R1"
                 if idx == 0 and not is_indexed_read
-                else "R2" if idx == len(reads) - 1 and not is_indexed_read else "I" + str(idx)
+                else "R2"
+                if idx == len(reads) - 1 and not is_indexed_read
+                else "I" + str(idx)
             ),
             original_read_name="R" + str(idx + 1),
         )
@@ -527,7 +539,7 @@ def make_bases_mask_val(
     """
 
     # We will emit all reads in RunInfo.xml
-    def base_mask(read):
+    def base_mask(read):  # noqa: ANN001, ANN202
         if read["read_name"][0] == "R":
             return "Y" + str(read["read_length"])
         elif read["read_name"][0] == "I":
@@ -587,6 +599,8 @@ def get_bcl2fastq_read_type_map(
         read_info: The ReadInfo block from RunInfo.xml
         barcode_read: The ReadInfo read to use as the barcode (can be I2)
         sample_index_read: The ReadInfo read (I1, I2) to use as the sample index
+        dual_indexed: Whether the run uses dual indexing (I1 and I2 both sample indexes)
+        ignore_dual_index: Treat a dual-indexed run as single-indexed (aka --filter-single-index)
     """
     # read_names = [r["read_name"] for r in read_info]
     read_map = {}

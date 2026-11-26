@@ -1,5 +1,7 @@
-#![expect(missing_docs)]
+//! Types for logging the VDJ cell-calling filters applied to each barcode
+
 use anyhow::Result;
+use barcode::BarcodeId;
 use enclone_process::ClonotypingFilterConfig;
 use martian_derive::MartianStruct;
 use martian_filetypes::json_file::JsonFile;
@@ -7,6 +9,7 @@ use martian_filetypes::lz4_file::Lz4;
 use martian_filetypes::{LazyFileTypeIO, LazyWrite};
 use serde::{Deserialize, Serialize};
 
+/// Switches to turn on/off individual VDJ cell-calling filters
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, MartianStruct)]
 pub struct FilterSwitch {
     /// Turn on/off filters in the assembler that makes use of shared contigs to detect potential artifacts
@@ -61,23 +64,29 @@ impl From<FilterSwitch> for ClonotypingFilterConfig {
     }
 }
 
+/// A file storing the log of filters applied to each barcode
 pub type VdjFilterLogFormat = Lz4<JsonFile<Vec<FilterLogEntry>>>;
 
+/// Writes [`FilterLogEntry`] entries to a [`VdjFilterLogFormat`] file
 pub struct FilterLogger {
     writer: <VdjFilterLogFormat as LazyFileTypeIO<FilterLogEntry>>::LazyWriter,
 }
 
 impl FilterLogger {
+    /// Create a new `FilterLogger` writing to `file`
     pub fn new(file: &VdjFilterLogFormat) -> Result<Self> {
         Ok(FilterLogger {
             writer: file.lazy_writer()?,
         })
     }
+
+    /// Log a filter entry
     pub fn log(&mut self, entry: &FilterLogEntry) {
         self.writer.write_item(entry).unwrap();
     }
 }
 
+/// Copy the entries in `in_fpath` into a new filter log at `out_fpath`
 pub fn extend_filter_log(
     in_fpath: VdjFilterLogFormat,
     out_fpath: &VdjFilterLogFormat,
@@ -90,17 +99,22 @@ pub fn extend_filter_log(
     filter_logger
 }
 
+/// A logged filter-application event
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "category", content = "info")]
 #[serde(rename_all = "snake_case")]
 pub enum FilterLogEntry {
+    /// A cell-calling filter applied to a barcode
     CellCalling {
+        /// The cell barcode
         barcode: String,
+        /// The filter applied to the barcode
         filter: AsmCellFilter,
     },
 }
 
 impl FilterLogEntry {
+    /// Create a `FilterLogEntry::CellCalling` entry
     pub fn cell_calling(barcode: String, filter: AsmCellFilter) -> Self {
         FilterLogEntry::CellCalling { barcode, filter }
     }
@@ -126,16 +140,21 @@ pub enum LowConfidenceReason {
         tra_trg_igh_contigs: usize,
         trb_trd_igkl_contigs: usize,
     },
-    /// If the N50 N50 reads per UMI is more than 2, we need to observe at least 3 surviving non-solo UMIs
-    /// with a minimum of 3 reads in the barcode to be confident about the contigs.
+    /// When the N50 of per-barcode N50 reads per UMI is greater than 2, the barcode is low
+    /// confidence unless it has enough surviving nonsolo UMIs with ≥ 3 reads. That minimum is
+    /// min-assembled-umis for BCR, TCR, and denovo.
     ///
     /// - `n50_n50_rpu`: For each barcode compute N50 reads per UMI. Compute the N50 of these values
     /// - `num_umis_min_3_reads`: No. of surviving non-solo UMIs with a minimum of 3 reads
+    /// - `min_num_umis_min_3_reads`: The minimum applied to that count.
     LowUmiSupport {
         n50_n50_rpu: usize,
         num_umis_min_3_reads: usize,
+        min_num_umis_min_3_reads: usize,
     },
-    /// Junction segment is defined as 80 bases ending where the right end of a J region aligns to the contig
+    /// Contigs are low confidence when junction support is < min-junction-umis and a companion clause matches.
+    ///
+    /// The junction is the 100 bases ending where the right end of a J region aligns to the contig.
     ///
     /// - `min_junction_support_umis`: Minimum UMI support across the junction
     /// - `max_junction_support_umis`: Maximum UMI support across the junction
@@ -143,9 +162,9 @@ pub enum LowConfidenceReason {
     /// - `num_umis_min_3_reads`: No. of surviving non-solo UMIs with a minimum of 3 reads
     /// - `num_umis_min_rpu_frac_reads`: No. of surviving non-solo UMIs with a minumum of `0.05*n50_n50_rpu` reads
     ///
-    /// We flag all contigs in a barcode as low confidence if any of these conditions are met:
-    /// - max_junction_support_umis <= 1 && (num_umis_min_3_reads < 4 || total_contigs > 2)
-    /// - min_junction_support_umis <= 1 && num_umis_min_rpu_frac_reads < 3
+    /// The barcode is low confidence when either condition holds:
+    /// - max junction support < min-junction-umis and (num_umis_min_3_reads < 4 or total_contigs > 2)
+    /// - min junction support < min-junction-umis and num_umis_min_rpu_frac_reads < 3
     LowJunctionSupport {
         min_junction_support_umis: usize,
         max_junction_support_umis: usize,
@@ -160,7 +179,7 @@ pub enum LowConfidenceReason {
 #[serde(tag = "name", content = "details")]
 #[serde(rename_all = "snake_case")]
 pub enum AsmCellFilter {
-    /// In TCR or denovo mode, each barcode needs at least `param_min_num_surviving_umis` surviving
+    /// In TCR or denovo mode, each barcode needs at least min-assembled-umis surviving
     /// non-solo UMIs to be called as a cell.
     ///
     /// Definition of surviving umis.
@@ -182,9 +201,8 @@ pub enum AsmCellFilter {
         param_min_num_surviving_umis: usize,
     },
 
-    /// In BCR each barcode needs at least `param_min_num_surviving_umis` surviving
-    /// non-solo UMIs and have a total of at least `param_min_total_umis` UMIs to
-    /// be called as a cell.
+    /// In BCR each barcode needs at least min-assembled-umis surviving
+    /// non-solo UMIs and a total of at least 10 UMIs to be called as a cell.
     NotEnoughUmisBcr {
         num_surviving_umis: usize,
         param_min_num_surviving_umis: usize,
@@ -196,8 +214,9 @@ pub enum AsmCellFilter {
     /// denovo.
     NoContigWithVRegion {},
 
-    /// If a barcode has exactly one contig, and it has junction support one,
-    /// then do not call it a cell.
+    /// A barcode with exactly one good contig is not a cell when its junction support is < min-junction-umis.
+    ///
+    /// A threshold of 0 retains every such barcode.
     NotEnoughJunctionSupport {},
 
     /// Have to see a confident contig to call a cell.
@@ -317,9 +336,10 @@ pub enum AsmCellFilter {
         umis: usize,
     },
 
-    /// The barcode is not called as a cell because its overhang does not match
-    /// the overhang ids specified for this sample. Only applies to multiplexed VDJ.
-    DifferentOverhang { overhang_id: String },
+    /// The barcode is not called as a cell because its sample barcode ID does not match
+    /// the sample barcode IDs specified for this sample. Only applies to multiplexed VDJ.
+    DifferentSampleBarcode { sample_barcode_id: BarcodeId },
+
     InsertPriming {
         common_prefix_length: usize,
         contig1_name: String,
@@ -343,7 +363,7 @@ impl AsmCellFilter {
             AsmCellFilter::CommonCloneShadowSingleUmi { .. } => "COMMON_CLONE",
             AsmCellFilter::GelBeadIndel { .. } => "GB_INDEL",
             AsmCellFilter::GelBeadContamination { .. } => "GB_CONTAMINATION",
-            AsmCellFilter::DifferentOverhang { .. } => "DIFFERENT_OVERHANG",
+            AsmCellFilter::DifferentSampleBarcode { .. } => "DIFFERENT_SAMPLE_BARCODE",
             AsmCellFilter::InsertPriming { .. } => "INSERT_PRIMING",
         }
     }

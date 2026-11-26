@@ -1,11 +1,9 @@
 //! Differential Expression stage code
-#![expect(missing_docs)]
 
 use crate::io::{csv, h5};
 use crate::types::{ClusteringType, H5File};
 use anyhow::Result;
-use cr_types::FeatureBarcodeType;
-use cr_types::reference::feature_reference::FeatureType;
+use cr_types::{FeatureBarcodeType, FeatureType};
 use diff_exp::{NbExactBackend, compute_sseq_params, sseq_differential_expression_backend};
 use hdf5_io::matrix::{read_adaptive_csr_matrix, read_matrix_metadata};
 use itertools::Itertools;
@@ -17,6 +15,7 @@ use martian_filetypes::{LazyFileTypeIO, LazyWrite};
 use ndarray::{Array1, Array2, s};
 use scan_types::matrix::{AdaptiveFeatureBarcodeMatrix as FBM, MatrixMetadata};
 use serde::{Deserialize, Serialize};
+use std::assert_matches;
 use std::collections::HashMap;
 use std::iter::zip;
 use std::path::PathBuf;
@@ -30,6 +29,7 @@ pub(super) struct ClusterKey {
     pub(super) cluster_id: i64,
 }
 
+/// Differential expression result for a single cluster.
 #[derive(Serialize, Deserialize)]
 pub struct DiffExpResult {
     norm_mean_a: Vec<f64>,
@@ -46,11 +46,11 @@ impl DiffExpResult {
             ..
         } = diff_exp;
         let (norm_mean_a, offset) = normalized_mean_in.into_raw_vec_and_offset();
-        assert!(matches!(offset, None | Some(0)));
+        assert_matches!(offset, None | Some(0));
         let (log2_fold_change, offset) = log2_fold_change.into_raw_vec_and_offset();
-        assert!(matches!(offset, None | Some(0)));
+        assert_matches!(offset, None | Some(0));
         let (adjusted_p_value, offset) = adjusted_p_values.into_raw_vec_and_offset();
-        assert!(matches!(offset, None | Some(0)));
+        assert_matches!(offset, None | Some(0));
         DiffExpResult {
             norm_mean_a,
             log2_fold_change,
@@ -82,6 +82,7 @@ pub struct DiffExpChunkOutputs {
     diffexp: Lz4<BincodeFile<Vec<DiffExpResult>>>,
 }
 
+/// Martian stage for differential expression analysis.
 pub struct DiffExpStage;
 
 #[make_mro(stage_name = RUN_DIFFERENTIAL_EXPRESSION, mem_gb = 2, volatile = strict)]

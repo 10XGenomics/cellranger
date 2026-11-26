@@ -1,18 +1,15 @@
-#![deny(missing_docs)]
-
 use crate::SequencingMetrics;
 use crate::barcode_sort::ReadTrimmingMetrics;
 use anyhow::Result;
 use barcode::{BarcodeConstruct, BarcodeConstructMetric, BcSegSeq};
-use cr_types::SequencingPlatform;
-use cr_types::chemistry::ChemistryDef;
-use cr_types::reference::feature_extraction::FeatureExtractor;
-use cr_types::reference::feature_reference::FeatureReference;
-use cr_types::rna_read::RnaRead;
-use fastq_set::metric_utils::{ILLUMINA_QUAL_OFFSET, PatternCheck};
-use fastq_set::read_pair::WhichRead;
+use cr_types::{
+    ChemistryDef, FeatureExtractor, FeatureReference, LibraryType, RnaRead, SequencingPlatform,
+    SortedCountsFile, SpillingHistogram, SpillingHistogramFactory, top_n_sorted_counts,
+};
+use fastq_set::{BamReadMetrics, ILLUMINA_QUAL_OFFSET, WhichRead};
 use itertools::Itertools;
 use json_report_derive::JsonReport;
+use martian_derive::martian_filetype;
 use metric::{
     CountMetric, Histogram, JsonReporter, Metric, PercentMetric, SimpleHistogram, TxHashMap,
 };
@@ -21,17 +18,23 @@ use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
 use std::convert::Into;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 const HOMOPOLYMER_LENGTH: usize = 15;
-const BARCODE_MIN_QUAL_THRESHOLD: u8 = 10;
-const UMI_MIN_QUAL_THRESHOLD: u8 = 10;
 const UMI_POLYT_SUFFIX_LENGTH: usize = 5;
 
-#[allow(non_snake_case)]
+/// Maximum number of unknown feature-barcode sequences reported per library.
+pub const MAX_UNKNOWN_FBC_TO_REPORT: usize = 50;
+
+/// Minimum fraction of a library's reads an unknown feature-barcode sequence
+/// must account for to be reported.
+pub const MIN_FRAC_READS_UNKNOWN_FBC: f64 = 0.001;
+
+#[expect(non_snake_case)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Metric, JsonReport)]
 #[json_report(extend = "extra_reports")]
-pub(super) struct MakeShardMetrics {
+pub struct MakeShardMetrics {
     pub bc_N_bases: PercentMetric,
     pub umi_N_bases: PercentMetric,
     pub read_N_bases: PercentMetric,
@@ -58,8 +61,6 @@ pub(super) struct MakeShardMetrics {
     pub has_n_umi_property: PercentMetric,
     pub homopolymer_barcode_property: PercentMetric,
     pub homopolymer_umi_property: PercentMetric,
-    pub low_min_qual_barcode_property: PercentMetric,
-    pub low_min_qual_umi_property: PercentMetric,
     pub polyt_suffix_umi_property: PercentMetric,
     pub miss_whitelist_barcode_property: PercentMetric,
 
@@ -98,6 +99,10 @@ pub(super) struct MakeShardMetrics {
     #[json_report(block)]
     pub unknown_feature_bcs: Option<TxHashMap<String, f64>>,
 
+    /// Metrics collected from BAM reads.
+    #[json_report(inline)]
+    pub(crate) bam_metrics: Option<BamReadMetrics>,
+
     /// Metrics collected from trimming long reads.
     #[json_report(inline)]
     pub(crate) read_trimming_metrics: Option<ReadTrimmingMetrics>,
@@ -125,7 +130,7 @@ impl MakeShardMetrics {
     }
 
     pub fn sequencing_metrics_for_fastq(&self, fastq_id: String) -> SequencingMetrics {
-        // Only populate muli-part barcode metrics if both GEM and probe barcode are present
+        // Only populate multi-part barcode metrics if both GEM and probe barcode are present
         let (q30_gem, q30_probe) = match self.bc_bases_with_q30_in.inner() {
             Some(BarcodeConstruct::GelBeadAndProbe(c)) => (Some(c.gel_bead), Some(c.probe)),
             _ => (None, None),
@@ -134,17 +139,23 @@ impl MakeShardMetrics {
         SequencingMetrics {
             fastq_id,
             number_of_reads: self.sequenced_reads.count() as usize,
-            q30_barcode: self.bc_bases_with_q30,
+            q30_barcode: Some(self.bc_bases_with_q30),
             q30_gem_barcode: q30_gem,
             q30_probe_barcode: q30_probe,
-            q30_umi: self.umi_bases_with_q30,
-            q30_read1: self.read_bases_with_q30,
+            q30_umi: Some(self.umi_bases_with_q30),
+            q30_read1: Some(self.read_bases_with_q30),
             unprocessed_reads: self.unprocessed_read_pairs as usize,
             q30_read2: self.read2_bases_with_q30,
             sequencing_platform: None,
             read_trimming_metrics: self.read_trimming_metrics.clone(),
         }
     }
+    /// Record unknown feature-barcode sequences that account for at least
+    /// `min_frac` of a library's reads.
+    ///
+    /// `library_id` selects the read-pair denominator from
+    /// `total_read_pairs_per_library`. When it matches no known library the
+    /// call is a no-op apart from a diagnostic on stderr.
     pub fn report_unknown_fbc(
         &mut self,
         library_id: u16,
@@ -219,22 +230,28 @@ impl Metric for SequencerPlatformMetrics {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Per-chunk histograms accumulated by the make-shard metrics visitor:
+/// per-segment valid-barcode counts and R1 lengths. Both are bounded by the
+/// barcode whitelists and read lengths, so merging them across chunks takes
+/// bounded memory. `PartialEq` compares the underlying `SimpleHistogram`s by content
+/// (order-independent `HashMap` equality), used by the align-first fidelity
+/// guard to compare parallel-merged output logically.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MakeShardHistograms {
     pub(super) valid_bc_segment_counts: BarcodeConstruct<SimpleHistogram<BcSegSeq>>,
     pub(super) r1_lengths: SimpleHistogram<usize>,
-    pub(super) unknown_feature_bcs: SimpleHistogram<String>,
 }
 
 impl MakeShardHistograms {
+    /// Create empty histograms, shaped to the given barcode construct.
     pub fn new(barcode_construct: BarcodeConstruct<()>) -> Self {
         MakeShardHistograms {
             r1_lengths: SimpleHistogram::default(),
             valid_bc_segment_counts: barcode_construct.map(|()| SimpleHistogram::default()),
-            unknown_feature_bcs: SimpleHistogram::default(),
         }
     }
 
+    /// Merge another instance into this one (per-key histogram sums).
     pub fn merge(&mut self, other: Self) {
         // NOTE: The functions new() and merge() look eerily similar to the
         // `Metric` trait. However` valid_bc_segment_counts` require a context
@@ -247,10 +264,8 @@ impl MakeShardHistograms {
         let MakeShardHistograms {
             valid_bc_segment_counts,
             r1_lengths,
-            unknown_feature_bcs,
         } = other;
         self.r1_lengths.merge(r1_lengths);
-        self.unknown_feature_bcs.merge(unknown_feature_bcs);
         self.valid_bc_segment_counts
             .as_mut_ref()
             .zip(valid_bc_segment_counts)
@@ -274,16 +289,91 @@ impl MakeShardHistograms {
     }
 }
 
-#[derive(Debug, Clone)]
+martian_filetype!(UnknownFbcCountsFile, "ufc");
+
+/// Unknown feature-barcode sequence counts in ascending sequence order.
+pub type UnknownFbcCountsFormat = SortedCountsFile<UnknownFbcCountsFile, String>;
+
+/// Counts of unknown feature-barcode sequences, spilled to disk when large.
+pub type UnknownFbcHistogram = SpillingHistogram<UnknownFbcCountsFile, String>;
+
+/// Creates the [`UnknownFbcHistogram`]s of one chunk's workers.
+pub type UnknownFbcHistogramFactory = SpillingHistogramFactory<UnknownFbcCountsFile, String>;
+
+/// Number of distinct unknown feature-barcode sequences that each
+/// [`MakeShardMetricsAccum`] holds in memory before writing them to disk.
+const MAX_UNKNOWN_FBCS_IN_MEMORY: usize = 500_000;
+
+/// Create the factory for one chunk's unknown feature-barcode histograms, whose
+/// sorted runs are written to paths starting with `run_path_prefix`.
+pub fn unknown_fbc_histogram_factory(run_path_prefix: PathBuf) -> UnknownFbcHistogramFactory {
+    SpillingHistogramFactory::new(MAX_UNKNOWN_FBCS_IN_MEMORY, run_path_prefix)
+}
+
+/// Write the unknown feature-barcode counts to `path` in ascending sequence
+/// order. Returns `None` without creating a file when there are no counts.
+pub fn finish_unknown_fbc_counts(
+    counts: UnknownFbcHistogram,
+    path: &Path,
+) -> Result<Option<UnknownFbcCountsFormat>> {
+    if counts.is_empty() {
+        return Ok(None);
+    }
+    counts.finish(path).map(Some)
+}
+
+/// Sum the unknown feature-barcode counts of each library type across the
+/// chunk files and keep the `n` most common sequences per library type.
+///
+/// Each item is one chunk's library type and its file, `None` when the chunk
+/// has no unknown sequences. Every library type present in `chunk_files` gets
+/// an entry, which is empty when none of its chunks have a file. The result equals merging every
+/// chunk into one `SimpleHistogram` per library type and calling `top_n(n)`,
+/// including its tie-break towards the greater sequence. Memory is bounded by
+/// the number of files and `n`, not by the number of distinct sequences.
+pub fn top_unknown_fbcs_per_library(
+    chunk_files: impl IntoIterator<Item = (LibraryType, Option<UnknownFbcCountsFormat>)>,
+    n: usize,
+) -> Result<TxHashMap<LibraryType, SimpleHistogram<String>>> {
+    chunk_files
+        .into_iter()
+        .into_group_map()
+        .into_iter()
+        .map(|(library_type, files)| {
+            let files: Vec<_> = files.into_iter().flatten().collect();
+            let mut hist = SimpleHistogram::default();
+            for (seq, count) in top_n_sorted_counts(&files, n)? {
+                hist.insert(seq, count as i64);
+            }
+            Ok((library_type, hist))
+        })
+        .collect()
+}
+
+#[derive(Debug)]
 pub struct MakeShardMetricsAccum {
     pub metrics: MakeShardMetrics,
     pub histograms: MakeShardHistograms,
+    /// Counts of feature-barcode sequences that matched a feature pattern but
+    /// no single feature. Unlike `histograms`, the number of distinct sequences
+    /// is not bounded by a whitelist, so these counts spill to disk, are
+    /// written per chunk with [`SpillingHistogram::finish`], and are reduced
+    /// across chunks with [`top_unknown_fbcs_per_library`].
+    pub unknown_feature_bcs: UnknownFbcHistogram,
     pub feature_counts: Vec<i64>,
     library_id: u16,
 }
 
 impl MakeShardMetricsAccum {
-    pub fn new(feature_count: usize, library_id: u16, chemistry_def: &ChemistryDef) -> Self {
+    /// Create an empty accumulator whose unknown feature-barcode histogram is
+    /// created by `unknown_fbcs`. Accumulators that will be merged must share
+    /// one factory.
+    pub fn new(
+        feature_count: usize,
+        library_id: u16,
+        chemistry_def: &ChemistryDef,
+        unknown_fbcs: &UnknownFbcHistogramFactory,
+    ) -> Self {
         let mut metrics = MakeShardMetrics::default();
         // Handle edge case where a library has no read counts (possibly because it wasn't sequenced
         // far enough to have a parseable read) and so would not be initialized with a count.
@@ -291,62 +381,106 @@ impl MakeShardMetricsAccum {
         Self {
             metrics,
             histograms: MakeShardHistograms::new(chemistry_def.barcode_construct().map(|_| ())),
+            unknown_feature_bcs: unknown_fbcs.create(),
             feature_counts: vec![0i64; feature_count],
             library_id,
         }
     }
 
-    pub fn merge(&mut self, rhs: Self) {
+    pub fn merge(&mut self, rhs: Self) -> Result<()> {
         self.metrics.merge(rhs.metrics);
         self.histograms.merge(rhs.histograms);
+        self.unknown_feature_bcs.merge(rhs.unknown_feature_bcs)?;
         self.feature_counts
             .iter_mut()
             .zip_eq(rhs.feature_counts)
             .for_each(|(x, y)| *x += y);
         assert_eq!(self.library_id, rhs.library_id);
+        Ok(())
+    }
+}
+
+impl par_proc::Merge for MakeShardMetricsAccum {
+    fn merge(&mut self, other: Self) -> Result<()> {
+        MakeShardMetricsAccum::merge(self, other)
     }
 }
 
 pub struct MakeShardMetricProc {
-    poly_a_pattern: PatternCheck,
-    poly_c_pattern: PatternCheck,
-    poly_g_pattern: PatternCheck,
-    poly_t_pattern: PatternCheck,
     feature_extractor: Option<Arc<FeatureExtractor>>,
     pub feature_count: usize,
 }
 
-impl MakeShardMetricProc {
-    pub fn new(reference: Option<FeatureReference>) -> Result<Self> {
-        let (feature_count, feature_extractor) = if let Some(reference) = reference {
-            (
-                reference.feature_defs.len(),
-                Some(Arc::new(FeatureExtractor::new(Arc::new(reference), None)?)),
-            )
-        } else {
-            (0, None)
-        };
+/// Reports which canonical bases have a sufficiently long consecutive run.
+///
+/// A single traversal tracks the current run and records results in A/C/G/T
+/// order.
+#[inline]
+fn homopolymer_flags(seq: &[u8]) -> [bool; 4] {
+    let mut flags = [false; 4];
+    let mut current_base = 0u8;
+    let mut run_length = 0usize;
 
-        Ok(MakeShardMetricProc {
-            poly_a_pattern: PatternCheck::new(&[b'A'; HOMOPOLYMER_LENGTH]),
-            poly_c_pattern: PatternCheck::new(&[b'C'; HOMOPOLYMER_LENGTH]),
-            poly_g_pattern: PatternCheck::new(&[b'G'; HOMOPOLYMER_LENGTH]),
-            poly_t_pattern: PatternCheck::new(&[b'T'; HOMOPOLYMER_LENGTH]),
-            feature_extractor,
-            feature_count,
-        })
+    for &base in seq {
+        if base == current_base {
+            run_length += 1;
+        } else {
+            current_base = base;
+            run_length = 1;
+        }
+
+        if run_length >= HOMOPOLYMER_LENGTH {
+            match base {
+                b'A' => flags[0] = true,
+                b'C' => flags[1] = true,
+                b'G' => flags[2] = true,
+                b'T' => flags[3] = true,
+                _ => {}
+            }
+        }
     }
 
-    pub fn visit_processed_read(&self, rna_read: &RnaRead, accum: &mut MakeShardMetricsAccum) {
-        let homopolymer_metric = |pattern_check: &PatternCheck,
-                                  read: &[u8],
-                                  read2_option: Option<&[u8]>|
-         -> PercentMetric {
-            let mut exists = pattern_check.exists(read);
-            if let Some(read2) = read2_option {
-                exists = exists || pattern_check.exists(read2);
+    flags
+}
+
+impl MakeShardMetricProc {
+    pub fn new(reference: Option<FeatureReference>) -> Result<Self> {
+        let feature_extractor = reference
+            .map(|reference| FeatureExtractor::new(Arc::new(reference), None))
+            .transpose()?
+            .map(Arc::new);
+        Ok(Self::with_extractor(feature_extractor))
+    }
+
+    /// Create a visitor that matches feature barcodes with `feature_extractor`,
+    /// which may be shared with other users of the same feature reference.
+    pub fn with_extractor(feature_extractor: Option<Arc<FeatureExtractor>>) -> Self {
+        let feature_count = feature_extractor
+            .as_ref()
+            .map_or(0, |extractor| extractor.reference().feature_defs.len());
+        MakeShardMetricProc {
+            feature_extractor,
+            feature_count,
+        }
+    }
+
+    /// Accumulate the metrics of one processed read. Fails only if unknown
+    /// feature-barcode counts cannot be written to disk.
+    pub fn visit_processed_read(
+        &self,
+        rna_read: &RnaRead,
+        accum: &mut MakeShardMetricsAccum,
+    ) -> Result<()> {
+        // Perfect-homopolymer flags for [A, C, G, T], present in R1 or R2.
+        let homopolymer = {
+            let mut flags = homopolymer_flags(rna_read.r1_seq());
+            if let Some(r2) = rna_read.r2_seq() {
+                let r2_flags = homopolymer_flags(r2);
+                for i in 0..4 {
+                    flags[i] |= r2_flags[i];
+                }
             }
-            exists.into()
+            flags
         };
 
         let read_metrics = MakeShardMetrics {
@@ -365,28 +499,12 @@ impl MakeShardMetricProc {
             i1_bases_with_q30: rna_read.raw_illumina_i1_qual().map(frac_q30_bases),
             i2_bases_with_q30: rna_read.raw_illumina_i2_qual().map(frac_q30_bases),
 
-            A_perfect_homopolymer: homopolymer_metric(
-                &self.poly_a_pattern,
-                rna_read.r1_seq(),
-                rna_read.r2_seq(),
-            ),
-            C_perfect_homopolymer: homopolymer_metric(
-                &self.poly_c_pattern,
-                rna_read.r1_seq(),
-                rna_read.r2_seq(),
-            ),
-            G_perfect_homopolymer: homopolymer_metric(
-                &self.poly_g_pattern,
-                rna_read.r1_seq(),
-                rna_read.r2_seq(),
-            ),
-            T_perfect_homopolymer: homopolymer_metric(
-                &self.poly_t_pattern,
-                rna_read.r1_seq(),
-                rna_read.r2_seq(),
-            ),
+            A_perfect_homopolymer: homopolymer[0].into(),
+            C_perfect_homopolymer: homopolymer[1].into(),
+            G_perfect_homopolymer: homopolymer[2].into(),
+            T_perfect_homopolymer: homopolymer[3].into(),
 
-            good_umi: rna_read.umi().is_valid(&rna_read.raw_umi_qual()).into(),
+            good_umi: rna_read.umi().is_valid().into(),
             has_n_barcode_property: rna_read
                 .raw_bc_construct_seq()
                 .iter()
@@ -399,10 +517,6 @@ impl MakeShardMetricProc {
                 .any(|s| s.is_homopolymer())
                 .into(),
             homopolymer_umi_property: rna_read.umi().sseq().is_homopolymer().into(),
-            low_min_qual_barcode_property: (rna_read.barcode_min_qual()
-                < BARCODE_MIN_QUAL_THRESHOLD)
-                .into(),
-            low_min_qual_umi_property: (rna_read.umi_min_qual() < UMI_MIN_QUAL_THRESHOLD).into(),
             polyt_suffix_umi_property: rna_read
                 .umi()
                 .sseq()
@@ -413,6 +527,7 @@ impl MakeShardMetricProc {
             vdj_total_read_pairs: i64::from(rna_read.library_type.is_vdj()),
             // Optimization - manually merge this below to avoid allocating a hashmap for every read.
             total_read_pairs_per_library: TxHashMap::default(),
+            bam_metrics: None,
             read_trimming_metrics: None,
             unknown_feature_bcs: None,
 
@@ -437,12 +552,10 @@ impl MakeShardMetricProc {
                 accum.feature_counts[res.ids[0].0] += 1;
             } else {
                 let raw_feature_bc = String::from_utf8(res.barcode).unwrap();
-                accum
-                    .histograms
-                    .unknown_feature_bcs
-                    .observe_owned(raw_feature_bc);
+                accum.unknown_feature_bcs.observe_owned(raw_feature_bc)?;
             }
         }
+        Ok(())
     }
 }
 
@@ -495,6 +608,94 @@ mod tests {
         };
         let seq = m.sequencing_metrics_for_fastq("test_fastq".to_string());
         assert!(seq.read_trimming_metrics.is_some());
+    }
+
+    fn unknown_fbc_hist(items: &[(&str, i64)]) -> SimpleHistogram<String> {
+        let mut hist = SimpleHistogram::default();
+        for &(seq, count) in items {
+            hist.observe_by_owned(seq.to_string(), count);
+        }
+        hist
+    }
+
+    /// Write the counts in `hist` through a `SpillingHistogram` that spills
+    /// every two distinct sequences, or nothing when `hist` is empty.
+    fn write_unknown_fbc_counts_spilling(
+        hist: &SimpleHistogram<String>,
+        dir: &Path,
+        name: &str,
+    ) -> Result<Option<UnknownFbcCountsFormat>> {
+        let mut spilling = SpillingHistogram::new(2, dir.join(format!("{name}_run")));
+        for (seq, count) in hist.iter().sorted() {
+            for _ in 0..count.count() {
+                spilling.observe_owned(seq.clone())?;
+            }
+        }
+        finish_unknown_fbc_counts(spilling, &dir.join(name))
+    }
+
+    #[test]
+    fn test_finish_unknown_fbc_counts_empty_writes_nothing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let counts = SpillingHistogram::new(2, dir.path().join("run"));
+        assert!(finish_unknown_fbc_counts(counts, &dir.path().join("out"))?.is_none());
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_top_unknown_fbcs_matches_in_memory_top_n() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let crispr = LibraryType::Crispr;
+        let antibody = LibraryType::Antibody;
+        let custom = LibraryType::Custom;
+        // Sequences repeat across chunks so their counts must be summed before
+        // ranking; "AAA" only reaches the top after summing. Several sequences
+        // tie at the cut-off count, so the tie-break decides membership.
+        let chunks = [
+            (
+                crispr,
+                unknown_fbc_hist(&[("AAA", 2), ("CCC", 5), ("GGG", 3), ("TTT", 3)]),
+            ),
+            (
+                crispr,
+                unknown_fbc_hist(&[("AAA", 4), ("ACG", 3), ("GGG", 1), ("TGA", 3)]),
+            ),
+            (crispr, unknown_fbc_hist(&[])),
+            (
+                crispr,
+                unknown_fbc_hist(&[("AAA", 1), ("CAT", 3), ("CCC", 1)]),
+            ),
+            (
+                antibody,
+                unknown_fbc_hist(&[("AAA", 9), ("GTA", 1), ("TTT", 1)]),
+            ),
+            (antibody, unknown_fbc_hist(&[("GTA", 1), ("CTA", 2)])),
+            // A library type whose chunks have no unknown sequences still gets
+            // an (empty) entry.
+            (custom, unknown_fbc_hist(&[])),
+            (custom, unknown_fbc_hist(&[])),
+        ];
+
+        let mut files = Vec::new();
+        let mut expected: TxHashMap<LibraryType, SimpleHistogram<String>> = TxHashMap::default();
+        for (i, (library_type, hist)) in chunks.iter().enumerate() {
+            let file = write_unknown_fbc_counts_spilling(hist, dir.path(), &i.to_string())?;
+            files.push((*library_type, file));
+            expected
+                .entry(*library_type)
+                .or_default()
+                .merge(hist.clone());
+        }
+
+        for n in [0, 1, 2, 3, 4, 5, 100] {
+            let actual = top_unknown_fbcs_per_library(files.iter().cloned(), n)?;
+            let expected: TxHashMap<_, _> =
+                expected.iter().map(|(k, v)| (*k, v.top_n(n))).collect();
+            assert_eq!(actual, expected, "n = {n}");
+            assert!(actual[&custom].is_empty());
+        }
+        Ok(())
     }
 
     fn check_fastq_id(

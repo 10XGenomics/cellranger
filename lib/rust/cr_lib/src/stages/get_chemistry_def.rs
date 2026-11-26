@@ -1,9 +1,8 @@
 //! Martian stage GET_CHEMISTRY_DEF
 //! Load chemistry def from a chemistry name or a custom chemistry def
-#![deny(missing_docs)]
 
 use anyhow::Result;
-use cr_types::chemistry::{ChemistryDef, ChemistryName};
+use cr_types::{ChemistryDef, ChemistryName};
 use martian::{MartianMain, MartianRover};
 use martian_derive::{MartianStruct, make_mro};
 use serde::{Deserialize, Serialize};

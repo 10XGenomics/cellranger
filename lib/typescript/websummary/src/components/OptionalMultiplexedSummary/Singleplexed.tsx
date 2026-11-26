@@ -1,4 +1,3 @@
-import { mergeWith } from "lodash";
 import React, { useMemo } from "react";
 import { Tab } from "react-bootstrap";
 import Tabs from "react-bootstrap/Tabs";
@@ -23,7 +22,7 @@ import {
   VegaLitePlotWithCardAndTitle,
 } from "./TitledComponents";
 import { LibraryType, MultiWebSummary } from "./types";
-import { getMetricsForLibraryType, hasAlerts } from "./utilities";
+import { getMetricsForLibraryType, hasAlerts, mergeTabs } from "./utilities";
 import { getDataTest } from "./utils";
 
 const GEX = ({ content, metrics, experimentalDesign }: TabContentsProps) => {
@@ -493,11 +492,6 @@ const Annotate = ({ content }: TabContentsProps) => {
   );
 };
 
-// lodash merge but also ignore nulls
-function mergeIgnoreNull<T>(a: T, b: T): T {
-  return mergeWith({}, a, b, (x, y) => (y === null ? x : undefined));
-}
-
 // Top-level component for a non-multiplexed analysis run through the multi pipeline.
 const Singleplexed = (props: MultiWebSummary) => {
   const {
@@ -511,37 +505,34 @@ const Singleplexed = (props: MultiWebSummary) => {
 
   const combinedMetrics = [...perSample[0].metrics, ...library.metrics];
 
-  const gexTabData = mergeIgnoreNull(
-    perSample[0].data.gex_tab,
-    library.data.gex_tab,
-  );
+  const gexTabData = mergeTabs(perSample[0].data.gex_tab, library.data.gex_tab);
 
-  const vdjBTabData = mergeIgnoreNull(
+  const vdjBTabData = mergeTabs(
     perSample[0].data.vdj_b_tab,
     library.data.vdj_b_tab,
   );
 
-  const vdjTTabData = mergeIgnoreNull(
+  const vdjTTabData = mergeTabs(
     perSample[0].data.vdj_t_tab,
     library.data.vdj_t_tab,
   );
-  const vdjTGdTabData = mergeIgnoreNull(
+  const vdjTGdTabData = mergeTabs(
     perSample[0].data.vdj_t_gd_tab,
     library.data.vdj_t_gd_tab,
   );
-  const antibodyTabData = mergeIgnoreNull(
+  const antibodyTabData = mergeTabs(
     perSample[0].data.antibody_tab,
     library.data.antibody_tab,
   );
-  const antigenTabData = mergeIgnoreNull(
+  const antigenTabData = mergeTabs(
     perSample[0].data.antigen_tab,
     library.data.antigen_tab,
   );
-  const crisprTabData = mergeIgnoreNull(
+  const crisprTabData = mergeTabs(
     perSample[0].data.crispr_tab,
     library.data.crispr_tab,
   );
-  const customFeatureTabData = mergeIgnoreNull(
+  const customFeatureTabData = mergeTabs(
     perSample[0].data.custom_feature_tab,
     library.data.custom_feature_tab,
   );

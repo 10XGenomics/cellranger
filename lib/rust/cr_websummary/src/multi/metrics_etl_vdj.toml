@@ -371,10 +371,34 @@ group_by_key = "physical_library_id"
     header = "Valid barcodes"
 
         [[vdj_physical_library_metrics.vdj_good_bc_frac.alerts]]
-        error_threshold = 0.75
-        warn_threshold = 0.85
+        error_threshold = 0.5
+        warn_threshold = 0.75
         warn_title = "Low Fraction Valid Barcodes"
-        detail = "Ideal > 85%. This usually indicates a quality issue with the Ilumina R1 read. Application performance may be affected."
+        detail = "Ideal > 75%. This usually indicates a quality issue with the Ilumina R1 read. Application performance may be affected."
+
+    [vdj_physical_library_metrics.valid_gem_barcodes]
+    type = "Percent"
+    header = "Valid GEM barcodes"
+    json_key = "vdj_good_bc_in_gel_bead_frac"
+    extract = "optional"
+
+        [[vdj_physical_library_metrics.valid_gem_barcodes.alerts]]
+        error_threshold = 0.5
+        warn_threshold = 0.75
+        warn_title = "Low Fraction Valid GEM Barcodes"
+        detail = "Ideal ≥ 75%. This may indicate a quality issue with R1. Application performance may be affected."
+
+    [vdj_physical_library_metrics.valid_sample_barcodes]
+    type = "Percent"
+    header = "Valid sample barcodes"
+    json_key = "vdj_good_bc_in_probe_frac"
+    extract = "optional"
+
+        [[vdj_physical_library_metrics.valid_sample_barcodes.alerts]]
+        error_threshold = 0.5
+        warn_threshold = 0.75
+        warn_title = "Low Fraction Valid Sample Barcodes"
+        detail = "Ideal ≥ 75%. A low fraction may indicate poor sample barcode read quality or an incorrect sample barcode set. Application performance may be affected."
 
     [vdj_physical_library_metrics.vdj_total_raw_read_pairs_per_filtered_bc]
     type = "FloatAsInt"

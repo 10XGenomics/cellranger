@@ -15,24 +15,6 @@ filetype pb;
 filetype tsv;
 filetype vloupe;
 
-struct VdjAggrCsvLibrary(
-    string      library_id,
-    path        vdj_contig_info,
-    string      donor,
-    string      origin,
-    map<string> meta,
-)
-
-struct Dataset(
-    json   file      "Path to contig annotations for this dataset.",
-    string donor_id  "Short name for this donor.",
-    string origin_id "Sample short name.",
-)
-
-struct VdjAggrInput(
-    VdjAggrCsvLibrary[] libraries,
-)
-
 struct AntigenAggrResults(
     csv antigen_specificity_scores,
     csv per_barcode_csv,
@@ -51,6 +33,24 @@ struct VdjAggrResults(
     pb     enclone_output,
 )
 
+struct VdjAggrCsvLibrary(
+    string      library_id,
+    path        vdj_contig_info,
+    string      donor,
+    string      origin,
+    map<string> meta,
+)
+
+struct VdjAggrInput(
+    VdjAggrCsvLibrary[] libraries,
+)
+
+struct Dataset(
+    json   file      "Path to contig annotations for this dataset.",
+    string donor_id  "Short name for this donor.",
+    string origin_id "Sample short name.",
+)
+
 struct FilterSwitch(
     bool asm_shared_contig     "Turn on/off filters in the assembler that makes use of shared contigs to detect potential artifacts",
     bool enclone_shared_contig "Turn on/off enclone filters that makes use of shared contigs across clonotypes to detect",
@@ -59,67 +59,12 @@ struct FilterSwitch(
     bool enclone_cross         "Turn on/off enclone filters that detect fake clonotype expansions",
 )
 
-stage MERGE_MOLECULES(
-    in  map[]      sample_defs,
-    in  map[]      libraries,
-    out h5         merged_molecules,
-    out map<int[]> gem_group_barcode_ranges,
-    src comp       "cr_aggr martian merge_molecules",
-) split (
-    in  map        sample_def,
-    out map        sample_def,
+stage CREATE_CLONOTYPE_CLUSTERMAP(
+    in  csv  antigen_specificity,
+    out json antigen_clonotype_clustermap,
+    src comp "cr_aggr martian create_clonotype_clustermap",
 ) using (
     volatile = strict,
-)
-
-stage PROCESS_VDJ_PROTO(
-    in  VdjAggrCsvLibrary[] libraries,
-    in  map                 count_gem_well_map,
-    out string              receptor,
-    out map                 gem_well_map,
-    src comp                "cr_aggr martian process_vdj_proto",
-)
-
-stage SETUP_VDJ_AGGR(
-    in  VdjAggrCsvLibrary[] libraries,
-    in  map                 gem_well_map,
-    in  string              receptor,
-    out Dataset[]           origin_info,
-    out em.json             enclone_gem_well_meta,
-    out path                vdj_reference_path,
-    out json                combined_ann_json,
-    src comp                "cr_aggr martian setup_vdj_aggr",
-) split (
-    in  int                 chunk_id,
-    out Dataset             dataset,
-    out map                 enclone_gem_well_info,
-)
-
-stage PARSE_AGGR_CSV(
-    in  path           pipestance_root,
-    in  csv            aggregation_csv,
-    out csv            aggregation_csv,
-    out map[]          count_libraries,
-    out VdjAggrInput[] vdj_aggr_inputs,
-    out bool           disable_count_aggr,
-    out bool           disable_vdj_aggr,
-    src comp           "cr_aggr martian parse_aggr_csv",
-)
-
-stage WRITE_CONTIG_PROTO(
-    in  path        vdj_reference_path,
-    in  json        contig_annotations_json,
-    in  json        metrics_summary_json,
-    in  string      receptor,
-    in  int[]       gem_wells,
-    in  json        cell_barcodes,
-    in  string      sample_id,
-    in  string      sample_desc,
-    in  string      multi_config_sha,
-    in  bdf.bincode barcode_brief,
-    in  string      multiplexing_method,
-    out pb          vdj_contig_info,
-    src comp        "cr_aggr martian write_contig_proto",
 )
 
 stage MATCH_VDJ_AGGR_OUTS(
@@ -144,33 +89,44 @@ stage MATCH_VDJ_AGGR_OUTS(
     out AntigenAggrResults   antigen_results,
     out json                 antigen_aggr_web_summary_data,
     src comp                 "cr_aggr martian match_vdj_outs",
+) using (
+    volatile = strict,
 )
 
-stage WRITE_AGGR_ANN(
-    in  em.json enclone_gem_well_meta,
-    in  csv     annotation_csv,
-    out csv     augmented_annotation_csv,
-    src comp    "cr_aggr martian write_aggr_ann",
+stage MERGE_MOLECULES(
+    in  map[]      sample_defs,
+    in  map[]      libraries,
+    out h5         merged_molecules,
+    out map<int[]> gem_group_barcode_ranges,
+    src comp       "cr_aggr martian merge_molecules",
+) split (
+    in  map        sample_def,
+    out map        sample_def,
+) using (
+    volatile = strict,
 )
 
-stage WRITE_WEB_SUMMARY_JSON(
-    in  path                vdj_reference_path,
+stage PARSE_AGGR_CSV(
+    in  path           pipestance_root,
+    in  csv            aggregation_csv,
+    out csv            aggregation_csv,
+    out map[]          count_libraries,
+    out VdjAggrInput[] vdj_aggr_inputs,
+    out bool           disable_count_aggr,
+    out bool           disable_vdj_aggr,
+    src comp           "cr_aggr martian parse_aggr_csv",
+) using (
+    volatile = strict,
+)
+
+stage PROCESS_VDJ_PROTO(
     in  VdjAggrCsvLibrary[] libraries,
-    in  pb                  enclone_output,
-    in  em.json             enclone_gem_well_meta,
-    in  string              sample_id,
-    in  string              sample_desc,
-    in  csv                 clonotypes_csv,
-    in  string              receptor,
-    out json                web_summary_content,
-    out json                per_origin_hist,
-    src comp                "cr_aggr martian write_ws_json",
-)
-
-stage CREATE_CLONOTYPE_CLUSTERMAP(
-    in  csv  antigen_specificity,
-    out json antigen_clonotype_clustermap,
-    src comp "cr_aggr martian create_clonotype_clustermap",
+    in  map                 count_gem_well_map,
+    out string              receptor,
+    out map                 gem_well_map,
+    src comp                "cr_aggr martian process_vdj_proto",
+) using (
+    volatile = strict,
 )
 
 stage RUN_ENCLONE_AGGR(
@@ -185,6 +141,67 @@ stage RUN_ENCLONE_AGGR(
     out json         barcode_fate,
     src comp         "cr_aggr martian run_enclone_aggr",
 ) using (
-    mem_gb  = 16,
-    threads = 4,
+    mem_gb   = 15,
+    threads  = 4,
+    volatile = strict,
+)
+
+stage SETUP_VDJ_AGGR(
+    in  VdjAggrCsvLibrary[] libraries,
+    in  map                 gem_well_map,
+    in  string              receptor,
+    out Dataset[]           origin_info,
+    out em.json             enclone_gem_well_meta,
+    out path                vdj_reference_path,
+    out json                combined_ann_json,
+    src comp                "cr_aggr martian setup_vdj_aggr",
+) split (
+    in  int                 chunk_id,
+    out Dataset             dataset,
+    out map                 enclone_gem_well_info,
+) using (
+    volatile = strict,
+)
+
+stage WRITE_AGGR_ANN(
+    in  em.json enclone_gem_well_meta,
+    in  csv     annotation_csv,
+    out csv     augmented_annotation_csv,
+    src comp    "cr_aggr martian write_aggr_ann",
+) using (
+    volatile = strict,
+)
+
+stage WRITE_CONTIG_PROTO(
+    in  path        vdj_reference_path,
+    in  json        contig_annotations_json,
+    in  json        metrics_summary_json,
+    in  string      receptor,
+    in  int[]       gem_wells,
+    in  json        cell_barcodes,
+    in  string      sample_id,
+    in  string      sample_desc,
+    in  string      multi_config_sha,
+    in  bdf.bincode barcode_brief,
+    in  string      multiplexing_method,
+    out pb          vdj_contig_info,
+    src comp        "cr_aggr martian write_contig_proto",
+) using (
+    volatile = strict,
+)
+
+stage WRITE_WEB_SUMMARY_JSON(
+    in  path                vdj_reference_path,
+    in  VdjAggrCsvLibrary[] libraries,
+    in  pb                  enclone_output,
+    in  em.json             enclone_gem_well_meta,
+    in  string              sample_id,
+    in  string              sample_desc,
+    in  csv                 clonotypes_csv,
+    in  string              receptor,
+    out json                web_summary_content,
+    out json                per_origin_hist,
+    src comp                "cr_aggr martian write_ws_json",
+) using (
+    volatile = strict,
 )

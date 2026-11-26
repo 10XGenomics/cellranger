@@ -1,8 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2025 10x Genomics, Inc. All rights reserved.
 #
 """Compute segmentation plots for Visium HD data."""
+
 import csv
 import json
 import os
@@ -51,7 +50,7 @@ CAS_COARSE_CELL_TYPES_KEY = "coarse_cell_type"
 
 
 def get_cell_type_coloring(
-    celltype_csv_path,
+    celltype_csv_path,  # noqa: ANN001
 ) -> tuple[dict[str, list[int]], dict[int, list[int]], dict[str, int]]:
     """Get cluster coloring from cell type CSV path."""
     cell_cluster_dict = {}
@@ -76,7 +75,7 @@ def get_cell_type_coloring(
 
 
 def get_cluster_coloring(
-    cluster_csv_path,
+    cluster_csv_path,  # noqa: ANN001
 ) -> tuple[dict[str, list[int]], dict[int, list[int]], dict[str, int]]:
     """Get cluster coloring from cluster CSV path."""
     cell_cluster_dict = {}
@@ -95,9 +94,9 @@ def get_cluster_coloring(
     cluster_color_dict = {
         cell_id: cluster_colors[cluster_idx] for cell_id, cluster_idx in cell_cluster_dict.items()
     }
-    final_cluster_colors = dict(
-        (f"Cluster{cluster_idx}", color) for cluster_idx, color in cluster_colors.items()
-    )
+    final_cluster_colors = {
+        f"Cluster{cluster_idx}": color for cluster_idx, color in cluster_colors.items()
+    }
     cluster_order = {f"Cluster{cluster_idx}": cluster_idx for cluster_idx in cluster_colors}
     return final_cluster_colors, cluster_color_dict, cluster_order
 
@@ -129,7 +128,7 @@ def build_composite_indexed_image(
     return base64_encode_image(path)
 
 
-def split(args):
+def split(args):  # noqa: ANN001, ANN201
     if not all(
         (
             args.cell_segmentations,
@@ -140,14 +139,17 @@ def split(args):
         return {"chunks": [], "join": {"__mem_gb": 1}}
 
     if not args.is_standalone_pipeline:
-        return {"chunks": [], "join": {"__mem_gb": 16}}
+        return {"chunks": [], "join": {"__mem_gb": 10}}
     else:
         return {"chunks": [], "join": {"__mem_gb": 32, "__vmem_gb": 64}}
 
 
-def join(
-    args, outs, _chunk_defs, _chunk_outs
-):  # pylint: disable=too-many-locals, too-many-statements
+def join(  # noqa: ANN201
+    args,  # noqa: ANN001
+    outs,  # noqa: ANN001
+    _chunk_defs,  # noqa: ANN001
+    _chunk_outs,  # noqa: ANN001
+):  # pylint: disable=too-many-locals
     if not all(
         (
             args.cell_segmentations,

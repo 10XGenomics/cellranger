@@ -1,20 +1,23 @@
-#![expect(missing_docs)]
-use crate::reference::feature_reference::FeatureReference;
+//! cr_types::types
+
+use crate::rna_read::RnaLibraryInfo;
+use crate::sample_def::FastqMode;
+use crate::{AggrLibraryInfo, FeatureReference};
 use anyhow::{Context, Result, bail, ensure};
 use barcode::{Barcode, BarcodeConstruct, BarcodeFromString, BcSegSeq};
 use itertools::Itertools;
 use martian::{AsMartianPrimaryType, MartianFileType, MartianPrimaryType};
-use martian_derive::{MartianStruct, MartianType, martian_filetype};
+use martian_derive::{MartianStruct, MartianType};
 use martian_filetypes::FileTypeRead;
 use martian_filetypes::bin_file::BinaryFormat;
 use martian_filetypes::json_file::{JsonFile, JsonFormat};
-use metric::{AsMetricPrefix, Histogram, JsonReport, SimpleHistogram, TxHashMap, TxHashSet};
-use rust_htslib::bam::{Read as _, Reader as BamReader};
-use serde::de::{IgnoredAny, Visitor};
+use metric::{AsMetricPrefix, JsonReport, SimpleHistogram, TxHashMap, TxHashSet, TxHasher};
+use rust_htslib::bam::{Header, HeaderView};
+use serde::de::{IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 use shardio::SortKey;
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::convert::TryFrom;
 use std::fmt::{self, Display, Formatter};
 use std::fs::read_to_string;
@@ -23,39 +26,117 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use strum::{Display, EnumString, IntoStaticStr};
 use umi::UmiType;
-// Used to indicate a UMI count does not come from a probe
-// in datasets that are mixed probe/no-probe (e.g. RTL + FB)
+
+/// Sentinel value indicating a UMI count does not come from a probe
+/// in datasets that are mixed probe/no-probe (e.g. RTL + FB).
 pub const PROBE_IDX_SENTINEL_VALUE: i32 = -1;
+
+/// Define a newtype wrapping a [`universal_io::UniversalPath`] with the given file
+/// extension as its MRO type. It derefs to `UniversalPath`, not `Path`, so every
+/// read must go through `UniversalPath`.
+macro_rules! martian_universal_path_type {
+    ($(#[$attr:meta])* $vis:vis $name:ident, $ext:literal) => {
+        $(#[$attr])*
+        #[derive(
+            ::std::clone::Clone,
+            ::std::cmp::Eq,
+            ::std::cmp::PartialEq,
+            ::serde::Deserialize,
+            ::serde::Serialize,
+        )]
+        #[serde(transparent)]
+        $vis struct $name(::universal_io::UniversalPath);
+
+        impl $name {
+            /// The file extension associated with this path type.
+            pub const EXTENSION: &'static str = $ext;
+        }
+
+        impl ::std::ops::Deref for $name {
+            type Target = ::universal_io::UniversalPath;
+
+            fn deref(&self) -> &Self::Target {
+                &self.0
+            }
+        }
+
+        impl ::std::convert::AsRef<::universal_io::UniversalPath> for $name {
+            fn as_ref(&self) -> &::universal_io::UniversalPath {
+                &self.0
+            }
+        }
+
+        impl ::std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                ::std::fmt::Debug::fmt(&self.0, f)
+            }
+        }
+
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                ::std::fmt::Display::fmt(&self.0, f)
+            }
+        }
+
+        impl ::martian::AsMartianPrimaryType for $name {
+            fn as_martian_primary_type() -> ::martian::MartianPrimaryType {
+                ::martian::MartianPrimaryType::FileType(Self::EXTENSION.to_string())
+            }
+        }
+
+        impl<T> ::std::convert::From<T> for $name
+        where
+            ::universal_io::UniversalPath: ::std::convert::From<T>,
+        {
+            /// Construct a new path without modifying the file extension.
+            fn from(source: T) -> Self {
+                Self(source.into())
+            }
+        }
+    };
+}
+
+pub(crate) use martian_universal_path_type;
 
 // File Types
 
-martian_filetype!(BaiIndexFile, "bam.bai");
+#[expect(missing_docs)]
+mod filetypes {
+    use martian_derive::martian_filetype;
+    use serde::{Deserialize, Serialize};
 
-martian_filetype!(CsiIndexFile, "bam.csi");
+    martian_filetype!(AlignShardFile, "asf");
+    martian_filetype!(BarcodeSetFile, "blf");
+    martian_filetype!(BcSegmentCountFile, "bsc");
+    martian_filetype!(CountShardFile, "csf");
+    martian_filetype!(FastaFile, "fa");
+    martian_filetype!(FeatureCountFile, "fbc");
+    martian_filetype!(FeatureReferenceFile, "frf");
+    martian_filetype!(H5File, "h5");
+    martian_filetype!(Mtx, "mtx");
+    martian_filetype!(SamHeaderFile, "sam");
+    martian_filetype!(Vcf, "vcf");
+}
 
-martian_filetype!(H5File, "h5");
+pub use filetypes::{
+    AlignShardFile, BarcodeSetFile, BcSegmentCountFile, CountShardFile, FeatureCountFile, H5File,
+    Mtx, SamHeaderFile, Vcf,
+};
 
-// Shardio file containing FeatureBarcodeCount records
-martian_filetype!(CountShardFile, "csf");
-
-martian_filetype! { BcSegmentCountFile, "bsc" }
+/// Binary format for barcode segment counts.
 pub type BcSegmentCountFormat = BinaryFormat<
     BcSegmentCountFile,
     TxHashMap<LibraryType, BarcodeConstruct<SimpleHistogram<BcSegSeq>>>,
 >;
 
-martian_filetype!(FeatureCountFile, "fbc");
+/// Binary format for feature counts.
 pub type FeatureCountFormat = BinaryFormat<FeatureCountFile, Vec<i64>>;
 
-martian_filetype!(BarcodeSetFile, "blf");
+/// JSON format for barcode sets.
 pub type BarcodeSetFormat = JsonFormat<BarcodeSetFile, TxHashSet<Barcode>>;
 
-martian_filetype!(_FingerprintFile, "fprint");
-pub type FingerprintFile = JsonFormat<_FingerprintFile, Vec<Fingerprint>>;
-
-// Feature reference file, holding a bincode/serde serialized `FeatureReference`
-martian_filetype!(_FeatureReferenceFile, "frf");
-pub type FeatureReferenceFormat = BinaryFormat<_FeatureReferenceFile, FeatureReference>;
+/// Binary format for feature references.
+pub type FeatureReferenceFormat = BinaryFormat<filetypes::FeatureReferenceFile, FeatureReference>;
 
 // End File Types
 
@@ -80,7 +161,8 @@ pub type FeatureName = String;
     derive_more::Deref,
     derive_more::Display,
 )]
-pub struct GenomeName(String);
+#[deref(forward)]
+pub struct GenomeName(Box<str>);
 
 impl GenomeName {
     /// Return this genome name as a string slice.
@@ -91,25 +173,31 @@ impl GenomeName {
 
 impl AsRef<[u8]> for GenomeName {
     fn as_ref(&self) -> &[u8] {
-        self.0.as_ref()
+        self.0.as_bytes()
+    }
+}
+
+impl Borrow<str> for GenomeName {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for GenomeName {
+    fn from(value: String) -> Self {
+        GenomeName(Box::from(value))
     }
 }
 
 impl From<&str> for GenomeName {
     fn from(value: &str) -> Self {
-        GenomeName(value.to_string())
-    }
-}
-
-impl From<GenomeName> for String {
-    fn from(value: GenomeName) -> Self {
-        value.0
+        GenomeName(Box::from(value))
     }
 }
 
 impl AsMetricPrefix for GenomeName {
     fn as_metric_prefix(&self) -> Option<&str> {
-        Some(self.0.as_str())
+        Some(&self.0)
     }
 }
 
@@ -123,8 +211,11 @@ impl AsMartianPrimaryType for GenomeName {
 /// to a single entry in the feature x barcode matrix.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
 pub struct FeatureBarcodeCount {
+    /// The barcode.
     pub barcode: Barcode,
+    /// Index of the feature.
     pub feature_idx: u32,
+    /// Number of UMIs.
     pub umi_count: u32,
 }
 
@@ -143,8 +234,11 @@ impl SortKey<FeatureBarcodeCount> for BarcodeThenFeatureOrder {
 /// to a single entry in the probe x barcode matrix.
 #[derive(Serialize, Deserialize, Clone, Ord, PartialOrd, Eq, PartialEq)]
 pub struct ProbeBarcodeCount {
+    /// The barcode.
     pub barcode: Barcode,
+    /// Index of the probe.
     pub probe_idx: u32,
+    /// Number of UMIs.
     pub umi_count: u32,
 }
 
@@ -154,18 +248,33 @@ pub struct ProbeBarcodeCount {
 /// with this count.
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub struct UmiCount {
+    /// Index of the library.
     pub library_idx: u16,
+    /// Index of the feature.
     pub feature_idx: u32,
+    /// The UMI sequence encoded as an integer.
     pub umi: u32,
+    /// Number of reads supporting this UMI.
     pub read_count: u32,
+    /// Type of UMI (transcriptomic, non-transcriptomic, etc.).
     pub utype: UmiType,
+    /// Index of the probe, if applicable.
     pub probe_idx: Option<i32>,
+}
+
+impl UmiCount {
+    /// Return `true` if this UMI has at least `min_reads_per_umi` supporting reads.
+    pub fn has_enough_reads(&self, min_reads_per_umi: usize) -> bool {
+        self.read_count as usize >= min_reads_per_umi
+    }
 }
 
 /// UMI count information for one barcode
 #[derive(Serialize, Deserialize, Debug)]
 pub struct BcUmiInfo {
+    /// The barcode.
     pub barcode: Barcode,
+    /// List of UMI counts for this barcode.
     pub umi_counts: Vec<UmiCount>,
 }
 
@@ -181,11 +290,14 @@ impl BcUmiInfo {
     /// Convert a `BcUmiInfo`, which contains one entry per UMI, into a FeatureBarcodeCount
     /// which contains one entry per non-zero feature.
     pub fn feature_counts(&self) -> impl Iterator<Item = FeatureBarcodeCount> + '_ {
-        SimpleHistogram::from_iter_owned(self.umi_counts.iter().map(|c| c.feature_idx))
+        self.umi_counts
+            .iter()
+            .map(|c| c.feature_idx)
+            .counts_with_hasher(TxHasher)
             .into_iter()
             .map(|(feature_idx, umi_count)| FeatureBarcodeCount {
                 barcode: self.barcode,
-                umi_count: u32::try_from(umi_count.count()).unwrap(),
+                umi_count: u32::try_from(umi_count).unwrap(),
                 feature_idx,
             })
     }
@@ -193,26 +305,32 @@ impl BcUmiInfo {
     /// Convert a `BcUmiInfo`, which contains one entry per UMI, into a `ProbeBarcodeCount`
     /// which contains one entry per non-zero probe.
     pub fn probe_counts(&self) -> impl Iterator<Item = ProbeBarcodeCount> + '_ {
-        SimpleHistogram::from_iter_owned(self.umi_counts.iter().filter_map(|x| match x.probe_idx {
-            None | Some(PROBE_IDX_SENTINEL_VALUE) => None,
-            Some(probe_index) => Some(u32::try_from(probe_index).unwrap()),
-        }))
-        .into_iter()
-        .map(|(probe_idx, umi_count)| ProbeBarcodeCount {
-            barcode: self.barcode,
-            umi_count: u32::try_from(umi_count.count()).unwrap(),
-            probe_idx,
-        })
+        self.umi_counts
+            .iter()
+            .filter_map(|x| match x.probe_idx {
+                None | Some(PROBE_IDX_SENTINEL_VALUE) => None,
+                Some(probe_index) => Some(u32::try_from(probe_index).unwrap()),
+            })
+            .counts_with_hasher(TxHasher)
+            .into_iter()
+            .map(|(probe_idx, umi_count)| ProbeBarcodeCount {
+                barcode: self.barcode,
+                umi_count: u32::try_from(umi_count).unwrap(),
+                probe_idx,
+            })
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+/// File or inline bytes.
+#[expect(missing_docs)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, MartianStruct)]
 pub struct FileOrBytes {
     #[mro_type = "file"]
     pub file: Option<PathBuf>,
     pub bytes: Option<String>,
 }
 
+/// Macro to create string-backed enums with serde and strum derives.
 #[macro_export]
 macro_rules! enum_maker {
     ($(#[$meta:meta])* $name:ident, $( ($field:ident, $lit: literal $(, $alias: literal)*) ),*) => {
@@ -223,6 +341,7 @@ macro_rules! enum_maker {
         $(#[$meta])*
         pub enum $name {
             $(
+                #[doc = $lit]
                 #[serde(rename = $lit)]
                 #[strum(to_string = $lit)]
                 $(
@@ -253,12 +372,16 @@ pub type SampleId = String;
 /// - `Assigned(String)`: assigned to the specified sample_id (a string)
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub enum SampleAssignment {
+    /// Not multiplexed.
     NonMultiplexed,
+    /// Unassigned to any sample.
     Unassigned,
+    /// Assigned to the specified sample.
     Assigned(SampleId),
 }
 
 impl SampleAssignment {
+    /// Return the string representation of this assignment.
     pub fn as_str(&self) -> &str {
         match self {
             SampleAssignment::NonMultiplexed => "non_multiplexed",
@@ -325,6 +448,7 @@ impl<'de> Deserialize<'de> for SampleAssignment {
     }
 }
 
+/// File type for sample barcodes JSON.
 pub type SampleBarcodesFile = JsonFile<SampleBarcodes>;
 
 /// A map of sample IDs to their barcodes.
@@ -332,6 +456,36 @@ pub type SampleBarcodesFile = JsonFile<SampleBarcodes>;
 pub struct SampleBarcodes(TxHashMap<SampleAssignment, Vec<Barcode>>);
 
 impl SampleBarcodes {
+    /// Count barcode memberships per assignment without retaining barcode strings.
+    pub fn read_counts(path: &SampleBarcodesFile) -> Result<TxHashMap<SampleAssignment, usize>> {
+        struct Count(usize);
+        impl<'de> Deserialize<'de> for Count {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct CountVisitor;
+                impl<'de> Visitor<'de> for CountVisitor {
+                    type Value = Count;
+                    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                        f.write_str("an array of barcodes")
+                    }
+                    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Count, A::Error> {
+                        let mut count = 0;
+                        while seq.next_element::<IgnoredAny>()?.is_some() {
+                            count += 1;
+                        }
+                        Ok(Count(count))
+                    }
+                }
+                deserializer.deserialize_seq(CountVisitor)
+            }
+        }
+        let reader = std::io::BufReader::new(std::fs::File::open(path)?);
+        let counts: TxHashMap<SampleAssignment, Count> = serde_json::from_reader(reader)?;
+        Ok(counts
+            .into_iter()
+            .map(|(sample, Count(n))| (sample, n))
+            .collect())
+    }
+
     /// Read a sample barcodes JSON file and return the samples.
     pub fn read_samples(
         sample_barcodes_json: Option<&SampleBarcodesFile>,
@@ -426,6 +580,15 @@ impl SampleBarcodes {
     }
 }
 
+impl IntoIterator for SampleBarcodes {
+    type Item = (SampleAssignment, Vec<Barcode>);
+    type IntoIter = std::collections::hash_map::IntoIter<SampleAssignment, Vec<Barcode>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
 /// A map of barcodes to sample assignments.
 pub struct BarcodeToSample<'a> {
     barcode_to_sample: Option<TxHashMap<&'a Barcode, &'a SampleAssignment>>,
@@ -484,21 +647,30 @@ enum_maker! {
     (Hashtag, "Hashtag")
 }
 
+/// Barcode multiplexing type.
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum BarcodeMultiplexingType {
+    /// Cell-level multiplexing.
     CellLevel(CellLevel),
+    /// Read-level multiplexing.
     ReadLevel(ReadLevel),
 }
 
 impl BarcodeMultiplexingType {
+    /// CMO multiplexing constant.
     pub const CMO: Self = Self::CellLevel(CellLevel::CMO);
-    #[allow(non_upper_case_globals)]
+    /// Hashtag multiplexing constant.
+    #[expect(non_upper_case_globals)]
     pub const Hashtag: Self = Self::CellLevel(CellLevel::Hashtag);
+    /// RTL multiplexing constant.
     pub const RTL: Self = Self::ReadLevel(ReadLevel::RTL);
+    /// OH multiplexing constant.
     pub const OH: Self = Self::ReadLevel(ReadLevel::OH);
+    /// CMX multiplexing constant.
     pub const CMX: Self = Self::ReadLevel(ReadLevel::CMX);
 
+    /// Return the string representation.
     pub fn as_str(&self) -> &'static str {
         match self {
             BarcodeMultiplexingType::CellLevel(cl) => cl.as_str(),
@@ -506,22 +678,27 @@ impl BarcodeMultiplexingType {
         }
     }
 
+    /// Check if this is RTL multiplexing.
     pub fn is_rtl(&self) -> bool {
         *self == Self::RTL
     }
 
+    /// Check if this is OH multiplexing.
     pub fn is_oh(&self) -> bool {
         *self == Self::OH
     }
 
+    /// Check if this is CMX multiplexing.
     pub fn is_cmx(&self) -> bool {
         *self == Self::CMX
     }
 
+    /// Check if this is CMO multiplexing.
     pub fn is_cmo(&self) -> bool {
         *self == Self::CMO
     }
 
+    /// Check if this is Hashtag multiplexing.
     pub fn is_hashtag(&self) -> bool {
         *self == Self::Hashtag
     }
@@ -534,6 +711,7 @@ impl AsMartianPrimaryType for BarcodeMultiplexingType {
 }
 
 enum_maker! {
+    /// VDJ chain type.
     #[derive(MartianType)]
     VdjChainType,
     (VdjT, "VDJ-T"),
@@ -542,7 +720,7 @@ enum_maker! {
     (Auto, "VDJ")
 }
 
-#[allow(clippy::derivable_impls)]
+#[expect(clippy::derivable_impls)]
 impl Default for VdjChainType {
     fn default() -> Self {
         VdjChainType::Auto
@@ -550,6 +728,7 @@ impl Default for VdjChainType {
 }
 
 enum_maker! {
+    /// Feature barcode type.
     #[derive(strum::Display, strum::EnumIter)]
     FeatureBarcodeType,
     (Antibody, "Antibody Capture"),
@@ -591,7 +770,7 @@ impl FeatureBarcodeType {
         })
     }
 
-    // Return the metric prefix for this feature barcode type as a static str.
+    /// Return the metric prefix for this feature barcode type as a static str.
     pub fn as_metric_prefix_static(&self) -> Option<&'static str> {
         match self {
             Self::Antibody => Some("ANTIBODY"),
@@ -618,10 +797,14 @@ impl AsMetricPrefix for FeatureBarcodeType {
 )]
 #[serde(into = "&str")]
 pub enum LibraryType {
+    /// Gene expression library.
     #[default]
     GeneExpression,
+    /// VDJ library.
     Vdj(VdjChainType),
+    /// Feature barcoding library.
     FeatureBarcodes(FeatureBarcodeType),
+    /// ATAC library.
     Atac,
 }
 
@@ -669,7 +852,7 @@ impl From<FeatureBarcodeType> for LibraryType {
     }
 }
 
-#[allow(non_upper_case_globals)]
+#[expect(non_upper_case_globals)]
 impl LibraryType {
     /// Alias for GeneExpression.
     pub const Gex: Self = Self::GeneExpression;
@@ -752,6 +935,7 @@ impl AsMetricPrefix for LibraryType {
     }
 }
 
+/// Sequencing platform.
 #[derive(
     Debug,
     Default,
@@ -766,17 +950,23 @@ impl AsMetricPrefix for LibraryType {
     DeserializeFromStr,
     Display,
     EnumString,
+    MartianType,
 )]
 pub enum SequencingPlatform {
+    /// Illumina sequencing.
     #[default]
     #[strum(serialize = "ilmn")]
     Illumina,
+    /// Oxford Nanopore sequencing.
     #[strum(serialize = "ont")]
     OxfordNanopore,
+    /// PacBio sequencing.
     #[strum(serialize = "pb")]
     PacBio,
+    /// Sbx sequencing.
     #[strum(serialize = "sbx")]
     Sbx,
+    /// Ultima sequencing.
     #[strum(serialize = "ult")]
     Ultima,
 }
@@ -787,13 +977,51 @@ impl JsonReport for SequencingPlatform {
     }
 }
 
-/// Details about how the library was amplified for sequencing.
-#[derive(strum::Display)]
-pub enum LibraryOrigin {
-    /// The library was sourced from pre-amp material.
-    PreAmp,
-    /// The library was sourced from post-amp material (Illumina library conversion).
-    PostAmp,
+/// Reports the sequencing platform the user explicitly declared, under the
+/// `config_declared_platform` key. Reports nothing when no platform was declared.
+#[derive(Clone, Copy, Debug)]
+pub struct PlatformMetric {
+    /// The user-declared platform, if any.
+    pub config_declared_platform: Option<SequencingPlatform>,
+}
+
+impl JsonReport for PlatformMetric {
+    fn to_json_reporter(&self) -> metric::JsonReporter {
+        self.config_declared_platform
+            .to_json_reporter()
+            .add_prefix("config_declared_platform")
+    }
+}
+
+impl SequencingPlatform {
+    /// Map a sequencing platform to its default `FastqMode`.
+    pub fn fastq_mode(self) -> FastqMode {
+        match self {
+            SequencingPlatform::Illumina => FastqMode::ILMN_BCL2FASTQ,
+            SequencingPlatform::OxfordNanopore => FastqMode::ONT,
+            SequencingPlatform::PacBio => FastqMode::PACBIO,
+            SequencingPlatform::Sbx => FastqMode::SBX,
+            SequencingPlatform::Ultima => unreachable!(),
+        }
+    }
+
+    /// Whether Q30 base-quality metrics/alerts are meaningful and should be shown for a library.
+    ///
+    /// `declared` is the platform from the multi-config (`Library.platform`); `inferred` is the
+    /// platform guessed from FASTQ header shape (see `SequencerPlatformMetrics::from_fastq_id`).
+    /// `LibrariesCsvFormat::DefaultCs` has no way to specify a platform and always declares
+    /// `Illumina`; an explicit non-Illumina declaration is trusted outright, and only the
+    /// `Illumina` case is cross-checked against the header-inferred platform, to catch data that
+    /// rides through as Illumina but isn't (e.g. Ultima headers).
+    pub fn display_q30_scores(declared: Self, inferred: Option<Self>) -> bool {
+        match declared {
+            SequencingPlatform::Sbx => false,
+            SequencingPlatform::Ultima
+            | SequencingPlatform::OxfordNanopore
+            | SequencingPlatform::PacBio => true,
+            SequencingPlatform::Illumina => inferred == Some(SequencingPlatform::Illumina),
+        }
+    }
 }
 
 /// Entries with the same `library_name` must be from the same physical sequencing
@@ -801,7 +1029,9 @@ pub enum LibraryOrigin {
 /// and `feature_types`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LibraryDef {
+    /// Identifier for the physical library.
     pub physical_library_id: String,
+    /// Type of library.
     pub library_type: LibraryType,
 }
 
@@ -812,9 +1042,11 @@ pub enum Fingerprint {
     Untagged,
     /// Cells that are tagged with a particular sample barcode.
     Tagged {
+        /// Name of the tag.
         tag_name: SampleBarcodeID,
         /// Sample barcodes that were dynamically translated into this tag.
         translated_tag_names: Vec<SampleBarcodeID>,
+        /// Type of barcode multiplexing.
         barcode_multiplexing_type: BarcodeMultiplexingType,
     },
 }
@@ -864,33 +1096,40 @@ impl Fingerprint {
         }
     }
 
+    /// Return true if this fingerprint is CMO multiplexed.
     pub fn is_cmo_multiplexed(&self) -> bool {
         self.barcode_multiplexing_type() == Some(BarcodeMultiplexingType::CellLevel(CellLevel::CMO))
     }
 
+    /// Return true if this fingerprint is Hashtag multiplexed.
     pub fn is_hashtag_multiplexed(&self) -> bool {
         self.barcode_multiplexing_type()
             == Some(BarcodeMultiplexingType::CellLevel(CellLevel::Hashtag))
     }
 
+    /// Return true if this fingerprint is RTL multiplexed.
     pub fn is_rtl_multiplexed(&self) -> bool {
         self.barcode_multiplexing_type() == Some(BarcodeMultiplexingType::ReadLevel(ReadLevel::RTL))
     }
 
+    /// Return true if this fingerprint is Overhang multiplexed.
     pub fn is_overhang_multiplexed(&self) -> bool {
         self.barcode_multiplexing_type() == Some(BarcodeMultiplexingType::ReadLevel(ReadLevel::OH))
     }
 }
 
+/// A sample definition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sample {
+    /// Unique identifier for the sample.
     pub sample_id: String,
+    /// Description of the sample.
     pub description: String,
-    /// set of places where I can find cells for this sample.
-    /// it is invalid to have an empty fingerprint
-    /// In 4.0, either all the fingerprints are untagged or all are cmo tagged
-    /// No two samples can share the same fingerprint
-    pub fingerprints: Vec<Fingerprint>, // Should not be empty
+    /// Set of places where I can find cells for this sample.
+    /// It is invalid to have an empty fingerprint.
+    /// In 4.0, either all the fingerprints are untagged or all are cmo tagged.
+    /// No two samples can share the same fingerprint.
+    pub fingerprints: Vec<Fingerprint>,
 }
 
 impl Sample {
@@ -920,6 +1159,7 @@ pub struct CrMultiGraphBuilder {
 }
 
 impl CrMultiGraphBuilder {
+    /// Create a new builder.
     pub fn new() -> Self {
         CrMultiGraphBuilder {
             libraries: TxHashMap::default(),
@@ -928,6 +1168,7 @@ impl CrMultiGraphBuilder {
         }
     }
 
+    /// Add a library to the graph.
     pub fn push_library(
         &mut self,
         physical_library_id: String,
@@ -953,6 +1194,7 @@ impl CrMultiGraphBuilder {
         Ok(())
     }
 
+    /// Add a fingerprint to the graph.
     // This needs to be called after populating all the libraries. This could be enforced
     // by a simple state machine, but it is currently not.
     pub fn push_fingerprint(
@@ -999,6 +1241,7 @@ impl CrMultiGraphBuilder {
         Ok(())
     }
 
+    /// Build the graph.
     pub fn build(self) -> CrMultiGraph {
         CrMultiGraph {
             libraries: self
@@ -1021,12 +1264,13 @@ impl Default for CrMultiGraphBuilder {
     }
 }
 
+/// Multi-run graph definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrMultiGraph {
-    /// Incoming sequencing data
+    /// Incoming sequencing data.
     pub libraries: Vec<LibraryDef>,
 
-    /// Sample metadata table
+    /// Sample metadata table.
     pub samples: Vec<Sample>,
 }
 
@@ -1096,26 +1340,29 @@ impl CrMultiGraph {
     }
 }
 
+/// Information about a library for either count or aggr runs.
 #[derive(Deserialize, Serialize, Debug, PartialOrd, Ord, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum LibraryInfo {
-    Count(crate::rna_read::LibraryInfo),
-    Aggr(crate::aggr::LibraryInfo),
+    /// Library info from a count run.
+    Count(RnaLibraryInfo),
+    /// Library info from an aggregation run.
+    Aggr(AggrLibraryInfo),
 }
 
-impl From<crate::aggr::LibraryInfo> for LibraryInfo {
-    fn from(v: crate::aggr::LibraryInfo) -> Self {
+impl From<AggrLibraryInfo> for LibraryInfo {
+    fn from(v: AggrLibraryInfo) -> Self {
         LibraryInfo::Aggr(v)
     }
 }
 
-impl From<crate::rna_read::LibraryInfo> for LibraryInfo {
-    fn from(v: crate::rna_read::LibraryInfo) -> Self {
+impl From<RnaLibraryInfo> for LibraryInfo {
+    fn from(v: RnaLibraryInfo) -> Self {
         LibraryInfo::Count(v)
     }
 }
 
-impl TryFrom<LibraryInfo> for crate::rna_read::LibraryInfo {
+impl TryFrom<LibraryInfo> for RnaLibraryInfo {
     type Error = anyhow::Error;
 
     fn try_from(value: LibraryInfo) -> Result<Self> {
@@ -1126,7 +1373,7 @@ impl TryFrom<LibraryInfo> for crate::rna_read::LibraryInfo {
     }
 }
 
-impl TryFrom<LibraryInfo> for crate::aggr::LibraryInfo {
+impl TryFrom<LibraryInfo> for AggrLibraryInfo {
     type Error = anyhow::Error;
 
     fn try_from(value: LibraryInfo) -> Result<Self> {
@@ -1191,6 +1438,17 @@ pub enum MinimapPreset {
     SpliceSr,
 }
 
+/// Resolved aligner configuration for a count gem well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, MartianStruct)]
+pub struct AlignerSettings {
+    /// The chosen aligner.
+    pub aligner: AlignerParam,
+    /// The Minimap2 preset (only meaningful when `aligner == Minimap2`).
+    pub minimap_preset: Option<MinimapPreset>,
+    /// True if the chosen aligner is anything other than Minimap2.
+    pub no_minimap: bool,
+}
+
 /// GeneticDemuxParams struct
 #[derive(Clone, Serialize, Deserialize, MartianStruct, Debug)]
 pub struct GeneticDemuxParams {
@@ -1221,61 +1479,58 @@ pub struct KnownGenotypes {
     pub sample_names: Vec<String>,
 }
 
-// VCF file
-martian_filetype!(Vcf, "vcf");
-
-// Matrix Market file
-martian_filetype!(Mtx, "mtx");
-
-// FASTA file
-martian_filetype!(FastaFile, "fa");
-
-// Shardio file containing BAM Record objects from rust_htslib,
-// in position-sorted order
-martian_filetype!(AlignShardFile, "asf");
-
-// BAM file's SAM header
-martian_filetype!(SamHeaderFile, "sam");
-
-/// BAM contig information
+/// BAM contig information.
 pub struct BamContigInfo {
-    /// Contig name
+    /// Contig name.
     pub name: String,
-    /// Contig target ID (0-based index in the BAM header)
+    /// Contig target ID (0-based index in the BAM header).
     pub tid: u32,
-    /// Contig length
+    /// Contig length.
     pub length: u64,
 }
 
 impl SamHeaderFile {
+    /// Return a BAM header view.
+    fn read_header_view(&self) -> Result<HeaderView> {
+        Ok(HeaderView::from_bytes(
+            &std::fs::read(self).with_context(|| self.display().to_string())?,
+        ))
+    }
+
+    /// Return a BAM header.
+    pub fn read_header(&self) -> Result<Header> {
+        Ok(Header::from_template(&self.read_header_view()?))
+    }
+
     /// Get a vector of contig information
-    pub fn contig_info(&self) -> impl Iterator<Item = BamContigInfo> {
-        let bam_reader = BamReader::from_path(self).unwrap();
-        let header = bam_reader.header();
-        #[expect(clippy::needless_collect)]
-        let bam_contig_infos: Vec<_> = header
+    fn contig_info(&self) -> Vec<BamContigInfo> {
+        let header = self.read_header_view().unwrap();
+        header
             .target_names()
             .into_iter()
-            .map(move |s| {
-                let tid = header.tid(s).unwrap();
-                let name = String::from_utf8(s.to_vec()).unwrap();
+            .map(|name_bytes| {
+                let tid = header.tid(name_bytes).unwrap();
+                let name = str::from_utf8(name_bytes).unwrap().to_string();
                 let length = header.target_len(tid).unwrap();
                 BamContigInfo { name, tid, length }
             })
-            .collect();
-        bam_contig_infos.into_iter()
+            .collect()
     }
 
     /// Get a map of each contig name to its target ID and length
     pub fn contig_info_by_name(&self) -> TxHashMap<String, BamContigInfo> {
         self.contig_info()
+            .into_iter()
             .map(|info| (info.name.clone(), info))
             .collect()
     }
 
     /// Get a map of each target ID to contig name and length
     pub fn contig_info_by_tid(&self) -> TxHashMap<u32, BamContigInfo> {
-        self.contig_info().map(|info| (info.tid, info)).collect()
+        self.contig_info()
+            .into_iter()
+            .map(|info| (info.tid, info))
+            .collect()
     }
 }
 
@@ -1294,7 +1549,6 @@ mod tests {
     use super::*;
     use barcode::BcSeq;
     use insta::assert_json_snapshot;
-    use std::fs::write;
     use tempfile::NamedTempFile;
 
     fn barcode(seq: &[u8]) -> Barcode {
@@ -1317,7 +1571,7 @@ mod tests {
                 "TTGAGGAGTTAGTGAGAACGCCGA-1"
             ]
         }"#;
-        write(file_path, json_string).unwrap();
+        std::fs::write(file_path, json_string).unwrap();
 
         let sample_barcode_expected = SampleBarcodes(TxHashMap::from_iter([
             (
@@ -1341,6 +1595,34 @@ mod tests {
             SampleBarcodes::read_from_json(Some(&SampleBarcodesFile::from(file_path))).unwrap(),
             sample_barcode_expected,
         );
+    }
+
+    #[test]
+    fn test_sample_barcode_membership_counts() -> Result<()> {
+        let file = NamedTempFile::with_suffix(".json")?;
+        let path = SampleBarcodesFile::from(file.path());
+        let value = serde_json::json!({
+            "s1": ["AAAAAAAAAAAAAAAA-1", "AAAAAAAAAAAAAAAC-1"],
+            "s2": ["AAAAAAAAAAAAAAAC-1"],
+            "empty": [], "unassigned": ["AAAAAAAAAAAAAAAG-1"]
+        });
+        for text in [
+            serde_json::to_string(&value)?,
+            serde_json::to_string_pretty(&value)?,
+        ] {
+            std::fs::write(&path, text)?;
+            let counts = SampleBarcodes::read_counts(&path)?;
+            let parsed: TxHashMap<_, _> = SampleBarcodes::read_from_json(Some(&path))?
+                .into_iter()
+                .map(|(key, barcodes)| (key, barcodes.len()))
+                .collect();
+            assert_eq!(counts, parsed);
+            assert_eq!(counts[&SampleAssignment::from("s1".to_string())], 2);
+            assert_eq!(counts[&SampleAssignment::from("s2".to_string())], 1);
+            assert_eq!(counts[&SampleAssignment::from("empty".to_string())], 0);
+            assert_eq!(counts[&SampleAssignment::from("unassigned".to_string())], 1);
+        }
+        Ok(())
     }
 
     fn untagged_single_gw_graph() -> Result<CrMultiGraph> {

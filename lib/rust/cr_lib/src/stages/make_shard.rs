@@ -1,29 +1,26 @@
 //! Martian stage MAKE_SHARD
-#![deny(missing_docs)]
 
 use crate::SequencingMetricsFormat;
 use crate::barcode_correction_metrics::{BarcodeCorrectionMetrics, BarcodeCorrectionMetricsFormat};
-use crate::barcode_sort::{BarcodeSortResults, execute_barcode_sort_with_visitor};
+use crate::barcode_sort::{
+    BarcodeSortResults, ReadSubsampleFile, execute_barcode_sort_with_visitor,
+};
 use crate::make_shard_metrics::{
-    MakeShardHistograms, MakeShardMetricProc, MakeShardMetrics, SequencerPlatformMetrics,
+    MAX_UNKNOWN_FBC_TO_REPORT, MIN_FRAC_READS_UNKNOWN_FBC, MakeShardHistograms,
+    MakeShardMetricProc, MakeShardMetrics, SequencerPlatformMetrics, UnknownFbcCountsFormat,
+    finish_unknown_fbc_counts, top_unknown_fbcs_per_library,
 };
 use crate::types::{ReadPrefixCountFile, ReadShardFile, UmiCountFile};
 use anyhow::{Result, bail, ensure};
 use barcode::{BarcodeConstruct, BcSegSeq};
-use cr_types::chemistry::{ChemistryDefs, ChemistryDefsExt};
-use cr_types::reference::feature_reference::{
-    FeatureConfig, FeatureReference, FeatureReferenceFile, FeatureType, TargetGeneIndicesFile,
-};
-use cr_types::reference::probe_set_reference::TargetSetFile;
-use cr_types::reference::reference_info::ReferenceInfo;
-use cr_types::rna_read::RnaChunk;
-use cr_types::types::{BcSegmentCountFormat, FeatureBarcodeType, LibraryType, VdjChainType};
 use cr_types::{
-    ERROR_CODE_INFO, FeatureCountFormat, FeatureReferenceFormat, MetricsFile,
-    PerLibrarySortedBarcodeCounts, SortedBarcodeCountFile,
-    write_sorted_count_file_from_unordered_histogram,
+    BcSegmentCountFormat, ChemistryDefs, ChemistryDefsExt, ERROR_CODE_INFO, FeatureBarcodeType,
+    FeatureConfig, FeatureCountFormat, FeatureReference, FeatureReferenceFormat,
+    FeatureReferencePath, FeatureType, LibraryType, MetricsFile, PerLibrarySortedBarcodeCounts,
+    ReferenceInfo, RnaChunk, SortedBarcodeCountFile, TargetGeneIndicesFile, TargetSetPath,
+    VdjChainType, write_sorted_counts_from_histogram,
 };
-use fastq_set::read_pair::{ReadHeader, WhichRead};
+use fastq_set::{ReadHeader, ReaderMode, WhichRead};
 use itertools::{Itertools, zip_eq};
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro, martian_filetype};
@@ -31,15 +28,24 @@ use martian_filetypes::bin_file::BinaryFormat;
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::{FileTypeRead, FileTypeWrite};
 use metric::{Histogram, JsonReport, JsonReporter, Metric, SimpleHistogram, TxHashMap, TxHashSet};
-use multi::config::multiconst::{FEATURE, GENE_EXPRESSION, VDJ};
+use multi::{FEATURE, GENE_EXPRESSION, VDJ};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-// Report up to 50 unknown feature barcode sequences which occupies at least 0.1% library reads
-const MAX_UNKNOWN_FBC_TO_REPORT: usize = 50;
-const MIN_FRAC_READS_UNKNOWN_FBC: f64 = 0.001;
+/// Total chunk core budget (reader + rest of the worker chain) for each
+/// [`ReaderMode`]. These are distinct, independently-tuned quantities.
+fn num_threads_for_mode(mode: ReaderMode) -> isize {
+    match mode {
+        // Approximately how many cores we need with single-threaded gzip decompression.
+        ReaderMode::PlainFastq => 4,
+        // Approximately how many cores we need with 4-thread bgzf decompression
+        ReaderMode::BgzfFastq => 8,
+        // TODO: assumed equal to the bgzf FASTQ case until empirically tuned.
+        ReaderMode::Bam => 8,
+    }
+}
 
 martian_filetype!(MakeShardMetricsFile, "msm");
 
@@ -54,9 +60,9 @@ pub struct MakeShardStageInputs {
     pub subsample_rate: Option<f64>,
     pub initial_reads: Option<usize>,
     pub reference_info: Option<ReferenceInfo>,
-    pub feature_reference: Option<FeatureReferenceFile>,
+    pub feature_reference: Option<FeatureReferencePath>,
     pub target_features: Option<TargetGeneIndicesFile>,
-    pub target_set: Option<TargetSetFile>,
+    pub target_set: Option<TargetSetPath>,
     pub target_set_name: Option<String>,
     pub feature_config: Option<FeatureConfig>,
     pub umi_min_read_length: Option<usize>,
@@ -71,18 +77,22 @@ pub struct MakeShardStageInputs {
 pub struct MakeShardChunkInputs {
     chunk_id: usize,
     feature_reference_binary: Option<FeatureReferenceFormat>,
-    use_multithread_bgzf: bool,
+    reader_mode: ReaderMode,
 }
 
 #[derive(Clone, Serialize, Deserialize, MartianStruct)]
 pub struct MakeShardChunkOutputs {
     valid_shard: ReadShardFile,
     invalid_shard: ReadShardFile,
+    read_subsample: ReadSubsampleFile,
     feature_counts: FeatureCountFormat,
     read_prefix_counts: ReadPrefixCountFile,
     umi_counts: UmiCountFile,
     chunk_summary: BinaryFormat<MakeShardMetricsFile, MakeShardMetrics>,
     chunk_hist: BinaryFormat<MakeShardHistogramsFile, MakeShardHistograms>,
+    /// Sequence-sorted counts of feature-barcode sequences that matched a
+    /// feature pattern but no single feature; absent when there are none.
+    unknown_fbc_counts: Option<UnknownFbcCountsFormat>,
     valid_bc_counts: SortedBarcodeCountFile,
     bc_correct_summary: BarcodeCorrectionMetricsFormat,
     total_read_pairs: i64,
@@ -92,6 +102,7 @@ pub struct MakeShardChunkOutputs {
 pub struct MakeShardStageOutputs {
     pub valid: Vec<ReadShardFile>,
     pub invalid: Vec<ReadShardFile>,
+    pub subsample: Vec<ReadSubsampleFile>,
     pub barcode_counts: PerLibrarySortedBarcodeCounts,
     pub barcode_segment_counts: BcSegmentCountFormat,
     pub feature_counts: FeatureCountFormat,
@@ -149,14 +160,14 @@ impl MartianStage for MakeShard {
             .iter()
             .enumerate()
             .map(|(chunk_id, chunk)| -> Result<_> {
-                let use_multithread_bgzf = chunk.fastqs.is_bgzf()?;
+                let reader_mode = chunk.fastqs.reader_mode()?;
                 Ok((
                     MakeShardChunkInputs {
                         chunk_id,
                         feature_reference_binary: feature_reference.clone(),
-                        use_multithread_bgzf,
+                        reader_mode,
                     },
-                    Resource::with_mem_gb(9).threads(if use_multithread_bgzf { 8 } else { 4 }),
+                    Resource::with_mem_gb(8).threads(num_threads_for_mode(reader_mode)),
                 ))
             })
             .collect::<Result<StageDef<_>>>()?
@@ -185,7 +196,18 @@ impl MartianStage for MakeShard {
             if let Some(r2_length) = args.r2_length {
                 chunk.set_illumina_r2_trim_length(r2_length);
             }
-            if let Some(umi_min_read_length) = args.umi_min_read_length {
+
+            if chunk.adapter_trimmer_config.is_some() {
+                // Require the full nominal UMI length for long-read sequencing.
+                // by modifying the chemistry to set `min_length` to `None`.
+                assert_eq!(
+                    args.umi_min_read_length, None,
+                    "The --umi-min-read-length parameter is not valid for long-read sequencing."
+                );
+                for umi in &mut chemistry.umi {
+                    umi.min_length = None;
+                }
+            } else if let Some(umi_min_read_length) = args.umi_min_read_length {
                 for umi in &mut chemistry.umi {
                     if umi.length > umi_min_read_length {
                         umi.min_length = Some(umi_min_read_length);
@@ -206,6 +228,7 @@ impl MartianStage for MakeShard {
         // Output filenames
         let valid_shard: ReadShardFile = rover.make_path("valid");
         let invalid_shard: ReadShardFile = rover.make_path("invalid");
+        let read_subsample: ReadSubsampleFile = rover.make_path("read_subsample");
         let feature_counts: FeatureCountFormat = rover.make_path("feature_counts");
         let read_prefix_counts: ReadPrefixCountFile = rover.make_path("read_prefix_counts");
         let umi_counts: UmiCountFile = rover.make_path("umi_counts");
@@ -228,6 +251,7 @@ impl MartianStage for MakeShard {
             chemistry,
             valid_shard.to_path_buf(),
             invalid_shard.to_path_buf(),
+            &read_subsample,
             initial_reads,
             &proc,
             if args.skip_read_id {
@@ -235,7 +259,8 @@ impl MartianStage for MakeShard {
             } else {
                 ReadHeader::KeepId
             },
-            chunk_args.use_multithread_bgzf,
+            chunk_args.reader_mode,
+            rover.make_path("unknown_fbc_run"),
         )?;
 
         accum.metrics.platform = Some(infer_sequencing_platform(&rna_chunk)?);
@@ -243,8 +268,12 @@ impl MartianStage for MakeShard {
         feature_counts.write(&accum.feature_counts)?;
         chunk_summary.write(&accum.metrics)?;
         chunk_hist.write(&accum.histograms)?;
+        let unknown_fbc_counts = finish_unknown_fbc_counts(
+            accum.unknown_feature_bcs,
+            &rover.make_path::<PathBuf>("unknown_fbc_counts"),
+        )?;
 
-        let valid_bc_counts = write_sorted_count_file_from_unordered_histogram(
+        let valid_bc_counts = write_sorted_counts_from_histogram(
             &valid_bc_counts,
             &rover.make_path::<PathBuf>("valid_bc_counts"),
         )?;
@@ -265,21 +294,17 @@ impl MartianStage for MakeShard {
 
         let total_read_pairs = metrics.valid_items + metrics.invalid_items;
 
-        ensure!(
-            total_read_pairs > 0,
-            "There were no reads to process. Please check whether the read lengths in the input \
-             fastqs satisfy the minumum read length requirements for the chemistry."
-        );
-
         Ok(MakeShardChunkOutputs {
             total_read_pairs,
             valid_shard,
             invalid_shard,
+            read_subsample,
             feature_counts,
             read_prefix_counts,
             umi_counts,
             chunk_summary,
             chunk_hist,
+            unknown_fbc_counts,
             valid_bc_counts,
             bc_correct_summary,
         })
@@ -325,6 +350,12 @@ impl MartianStage for MakeShard {
 
         let total_read_pairs = chunk_outs.iter().map(|co| co.total_read_pairs).sum();
 
+        ensure!(
+            total_read_pairs > 0,
+            "There were no reads to process. Please check whether the read lengths in the input \
+             fastqs satisfy the minumum read length requirements for the chemistry."
+        );
+
         let mut per_lib_per_fastq_id_metrics: TxHashMap<_, TxHashMap<_, MakeShardMetrics>> =
             TxHashMap::default();
         let mut per_lib_hist = TxHashMap::default();
@@ -355,18 +386,22 @@ impl MartianStage for MakeShard {
         let PerLibHistograms {
             valid_bc_segment_counts,
             per_lib_r1_lengths,
-            unknown_feature_bcs,
         } = decompose_per_lib_histograms(per_lib_hist);
 
-        let top_unknown_fbc_seqs: TxHashMap<_, _> = unknown_feature_bcs
-            .into_iter()
-            .map(|(k, v)| (k, v.top_n(MAX_UNKNOWN_FBC_TO_REPORT)))
-            .collect();
+        let top_unknown_fbc_seqs = top_unknown_fbcs_per_library(
+            zip_eq(&read_chunks, &chunk_outs).map(|(read_chunk, chunk_out)| {
+                (
+                    read_chunk.library_type(),
+                    chunk_out.unknown_fbc_counts.clone(),
+                )
+            }),
+            MAX_UNKNOWN_FBC_TO_REPORT,
+        )?;
 
         let mut per_lib_seq_metrics = TxHashMap::default();
         let mut per_lib_metrics = TxHashMap::default();
         for (library_id, (library_type, per_fastq_id_metrics)) in
-            (0_u16..).zip(per_lib_per_fastq_id_metrics.into_iter())
+            (0_u16..).zip(per_lib_per_fastq_id_metrics)
         {
             let mut lib_metrics = MakeShardMetrics::default();
             let mut seq_metrics_rows = Vec::new();
@@ -408,35 +443,35 @@ impl MartianStage for MakeShard {
             }
         }
 
-        // Also if r1_lengths are different, abort the run and complain
-        let mut r1_lengths = SimpleHistogram::default();
-        for this_lib_r1_len in per_lib_r1_lengths.into_values() {
-            r1_lengths.merge(this_lib_r1_len);
-        }
-        if r1_lengths.len() > 1 {
+        // Abort if R1 lengths are different within a library.
+        for (&lib_id, r1_lengths) in per_lib_r1_lengths
+            .iter()
+            .filter(|(_lib_id, r1_lengths)| r1_lengths.len() >= 2)
+        {
             let r1_min_observed = r1_lengths.min_key().unwrap();
             let r1_max_observed = r1_lengths.max_key().unwrap();
             let umi_max_length = read_chunks
                 .iter()
+                .filter(|chunk| chunk.library_type == lib_id)
                 .flat_map(|chunk| {
                     args.chemistry_defs[&chunk.library_type]
                         .umi
                         .iter()
                         .filter(|x| x.read_type == WhichRead::R1)
-                        .map(|x| x.offset + x.min_length.unwrap_or(x.length))
+                        .map(|x| x.offset + x.length)
                 })
                 .max()
                 .unwrap_or(0);
 
             ensure!(
                 r1_min_observed >= umi_max_length,
-                "TXRNGR10009: We detected a mixture of different R1 lengths ([{min}-{max}]), which \
-                 breaks assumptions in how UMIs are tabulated and corrected. To process these \
-                 data, you will need to truncate to the shortest observed R1 length by providing \
-                 {min} to the --r1-length argument if you are running count/vdj, via the \
+                "TXRNGR10009: We detected a mixture of different R1 lengths ([{min}-{max}]) in \
+                 library {lib_id}, which breaks assumptions in how UMIs are corrected and counted. \
+                 To process these data, you will need to truncate to the shortest observed R1 length \
+                 by providing {min} to the --r1-length argument if you are running count, via the \
                  --rna-r1-length parameter if you are running Multiome, or via the r1-length \
-                 parameter in each of the following tables of your multi config CSV if you are \
-                 running multi: [{tbl}]. {ERROR_CODE_INFO}",
+                 parameter in each of the following tables of your config CSV if you are \
+                 running count with --config: [{tbl}]. {ERROR_CODE_INFO}",
                 min = r1_min_observed,
                 max = r1_max_observed,
                 tbl = lib_types
@@ -488,6 +523,10 @@ impl MartianStage for MakeShard {
         Ok(MakeShardStageOutputs {
             valid: chunk_outs.iter().map(|x| x.valid_shard.clone()).collect(),
             invalid: chunk_outs.iter().map(|x| x.invalid_shard.clone()).collect(),
+            subsample: chunk_outs
+                .iter()
+                .map(|x| x.read_subsample.clone())
+                .collect(),
             // Merge the valid barcode counts.
             barcode_counts: PerLibrarySortedBarcodeCounts::merge_from_iter(
                 chunk_outs
@@ -513,27 +552,24 @@ impl MartianStage for MakeShard {
 struct PerLibHistograms {
     valid_bc_segment_counts: TxHashMap<LibraryType, BarcodeConstruct<SimpleHistogram<BcSegSeq>>>,
     per_lib_r1_lengths: TxHashMap<LibraryType, SimpleHistogram<usize>>,
-    unknown_feature_bcs: TxHashMap<LibraryType, SimpleHistogram<String>>,
 }
 
 /// Decompose the per-library histograms into individual per-library maps by transferring ownership.
 fn decompose_per_lib_histograms(
     per_lib_histos: TxHashMap<LibraryType, MakeShardHistograms>,
 ) -> PerLibHistograms {
-    let (valid_bc_segment_counts, per_lib_r1_lengths, unknown_feature_bcs) = per_lib_histos
+    let (valid_bc_segment_counts, per_lib_r1_lengths) = per_lib_histos
         .into_iter()
         .map(|(lib_type, x)| {
             (
                 (lib_type, x.valid_bc_segment_counts),
                 (lib_type, x.r1_lengths),
-                (lib_type, x.unknown_feature_bcs),
             )
         })
-        .multiunzip();
+        .unzip();
     PerLibHistograms {
         valid_bc_segment_counts,
         per_lib_r1_lengths,
-        unknown_feature_bcs,
     }
 }
 
@@ -542,25 +578,16 @@ fn read_hashtag_sequences() -> TxHashSet<String> {
     // id,name,read,pattern,sequence,feature_type
     const SEQUENCE_COLUMN_INDEX: usize = 4;
 
-    [
-        include_str!("data/PTG_HashMax.csv"),
-        include_str!("data/TotalSeq_Hashtag.csv"),
-    ]
-    .into_iter()
-    .flat_map(|csv_str| {
-        let mut reader = csv::Reader::from_reader(csv_str.as_bytes());
-        assert_eq!(
-            &reader.headers().unwrap()[SEQUENCE_COLUMN_INDEX],
-            "sequence"
-        );
-        reader
-            .records()
-            .map(|record: csv::Result<csv::StringRecord>| {
-                record.unwrap()[SEQUENCE_COLUMN_INDEX].to_string()
-            })
-            .collect::<Vec<_>>()
-    })
-    .collect()
+    let mut reader = csv::Reader::from_reader(include_str!("data/Hashtag-v1.0.0.csv").as_bytes());
+    assert_eq!(
+        &reader.headers().unwrap()[SEQUENCE_COLUMN_INDEX],
+        "sequence"
+    );
+    reader
+        .records()
+        .map_ok(|record| record[SEQUENCE_COLUMN_INDEX].to_string())
+        .try_collect()
+        .unwrap()
 }
 
 /// Calculate metrics on feature counts.
@@ -571,7 +598,7 @@ fn read_hashtag_sequences() -> TxHashSet<String> {
 /// Return no metric for no hashtag feature types in the feature reference.
 /// Return null for no hashtag feature sequences in the feature reference.
 /// Return 0 for no hashtag feature reads detected in the data.
-fn calculate_feature_metrics(
+pub(super) fn calculate_feature_metrics(
     feature_counts: &[i64],
     feature_reference: &FeatureReference,
 ) -> JsonReporter {
@@ -635,8 +662,13 @@ fn calculate_feature_metrics(
 }
 
 /// Attempt to infer the sequencing platform from the first read ID.
-fn infer_sequencing_platform(rna_chunk: &RnaChunk) -> Result<SequencerPlatformMetrics> {
-    let Some(read) = rna_chunk.read_iter(ReadHeader::KeepId, None)?.next() else {
+///
+/// This recognizes only Illumina/Ultima-style colon-separated FASTQ headers.
+pub(super) fn infer_sequencing_platform(rna_chunk: &RnaChunk) -> Result<SequencerPlatformMetrics> {
+    if rna_chunk.fastqs.is_bam_path() {
+        return Ok(SequencerPlatformMetrics::default());
+    }
+    let Some(read) = rna_chunk.read_iter(ReadHeader::KeepId, None, None)?.next() else {
         bail!("could not infer sequencing platform, no reads in RNA chunk");
     };
     Ok(SequencerPlatformMetrics::from_fastq_id(

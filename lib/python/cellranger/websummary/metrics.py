@@ -1,5 +1,6 @@
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
 """Tools for managing metrics with metadata attached."""
+
 from __future__ import annotations
 
 # Copied from cellranger-atac (commit 5ccda578ed71e24289c6ea9bb6dec4d9de5d11dc)
@@ -46,7 +47,7 @@ required_cols = {
 }
 
 
-def get_maybe_nested_key(data: dict, key: str):
+def get_maybe_nested_key(data: dict, key: str):  # noqa: ANN201
     """Given a key which may be nested using the dot notation, return the value.
 
     This function will return None if the key is not found. The maximum depth of nesting
@@ -62,12 +63,12 @@ def get_maybe_nested_key(data: dict, key: str):
     return None
 
 
-def _validate_expected_keys_present(keys):
+def _validate_expected_keys_present(keys):  # noqa: ANN001, ANN202
     missing_keys = required_cols - keys
     assert len(missing_keys) == 0, "Expected keys in Metrics CSV file not found."
 
 
-def convert_value(func):
+def convert_value(func):  # noqa: ANN001, ANN201
     """Decorator to convert from strings "NaN", "Inf", "-Inf" back to floats.
 
     This is used to enable comparisons with numeric types.
@@ -76,14 +77,14 @@ def convert_value(func):
         func: A function with value, target as args
     """
 
-    def _convert_and_test(value, target):
+    def _convert_and_test(value, target):  # noqa: ANN001, ANN202
         value = desanitize_value(value)
         return func(value, target)
 
     return _convert_and_test
 
 
-def load_metric_data(metric_csv_file):
+def load_metric_data(metric_csv_file):  # noqa: ANN001, ANN201
     """Loads the metric metadata as a dictionary by parsing the input csv file.
 
     Entries can point to another entry. For example 'alert_warn_detail_cs' field
@@ -104,22 +105,25 @@ def load_metric_data(metric_csv_file):
     for i, row in data.iterrows():
         for k, v in row.items():
             if v in headers:
-                data.at[i, k] = row[v]
+                data.at[i, k] = row[v]  # noqa: PD008
     # Return the data as a dictionary
     metric_data = OrderedDict()
-    for key in data.index.values:
+    for key in data.index.values:  # noqa: PD011
         if key in metric_data:
-            raise OSError("Metrics file cannot contain duplicated keys")
+            raise OSError("Metrics file cannot contain duplicated keys")  # noqa: TRY003
         metric_data[key] = data.loc[key]
 
         # Makes empty values None instead of NaN where appropriate
         # if do in context of entire dataframe vs. one key at a time can still get NaNs
-        metric_data[key] = metric_data[key].where(pd.notnull(metric_data[key]), None)
+        metric_data[key] = metric_data[key].where(pd.notnull(metric_data[key]), None)  # noqa: PD004
     return metric_data
 
 
-def output_metrics_csv_from_annotations(
-    metric_annotations, sample_data, out_fname, species_list=None
+def output_metrics_csv_from_annotations(  # noqa: ANN201
+    metric_annotations,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    out_fname,  # noqa: ANN001
+    species_list=None,  # noqa: ANN001
 ):
     """Produces a metrics csv file from.
 
@@ -136,7 +140,9 @@ def output_metrics_csv_from_annotations(
 
 
 class MetricAnnotations:
-    def __init__(self, metric_file=None, intron_mode_alerts=False):
+    """Loads metric metadata from a metrics CSV and generates evaluated Metric objects."""
+
+    def __init__(self, metric_file=None, intron_mode_alerts=False):  # noqa: ANN001, ANN204
         """Load in metric information from the associated csv file."""
         metric_file = "metrics.csv" if metric_file is None else metric_file
         file_path = os.path.join(os.path.dirname(__file__), metric_file)
@@ -147,8 +153,14 @@ class MetricAnnotations:
             self._override_metric_settings(file_path)
         self.source_file = file_path
 
-    def gen_metric(
-        self, key, value, species=None, is_barnyard=False, debug=True, is_cumulative=False
+    def gen_metric(  # noqa: ANN201
+        self,
+        key,  # noqa: ANN001
+        value,  # noqa: ANN001
+        species=None,  # noqa: ANN001
+        is_barnyard=False,  # noqa: ANN001
+        debug=True,  # noqa: ANN001
+        is_cumulative=False,  # noqa: ANN001
     ):
         """Returns a single metric object for the given key and value.
 
@@ -206,7 +218,7 @@ class MetricAnnotations:
             is_cumulative=is_cumulative,
         )
 
-    def compile_summary_metrics(self, value_dict, species_list=None):
+    def compile_summary_metrics(self, value_dict, species_list=None):  # noqa: ANN001, ANN201
         """Processes a metrics dictionary and select summary metrics based on 2nd column in.
 
         metrics.csv for keys provided or all registered keys in metrics.csv
@@ -218,7 +230,7 @@ class MetricAnnotations:
         mets = self.gen_metric_list(value_dict, keys, species_list)
         return mets
 
-    def gen_metric_helptext(self, keys):
+    def gen_metric_helptext(self, keys):  # noqa: ANN001, ANN201
         """Processes a metrics dictionary and generates helptext for keys if present in metrics.csv."""
         output = []
         for key in keys:
@@ -231,7 +243,7 @@ class MetricAnnotations:
                 print(f"{key} not found in registered metrics")
         return output
 
-    def gen_metric_list(self, value_dict, keys, species_list, debug=True):
+    def gen_metric_list(self, value_dict, keys, species_list, debug=True):  # noqa: ANN001, ANN201
         """Returns a list of metric objects for the provided keys, using the value dictionary to get values for.
 
         each metric.  When metrics are species-specific, a list of species is required.  Alerts are raised when
@@ -250,7 +262,9 @@ class MetricAnnotations:
             metric_info = self.metric_data[key]
             if metric_info.is_species_specific:
                 if (species_list is None or not species_list) and not is_antibody_only:
-                    raise ValueError("Must provide a species list for species-specific metrics")
+                    raise ValueError(  # noqa: TRY003
+                        "Must provide a species list for species-specific metrics"
+                    )
 
                 if is_barnyard and metric_info.include_cumulative:
                     subkey = add_multi_prefix(key)
@@ -287,7 +301,8 @@ class MetricAnnotations:
 
         return output
 
-    def output_metrics_csv(self, sample_data, filename, species_list=None):
+    def output_metrics_csv(self, sample_data, filename, species_list=None):  # noqa: ANN001, ANN201
+        """Write the compiled summary metrics for sample_data to a CSV file."""
         assert isinstance(sample_data, SampleData)
         mets = self.compile_summary_metrics(sample_data.summary, species_list=species_list)
         header = [x.name for x in mets]
@@ -296,7 +311,7 @@ class MetricAnnotations:
             writer = csv.writer(f, lineterminator="\n")
             writer.writerows([header, values])
 
-    def _override_metric_settings(self, filename):
+    def _override_metric_settings(self, filename):  # noqa: ANN001, ANN202
         """In order to enable metric settings to inherit from others, we can load up a second file with.
 
         settings that add or extend the previous ones.
@@ -312,40 +327,52 @@ class MetricAnnotations:
 
 
 class SpatialMetricAnnotations(MetricAnnotations):
-    def __init__(self, intron_mode_alerts=False):
+    """Metric annotations loaded from spatial_metrics.csv."""
+
+    def __init__(self, intron_mode_alerts=False):  # noqa: ANN001, ANN204
         super().__init__("spatial_metrics.csv", intron_mode_alerts=intron_mode_alerts)
 
 
 class SpatialHDMetricAnnotations(SpatialMetricAnnotations):
-    def __init__(self, intron_mode_alerts=False):
+    """Spatial metric annotations extended with Visium HD metrics."""
+
+    def __init__(self, intron_mode_alerts=False):  # noqa: ANN001, ANN204
         super().__init__(intron_mode_alerts=intron_mode_alerts)
         file_path = os.path.join(os.path.dirname(__file__), "spatial_hd_metrics.csv")
         self._override_metric_settings(file_path)
 
 
 class SpatialAggrMetricAnnotations(SpatialMetricAnnotations):
-    def __init__(self):
+    """Spatial metric annotations extended with aggregation metrics."""
+
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         file_path = os.path.join(os.path.dirname(__file__), "spatial_aggr_metrics.csv")
         self._override_metric_settings(file_path)
 
 
 class SpatialTargetedMetricAnnotations(SpatialMetricAnnotations):
-    def __init__(self):
+    """Spatial metric annotations extended with targeted gene expression metrics."""
+
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         file_path = os.path.join(os.path.dirname(__file__), "spatial_targeted_metrics.csv")
         self._override_metric_settings(file_path)
 
 
 class SpatialTargetedAggrMetricAnnotations(SpatialAggrMetricAnnotations):
-    def __init__(self):
+    """Spatial aggregation metric annotations extended with targeted gene expression metrics."""
+
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         file_path = os.path.join(os.path.dirname(__file__), "spatial_targeted_aggr_metrics.csv")
         self._override_metric_settings(file_path)
 
 
 class SpatialTemplateLigationAggrMetricAnnotations(SpatialAggrMetricAnnotations):
-    def __init__(self):
+    """Spatial aggregation metric annotations extended with template ligation metrics."""
+
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         file_path = os.path.join(
             os.path.dirname(__file__), "spatial_template_ligation_aggr_metrics.csv"
@@ -354,14 +381,18 @@ class SpatialTemplateLigationAggrMetricAnnotations(SpatialAggrMetricAnnotations)
 
 
 class SpatialTemplateLigationMetricAnnotations(SpatialMetricAnnotations):
-    def __init__(self):
+    """Spatial metric annotations extended with template ligation metrics."""
+
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         file_path = os.path.join(os.path.dirname(__file__), "spatial_template_ligation_metrics.csv")
         self._override_metric_settings(file_path)
 
 
 class SpatialHDTemplateLigationMetricAnnotations(SpatialTemplateLigationMetricAnnotations):
-    def __init__(self):
+    """Spatial template ligation metric annotations extended with Visium HD metrics."""
+
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         file_path = os.path.join(
             os.path.dirname(__file__), "spatial_hd_template_ligation_metrics.csv"
@@ -370,21 +401,27 @@ class SpatialHDTemplateLigationMetricAnnotations(SpatialTemplateLigationMetricAn
 
 
 class TargetedAggrMetricAnnotations(MetricAnnotations):
-    def __init__(self):
+    """Metric annotations extended with targeted gene expression aggregation metrics."""
+
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         file_path = os.path.join(os.path.dirname(__file__), "targeted_aggr_metrics.csv")
         self._override_metric_settings(file_path)
 
 
 class TemplateLigationAggrMetricAnnotations(MetricAnnotations):
-    def __init__(self):
+    """Metric annotations extended with template ligation aggregation metrics."""
+
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         file_path = os.path.join(os.path.dirname(__file__), "template_ligation_aggr_metrics.csv")
         self._override_metric_settings(file_path)
 
 
 class TargetedMetricAnnotations(MetricAnnotations):
-    def __init__(self):
+    """Metric annotations extended with targeted gene expression metrics."""
+
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         file_path = os.path.join(os.path.dirname(__file__), "targeted_metrics.csv")
         self._override_metric_settings(file_path)
@@ -396,21 +433,21 @@ class Metric:
     metadata.
     """
 
-    def __init__(
+    def __init__(  # noqa: ANN204, PLR0913, PLR0917
         self,
-        key,
-        name,
-        value,
-        parent_metric_info,
-        alert_detail_map=None,
-        acceptable=None,
-        targeted=None,
-        evaluate_type=None,
-        format_type=None,
-        category=None,
-        alert_name_map=None,
-        is_barnyard=False,
-        is_cumulative=False,
+        key,  # noqa: ANN001
+        name,  # noqa: ANN001
+        value,  # noqa: ANN001
+        parent_metric_info,  # noqa: ANN001
+        alert_detail_map=None,  # noqa: ANN001
+        acceptable=None,  # noqa: ANN001
+        targeted=None,  # noqa: ANN001
+        evaluate_type=None,  # noqa: ANN001
+        format_type=None,  # noqa: ANN001
+        category=None,  # noqa: ANN001
+        alert_name_map=None,  # noqa: ANN001
+        is_barnyard=False,  # noqa: ANN001
+        is_cumulative=False,  # noqa: ANN001
     ):
         """:param key: Metric identifier.
 
@@ -439,7 +476,7 @@ class Metric:
         self.alert_name_map = alert_name_map
 
         function_map = {
-            None: lambda x, y: True,
+            None: lambda x, y: True,  # noqa: ARG005 FIXME
             "lt": self._less_than,
             "gt": self._greater_than,
             "range": self._in_range,
@@ -450,14 +487,14 @@ class Metric:
             "is_not_equal": self._is_not_equal,
         }
         if evaluate_type not in function_map:
-            raise ValueError(f"Unknown evaluation type: {evaluate_type}")
+            raise ValueError(f"Unknown evaluation type: {evaluate_type}")  # noqa: TRY003
         self.evaluate_type = evaluate_type
         self.evaluation_function = function_map[evaluate_type]
 
         if format_type is None:
             format_type = "flat"
         if format_type not in ["flat", "float", "percentage", "int", "scientific"]:
-            raise ValueError(f"Unknown format type: {format_type}")
+            raise ValueError(f"Unknown format type: {format_type}")  # noqa: TRY003
         self.format_type = format_type
 
         if category is None:
@@ -465,7 +502,7 @@ class Metric:
         self.category = category
 
     @staticmethod
-    def _cast_threhold(t):
+    def _cast_threhold(t):  # noqa: ANN001, ANN205
         try:
             t_str = str(t)
             if "-" in t_str and (not t_str.startswith("-")):
@@ -476,7 +513,8 @@ class Metric:
             res = t
         return res
 
-    def gen_metric_dict(self):
+    def gen_metric_dict(self):  # noqa: ANN201
+        """Return a dict summarizing this metric's threshold status, formatted value, and name."""
         threshold = self.threshold_type
         translate_dict = {
             VALID_THRESHOLD: "pass",
@@ -490,7 +528,8 @@ class Metric:
         }
 
     @property
-    def alarm_dict(self):
+    def alarm_dict(self):  # noqa: ANN201
+        """Return a dict describing the raised alarm, or an empty dict if none is raised."""
         threshold = self.threshold_type
         if threshold == VALID_THRESHOLD:
             return {}
@@ -509,40 +548,41 @@ class Metric:
     # Evaluation methods
     @staticmethod
     @convert_value
-    def _less_than(value, target):
+    def _less_than(value, target):  # noqa: ANN001, ANN205
         return value < target
 
     @staticmethod
     @convert_value
-    def _greater_than(value, target):
+    def _greater_than(value, target):  # noqa: ANN001, ANN205
         return value > target
 
     @staticmethod
-    def _in_range(value, target):
-        return (value > target[0]) and (value < target[1])
+    def _in_range(value, target):  # noqa: ANN001, ANN205
+        return target[0] < value < target[1]
 
     @staticmethod
-    def _exists(value, target):
+    def _exists(value, _target):  # noqa: ANN001, ANN205
         return value is not None
 
     @staticmethod
-    def _is_true(value, target):
+    def _is_true(value, _target):  # noqa: ANN001, ANN205
         return value is True
 
     @staticmethod
-    def _is_equal(value, target):
+    def _is_equal(value, target):  # noqa: ANN001, ANN205
         return value == target
 
     @staticmethod
-    def _is_not_equal(value, target):
+    def _is_not_equal(value, target):  # noqa: ANN001, ANN205
         return value != target
 
     @staticmethod
-    def _is_false(value, target):
+    def _is_false(value, _target):  # noqa: ANN001, ANN205
         return value is False
 
     @property
-    def threshold_type(self):
+    def threshold_type(self):  # noqa: ANN201
+        """Return which threshold (valid, warning, or error) this metric's value falls under."""
         if self.targeted is None and self.acceptable is None:
             return VALID_THRESHOLD
         elif self.targeted is None:
@@ -563,7 +603,8 @@ class Metric:
             return ERROR_THRESHOLD
 
     @property
-    def color(self):
+    def color(self):  # noqa: ANN201
+        """Return the hex color code corresponding to this metric's threshold status."""
         if self.targeted is None and self.acceptable is None:
             # Meaningless, return grey hex code
             return "BEBEBE"
@@ -576,18 +617,18 @@ class Metric:
             return "FFB4B4"
 
     @property
-    def acceptable_string(self):
+    def acceptable_string(self):  # noqa: ANN201
         return self._format_target_value(self.acceptable)
 
     @property
-    def targeted_string(self):
+    def targeted_string(self):  # noqa: ANN201
         return self._format_target_value(self.targeted)
 
     @property
-    def value_string(self):
+    def value_string(self):  # noqa: ANN201
         return self._format_value(self.value)
 
-    def _format_target_value(self, value):
+    def _format_target_value(self, value):  # noqa: ANN001, ANN202
         if value is None:
             return ""
 
@@ -604,9 +645,9 @@ class Metric:
             return f"> {self._format_value(value)}"
         if self.evaluate_type == "range":
             return f"{self._format_value(value[0])} - {self._format_value(value[1])}"
-        raise AssertionError("unreachable - invalid evaluate_type")
+        raise AssertionError("unreachable - invalid evaluate_type")  # noqa: TRY003
 
-    def _format_value(self, value):
+    def _format_value(self, value):  # noqa: ANN001, ANN202
         if value is None or value == "NaN":
             return "None"
 
@@ -620,17 +661,19 @@ class Metric:
             return f"{value:,.0f}"
         elif self.format_type == "scientific":
             return f"{value:.1e}"
-        raise AssertionError("unreachable - invalid format_type")
+        raise AssertionError("unreachable - invalid format_type")  # noqa: TRY003
 
 
 class VDJMetricAnnotations:
-    def __init__(self):
+    """VDJ metric metadata loaded from vdj_metrics.csv, exposed as evaluated Metric objects."""
+
+    def __init__(self):  # noqa: ANN204
         """Load metric information from the associated csv file."""
         ############ TODO: CHANGE THIS ###########################
         file_path = os.path.join(os.path.dirname(__file__), "vdj_metrics.csv")
         self.metric_data = load_metric_data(file_path)
 
-    def gen_metric(self, key, value, debug=False, chain=None):
+    def gen_metric(self, key, value, debug=False, chain=None):  # noqa: ANN001, ANN201
         """Returns a single metric object for the given key and value.
 
          Alerts are raised when metric falls outside
@@ -684,7 +727,13 @@ class VDJMetricAnnotations:
             alert_name_map=alert_name_map,
         )
 
-    def gen_metric_list(self, value_dict, keys, debug=False, chain_type=None):
+    def gen_metric_list(  # noqa: ANN201
+        self,
+        value_dict,  # noqa: ANN001
+        keys,  # noqa: ANN001
+        debug=False,  # noqa: ANN001
+        chain_type=None,  # noqa: ANN001
+    ):
         """Returns a list of metric objects for the provided keys, using the value dictionary to get values for.
 
         each metric. Alerts are raised when metrics fall outside normal ranges, which depend on debug status.
@@ -708,7 +757,7 @@ class VDJMetricAnnotations:
                 print(f"{key} not found in metrics")
         return output
 
-    def gen_metric_helptext(self, keys, chain_type=None):
+    def gen_metric_helptext(self, keys, chain_type=None):  # noqa: ANN001, ANN201
         """Processes a metrics dictionary and generates helptext for keys if present in the metrics csv."""
         output = []
         for key in keys:

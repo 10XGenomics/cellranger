@@ -1,9 +1,8 @@
 // Various functions to iterate over molecule info files
-#![deny(missing_docs)]
 
 // Code for downsampling and collecting filters, to move a downsampler out of pandas and into Rust
 
-use cr_h5::molecule_info::{
+use cr_h5::{
     BarcodeIdxType, FeatureIdxType, FullUmiCount, LibraryIdxType, MoleculeInfoIterator,
     MoleculeInfoReader, PerLibrarySubSampler,
 };

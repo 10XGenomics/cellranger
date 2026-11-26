@@ -2,6 +2,7 @@
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
 #
 
+@include "_cr_lib_stages.mro"
 @include "_sc_crispr_analyzer_stages.mro"
 
 filetype pdf;
@@ -11,7 +12,6 @@ filetype json;
 
 pipeline _CRISPR_ANALYZER(
     in  h5   filtered_feature_counts_matrix,
-    in  csv  feature_reference,
     in  int  min_crispr_umi_threshold,
     out json cells_per_protospacer,
     out json crispr_analysis_metrics,
@@ -58,7 +58,6 @@ pipeline _CRISPR_ANALYZER(
     )
 
     call SUMMARIZE_CRISPR_ANALYSIS(
-        feature_reference          = self.feature_reference,
         protospacer_calls_summary  = CALL_PROTOSPACERS.protospacer_calls_summary,
         protospacer_calls_per_cell = CALL_PROTOSPACERS.protospacer_calls_per_cell,
         cells_per_protospacer      = CALL_PROTOSPACERS.cells_per_protospacer,

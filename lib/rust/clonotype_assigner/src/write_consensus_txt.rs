@@ -1,18 +1,18 @@
-//! WriteConsensusTxt stage code
-#![expect(missing_docs)]
+//! Martian stage WRITE_CONSENSUS_TXT
 
 use crate::assigner::ProtoBinFile;
 use crate::write_concat_ref_outs::{FastaFaiFile, FastaFile};
 use amino::nucleotide_to_aminoacid_sequence;
 use anyhow::Result;
-use cr_types::clonotype::ClonotypeId;
-use enclone_proto::proto_io::read_proto;
+use cr_types::ClonotypeId;
+use enclone_proto::read_proto;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::tabular_file::CsvFile;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 
+/// A row of `consensus_annotations.csv`
 #[derive(Clone, Debug, Serialize)]
 pub struct ConsensusAnnotationCsvRow {
     clonotype_id: String,
@@ -64,6 +64,7 @@ pub struct ConsensusAnnotationCsvRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+#[expect(missing_docs)]
 pub struct WriteConsensusTxtStageInputs {
     pub sample_id: Option<String>,
     pub enclone_output: ProtoBinFile,
@@ -76,15 +77,15 @@ pub struct WriteConsensusTxtStageOutputs {
     pub consensus_annotations_csv: CsvFile<ConsensusAnnotationCsvRow>,
 }
 
-// This is our stage struct
+/// Martian stage WRITE_CONSENSUS_TXT
 pub struct WriteConsensusTxt;
 
-#[make_mro(mem_gb = 4, threads = 1)]
+#[make_mro(mem_gb = 3, threads = 1, volatile = strict)]
 impl MartianMain for WriteConsensusTxt {
     type StageInputs = WriteConsensusTxtStageInputs;
     type StageOutputs = WriteConsensusTxtStageOutputs;
     fn main(&self, args: Self::StageInputs, rover: MartianRover) -> Result<Self::StageOutputs> {
-        let enclone_outs = read_proto(args.enclone_output)?;
+        let enclone_outs = read_proto(&args.enclone_output)?;
 
         // Generate consensus_annotations.csv.
         let consensus_ann_csv_file = rover.make_path("consensus_annotations.csv");

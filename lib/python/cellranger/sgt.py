@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
 #
 
@@ -21,13 +19,13 @@ class SimpleGoodTuringError(Exception):
     pass
 
 
-def _averaging_transform(r, nr):
+def _averaging_transform(r, nr):  # noqa: ANN001, ANN202
     d = np.concatenate((np.ones(1, dtype=int), np.diff(r)))
     dr = np.concatenate((0.5 * (d[1:] + d[0:-1]), np.array((d[-1],), dtype=float)))
     return nr.astype(float) / dr
 
 
-def _rstest(r, coef):
+def _rstest(r, coef):  # noqa: ANN001, ANN202
     return r * np.power(1 + 1.0 / r, 1 + coef)
 
 
@@ -48,7 +46,7 @@ def simple_good_turing(
     xr = xr.astype(float)
     xnr = xnr.astype(float)
 
-    xN = np.sum(xr * xnr)
+    xN = np.sum(xr * xnr)  # noqa: N806
 
     # Get Linear Good-Turing estimate
     xnrz = _averaging_transform(xr, xnr)
@@ -115,16 +113,16 @@ def sgt_proportions(
         p0 (float): The total probability of unobserved items
     """
     if len(frequencies) == 0:
-        raise ValueError("Input frequency vector is empty")
+        raise ValueError("Input frequency vector is empty")  # noqa: TRY003
     if np.count_nonzero(frequencies) != len(frequencies):
-        raise ValueError("Frequencies must be greater than zero")
+        raise ValueError("Frequencies must be greater than zero")  # noqa: TRY003
 
     freqfreqs = np.bincount(frequencies)
     assert freqfreqs[0] == 0
     use_freqs = np.flatnonzero(freqfreqs)
 
     if len(use_freqs) < 10:
-        raise SimpleGoodTuringError(
+        raise SimpleGoodTuringError(  # noqa: TRY003
             f"Too few non-zero frequency items ({len(use_freqs)}). Aborting SGT."
         )
 
@@ -132,7 +130,7 @@ def sgt_proportions(
 
     # rstar contains the smoothed frequencies.
     # Map each original frequency r to its smoothed rstar.
-    rstar_dict = dict(zip(use_freqs, rstar))
+    rstar_dict = dict(zip(use_freqs, rstar, strict=False))
 
     rstar_sum = np.sum(freqfreqs[use_freqs] * rstar)
     rstar_i = np.fromiter((rstar_dict[f] for f in frequencies), dtype=float, count=len(frequencies))

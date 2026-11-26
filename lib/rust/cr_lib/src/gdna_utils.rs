@@ -1,28 +1,18 @@
-#![deny(missing_docs)]
 use crate::fit_piecewise_linear_model::{EstimatedModel, PiecewiseLinearData};
 use crate::probe_barcode_matrix::ProbeCounts;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use barcode::Barcode;
-use cr_h5::molecule_info::MoleculeInfoIterator;
-use cr_types::probe_set::{ProbeRegion, ProbeSetReference};
-use cr_types::reference::probe_set_reference::TargetSetFile;
-use cr_types::types::PROBE_IDX_SENTINEL_VALUE;
-use cr_types::utils::calculate_median_of_sorted;
-use cr_types::{CountShardFile, ProbeBarcodeCount};
-use itertools::Itertools;
+use cr_types::{
+    CountShardFile, Probe, ProbeBarcodeCount, ProbeRegion, ProbeSetReference, TargetSetPath,
+};
+use itertools::zip_eq;
 use metric::{MeanMetric, TxHashMap, TxHashSet};
 use ndarray::Array2;
 use ndarray::prelude::*;
-use serde::Serialize;
-use shardio::ShardReader;
-use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
-
-/// Calculate the median of an unsorted iterator.
-/// Return 0 if the iterator is empty.
-fn calculate_median_of_unsorted(xs: impl Iterator<Item = usize>) -> usize {
-    calculate_median_of_sorted(&xs.sorted().collect::<Vec<_>>()).unwrap_or(0)
-}
+use serde::{Deserialize, Serialize};
+use shardio::UnsortedShardReader;
+use stats::calculate_median_of_unsorted;
+use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 pub struct GdnaCorrectedMetrics {
@@ -45,11 +35,11 @@ pub struct MetricsComputed {
     pub estimated_model: EstimatedModel<f64>,
 }
 
-/// Function computing gDNA metrics and returning the metrics currently
-/// used.
+/// Compute the gDNA metrics and the data needed to plot the fitted model.
+/// `umis_per_probe`: The number of UMIs in cells for each probe, indexed by probe index.
 pub fn compute_gdna_metrics(
-    mol_info_path: &Path,
-    probe_set_path: &TargetSetFile,
+    umis_per_probe: &[usize],
+    probe_set_path: &TargetSetPath,
 ) -> Result<MetricsComputed> {
     // Reading the probe set reference
     let probe_set_reference: ProbeSetReference =
@@ -61,7 +51,7 @@ pub fn compute_gdna_metrics(
     // Dictionary with number of unspliced probes that every gene has
     let mut num_unspliced_probes_per_gene = TxHashMap::default();
     let mut number_of_unspliced_probes = 0.0;
-    let mut total_number_of_umis = 0;
+    let mut total_number_of_umis = 0usize;
 
     // Going over the list of probes and figuring out the number of spliced
     // and unspliced probes each gene has
@@ -95,18 +85,13 @@ pub fn compute_gdna_metrics(
         .copied()
         .collect();
 
-    // Finally reading in the mol info
-    let mol_info_iter = MoleculeInfoIterator::new(mol_info_path)
-        .unwrap()
-        .cell_barcodes_only(true)
-        .unwrap();
     // Number of unspliced umis seen in a gene - averaged by the number of unspliced probes the gene has
     // Initialising it here. Only computing on genes with both spliced and unspliced probes.
     // Need to initialise as need things not seen as zero counts.
     let mut num_unspliced_umis_per_gene: TxHashMap<_, _> =
         set_of_genes_with_spliced_unspliced_probes
             .iter()
-            .map(|&x| (x, 0.0))
+            .map(|&x| (x, 0))
             .collect();
 
     // Number of spliced umis seen in a gene - averaged by the number of unspliced probes the gene has
@@ -114,37 +99,33 @@ pub fn compute_gdna_metrics(
     // Need to initialise as need things not seen as zero counts.
     let mut num_spliced_umis_per_gene: TxHashMap<_, _> = set_of_genes_with_spliced_unspliced_probes
         .iter()
-        .map(|&x| (x, 0.0))
+        .map(|&x| (x, 0))
         .collect();
 
-    // Iterating over the mol info
-    for full_umi_record in mol_info_iter {
-        let Some(probe_idx) = full_umi_record.umi_data.probe_idx else {
-            continue;
-        };
-        if probe_idx == PROBE_IDX_SENTINEL_VALUE {
-            continue;
-        }
-        assert!(probe_idx >= 0);
-        let probe = probes[probe_idx as usize];
-        if probe.is_excluded_probe() {
+    ensure!(
+        umis_per_probe.len() == probes.len(),
+        "the probe barcode matrix has {} probes but the probe set has {}",
+        umis_per_probe.len(),
+        probes.len()
+    );
+
+    for (probe, &umis) in zip_eq(probes, umis_per_probe) {
+        if umis == 0 || probe.is_excluded_probe() {
             continue;
         }
 
-        total_number_of_umis += 1;
+        total_number_of_umis += umis;
         let gene_id = probe.gene.id.as_str();
         if !set_of_genes_with_spliced_unspliced_probes.contains(gene_id) {
             continue;
         }
 
-        match &probes[probe_idx as usize].region {
+        match &probe.region {
             Some(ProbeRegion::Spliced) => {
-                *num_spliced_umis_per_gene.get_mut(gene_id).unwrap() +=
-                    1.0 / num_spliced_probes_per_gene[gene_id] as f64;
+                *num_spliced_umis_per_gene.get_mut(gene_id).unwrap() += umis;
             }
             Some(ProbeRegion::Unspliced) => {
-                *num_unspliced_umis_per_gene.get_mut(gene_id).unwrap() +=
-                    1.0 / (num_unspliced_probes_per_gene[gene_id] as f64);
+                *num_unspliced_umis_per_gene.get_mut(gene_id).unwrap() += umis;
             }
             _ => (),
         }
@@ -160,12 +141,17 @@ pub fn compute_gdna_metrics(
     // and log transforming them
     let control_log_spliced_umis: Vec<_> = sorted_control_genes
         .iter()
-        .map(|&x| num_spliced_umis_per_gene[x].ln_1p())
+        .map(|&x| {
+            (num_spliced_umis_per_gene[x] as f64 / num_spliced_probes_per_gene[x] as f64).ln_1p()
+        })
         .collect();
 
     let control_log_unspliced_umis: Vec<_> = sorted_control_genes
         .iter()
-        .map(|&x| num_unspliced_umis_per_gene[x].ln_1p())
+        .map(|&x| {
+            (num_unspliced_umis_per_gene[x] as f64 / num_unspliced_probes_per_gene[x] as f64)
+                .ln_1p()
+        })
         .collect();
 
     // fit the piecewise linear model
@@ -176,7 +162,7 @@ pub fn compute_gdna_metrics(
     // Compute the two metrics needed
     let estimated_gdna_per_probe = estimated_model.model.constant.exp() - 1.0;
     let estimated_percentage_of_gdna_umi = total_number_of_umis
-        .min((estimated_gdna_per_probe * number_of_unspliced_probes).round() as i64)
+        .min((estimated_gdna_per_probe * number_of_unspliced_probes).round() as usize)
         as f64
         / total_number_of_umis as f64;
 
@@ -198,54 +184,89 @@ struct SplicedUnsplicedCounts {
     unspliced: f64,
 }
 
-/// Take in CSF files corresponding to UMI counts of every probe in every barcode
-/// and a list of filtered barcodes. Then collates pseudobulk probe counts
-/// over all filtered barcodes.
+/// Total UMIs of one probe over all barcodes and over the filtered barcodes.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProbeUmiSum {
+    pub probe_idx: u32,
+    pub umis_in_all_barcodes: usize,
+    pub umis_in_filtered_barcodes: usize,
+}
+
+/// Sum the UMIs of each probe over all barcodes and over the filtered barcodes in the shard
+/// files. Return one entry per probe that has records, in order of probe index.
+/// Records are visited in file order, so no sorted merge is performed.
+pub fn sum_probe_umis(
+    shards: &[CountShardFile],
+    filtered_barcodes: &TxHashSet<Barcode>,
+) -> Result<Vec<ProbeUmiSum>> {
+    // Indexed by probe index: the UMIs in all barcodes and in the filtered barcodes.
+    let mut umis: Vec<(usize, usize)> = Vec::new();
+    for shard in shards {
+        let reader: UnsortedShardReader<ProbeBarcodeCount> = UnsortedShardReader::open(shard);
+        for count in reader {
+            let count = count?;
+            let probe_index = count.probe_idx as usize;
+            if probe_index >= umis.len() {
+                umis.resize(probe_index + 1, (0, 0));
+            }
+            let umi_count = count.umi_count as usize;
+            umis[probe_index].0 += umi_count;
+            if filtered_barcodes.contains(&count.barcode) {
+                umis[probe_index].1 += umi_count;
+            }
+        }
+    }
+    Ok(umis
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, (all, _))| all > 0)
+        .map(
+            |(probe_idx, (umis_in_all_barcodes, umis_in_filtered_barcodes))| ProbeUmiSum {
+                probe_idx: probe_idx as u32,
+                umis_in_all_barcodes,
+                umis_in_filtered_barcodes,
+            },
+        )
+        .collect())
+}
+
+/// Collate pseudobulk probe counts from the per-probe UMI sums.
+/// `probe_umi_sums`: sums of any number of shard sets, which are added together.
 /// Will work for all probe sets.
 fn collate_probe_metrics(
-    probe_barcode_path: &[CountShardFile],
-    filtered_barcodes: &TxHashSet<Barcode>,
-    probe_set_path: &TargetSetFile,
-    reference_path: Option<&Path>,
-) -> Result<Vec<ProbeCounts>> {
-    // Read in the probe set reference and get them in sorted order - the order of the probe_idx
-    let psr: ProbeSetReference = ProbeSetReference::from_path(probe_set_path, reference_path, 1)
-        .expect("ProbeSetReference could not be made from path");
+    probe_umi_sums: &[ProbeUmiSum],
+    psr: &ProbeSetReference,
+) -> Vec<ProbeCounts> {
+    // Get the probes in sorted order - the order of the probe_idx
     let probes: Vec<_> = psr.sorted_probes();
     let num_probes = probes.len();
 
-    // Vector where we collate probe counts
-    let mut umis_in_filtered_barcodes = vec![0; num_probes];
     let mut umis_in_all_barcodes = vec![0; num_probes];
-
-    // Read in probe barcode shards
-    let probe_barcode_reader: ShardReader<ProbeBarcodeCount> =
-        ShardReader::open_set(probe_barcode_path)?;
-
-    // Iterate over the probe-barcode records
-    for count in probe_barcode_reader.iter()? {
-        // Check if the barcode is a filtered barcode
-        let count_unwrapped = count.as_ref().expect("Error reading probe barcode count");
-        let probe_index = usize::try_from(count_unwrapped.probe_idx)?;
-        // Count UMIs in all barcodes
-        umis_in_all_barcodes[probe_index] += usize::try_from(count_unwrapped.umi_count).unwrap();
-        if filtered_barcodes.contains(&count_unwrapped.barcode) {
-            // Increment the probe count by the UMI count of the record
-            umis_in_filtered_barcodes[probe_index] +=
-                usize::try_from(count_unwrapped.umi_count).unwrap();
-        }
+    let mut umis_in_filtered_barcodes = vec![0; num_probes];
+    for sum in probe_umi_sums {
+        umis_in_all_barcodes[sum.probe_idx as usize] += sum.umis_in_all_barcodes;
+        umis_in_filtered_barcodes[sum.probe_idx as usize] += sum.umis_in_filtered_barcodes;
     }
 
-    // Returns a vector of probes and their counts.
-    // Set `pass_filter` to `false` when it is an excluded probe.
-    Ok(probes
-        .into_iter()
+    per_probe_metrics_from_counts(&probes, &umis_in_all_barcodes, &umis_in_filtered_barcodes)
+}
+
+/// Return a vector of probes and their counts, in the order of `probes`.
+/// `umis_in_all_barcodes` and `umis_in_filtered_barcodes` are indexed by probe index.
+/// Set `pass_filter` to `false` when it is an excluded probe.
+pub fn per_probe_metrics_from_counts(
+    probes: &[&Probe],
+    umis_in_all_barcodes: &[usize],
+    umis_in_filtered_barcodes: &[usize],
+) -> Vec<ProbeCounts> {
+    probes
+        .iter()
         .enumerate()
         .map(|(probe_idx, probe)| ProbeCounts {
             umis_in_filtered_barcodes: umis_in_filtered_barcodes[probe_idx],
             umis_in_all_barcodes: umis_in_all_barcodes[probe_idx],
             probe_id: probe.probe_id.clone(),
-            region: probe.region.clone(),
+            region: probe.region,
             included: probe.included,
             gene_id: probe.gene.id.clone(),
             gene_name: probe.gene.name.clone(),
@@ -257,7 +278,7 @@ fn collate_probe_metrics(
             cigar_string: probe.cigar_string.clone(),
             genome: probe.genome.clone(),
         })
-        .collect())
+        .collect()
 }
 
 /// Determine which probes are excluded by the gDNA filter and set `pass_filter` to `false`.
@@ -374,23 +395,19 @@ fn compute_filtered_probes(per_probe_metrics: Vec<ProbeCounts>) -> Vec<ProbeCoun
         .collect()
 }
 
-/// Takes in probe barcode counts, filtered barcodes, the probe sets and the refernce
-/// Decides if gDNA analysis should be run
-/// Collates probe metrics.
-/// If gDNA analysis should be run, it is and per probe metrics are generated
-pub fn get_filtered_per_probe_metrics(
-    probe_barcode_counts: &[CountShardFile],
-    filtered_barcodes: &TxHashSet<Barcode>,
-    probe_set: &TargetSetFile,
-    reference_path: Option<&Path>,
-) -> Result<Vec<ProbeCounts>> {
-    let raw_per_probe_metrics = collate_probe_metrics(
-        probe_barcode_counts,
-        filtered_barcodes,
-        probe_set,
-        reference_path,
-    )?;
+/// Take in per-probe UMI sums and the probe set reference.
+/// Decide if gDNA analysis should be run, collate the probe metrics, and run it if so.
+/// `probe_umi_sums`: sums of any number of shard sets, which are added together.
+pub fn get_filtered_per_probe_metrics_from_sums(
+    probe_umi_sums: &[ProbeUmiSum],
+    psr: &ProbeSetReference,
+) -> Vec<ProbeCounts> {
+    apply_gdna_filter(collate_probe_metrics(probe_umi_sums, psr))
+}
 
+/// Decides if gDNA analysis should be run on the collated probe metrics and,
+/// if so, runs it and sets `pass_filter` accordingly.
+pub fn apply_gdna_filter(raw_per_probe_metrics: Vec<ProbeCounts>) -> Vec<ProbeCounts> {
     // IDs of genes with spliced probes
     let genes_with_spliced_probes: TxHashSet<_> = raw_per_probe_metrics
         .iter()
@@ -410,77 +427,285 @@ pub fn get_filtered_per_probe_metrics(
 
     // We run the gDNA analysis only if there are at least GDNA_GENE_THRESHOLD genes
     // with spliced and unspliced probes
-    Ok(
-        if num_genes_with_spliced_and_unspliced_probes >= GDNA_GENE_THRESHOLD {
-            compute_filtered_probes(raw_per_probe_metrics)
-        } else {
-            raw_per_probe_metrics
-        },
-    )
+    if num_genes_with_spliced_and_unspliced_probes >= GDNA_GENE_THRESHOLD {
+        compute_filtered_probes(raw_per_probe_metrics)
+    } else {
+        raw_per_probe_metrics
+    }
 }
 
-/// Given the count shards of probe-barcode counts, filtered probes and
-/// filtered barcodes; go over the count shards and compute the median genes
-/// in filtered barcodes that come only from filtered probes
-pub fn compute_gdna_corrected_median_genes_per_spot(
-    probe_barcode_counts: &[CountShardFile],
-    filtered_per_probe_metrics: &[ProbeCounts],
-    filtered_barcodes: &TxHashSet<Barcode>,
-) -> Result<GdnaCorrectedMetrics> {
-    // Get a map from filtered probes to the genes they correspond to
-    let filtered_probe_to_gene_id: TxHashMap<_, _> = filtered_per_probe_metrics
-        .iter()
-        .filter(|x| x.pass_filter)
-        .map(|x| (x.probe_idx, x.gene_id.as_str()))
-        .collect();
+/// Accumulate, over the filtered barcodes, the number of genes and UMIs that come
+/// only from filtered probes. Barcodes may be added in any order, one call per barcode.
+/// Filtered barcodes that are never added have zero genes and zero UMIs.
+pub struct GdnaCorrectedCounter<'a> {
+    filtered_barcodes: &'a TxHashSet<Barcode>,
+    /// The index of the gene of each probe that passes the filter, indexed by probe index.
+    probe_to_gene: Vec<Option<usize>>,
+    /// The stamp of the last barcode in which each gene was seen, indexed by gene index.
+    gene_last_seen: Vec<usize>,
+    /// The number of barcodes added so far, which is the stamp of the latest barcode.
+    num_barcodes_added: usize,
+    bc_gene_counts: TxHashMap<&'a Barcode, usize>,
+    bc_umi_counts: TxHashMap<&'a Barcode, usize>,
+}
 
-    // Maintain two hashmaps to keep track of gene and UMI counts.
-    // Initialize both to zero as we may have barcodes that are filtered but have
-    // zero counts that we may not see in the count-shards.
-    let mut bc_gene_counts: HashMap<&Barcode, usize> =
-        filtered_barcodes.iter().map(|x| (x, 0)).collect();
-    let mut bc_umi_counts = bc_gene_counts.clone();
-
-    // Iterate through the count shards
-    let probe_barcode_reader: ShardReader<ProbeBarcodeCount> =
-        ShardReader::open_set(probe_barcode_counts)?;
-    probe_barcode_reader.iter()?.process_results(|iter| {
-        // group by barcodes. Note that the count-shards are expected to be sorted by barcode
-        for (barcode, counts) in &iter.chunk_by(|x| x.barcode) {
-            // If barcode is not a filtered barcode, ignore it.
-            if !filtered_barcodes.contains(&barcode) {
-                continue;
+impl<'a> GdnaCorrectedCounter<'a> {
+    /// Create a counter over `filtered_barcodes` that counts only the probes of
+    /// `filtered_per_probe_metrics` that pass the filter.
+    pub fn new(
+        filtered_per_probe_metrics: &'a [ProbeCounts],
+        filtered_barcodes: &'a TxHashSet<Barcode>,
+    ) -> Self {
+        let mut gene_indices: TxHashMap<&str, usize> = TxHashMap::default();
+        let mut probe_to_gene: Vec<Option<usize>> = Vec::new();
+        for probe in filtered_per_probe_metrics.iter().filter(|x| x.pass_filter) {
+            let num_genes = gene_indices.len();
+            let gene = *gene_indices
+                .entry(probe.gene_id.as_str())
+                .or_insert(num_genes);
+            if probe.probe_idx >= probe_to_gene.len() {
+                probe_to_gene.resize(probe.probe_idx + 1, None);
             }
-
-            // Get a vector of counts corresponding to filtered probes in a barcode
-            let filtered_counts: Vec<_> = counts
-                .filter(|x| filtered_probe_to_gene_id.contains_key(&(x.probe_idx as usize)))
-                .collect();
-            // Compute the number of gDNA corrected genes in the barcode.
-            let number_of_gdna_corrected_genes_in_bc = filtered_counts
-                .iter()
-                .map(|x| filtered_probe_to_gene_id[&(x.probe_idx as usize)])
-                .unique()
-                .count();
-            // Compute the total UMIs in the barcode in filtered probes. These are
-            // the gDNA corrected UMIs in the barcode
-            let number_of_gdna_corrected_umis_in_bc: u32 =
-                filtered_counts.into_iter().map(|x| x.umi_count).sum();
-            // Update the gDNA corrected gene and UMI counts for the barcode
-            *bc_gene_counts.get_mut(&barcode).unwrap() = number_of_gdna_corrected_genes_in_bc;
-            *bc_umi_counts.get_mut(&barcode).unwrap() =
-                number_of_gdna_corrected_umis_in_bc as usize;
+            probe_to_gene[probe.probe_idx] = Some(gene);
         }
-    })?;
+        // Initialize the counts to zero as filtered barcodes may have no records.
+        let bc_gene_counts: TxHashMap<_, _> = filtered_barcodes.iter().map(|x| (x, 0)).collect();
+        let bc_umi_counts = bc_gene_counts.clone();
+        GdnaCorrectedCounter {
+            filtered_barcodes,
+            probe_to_gene,
+            gene_last_seen: vec![0; gene_indices.len()],
+            num_barcodes_added: 0,
+            bc_gene_counts,
+            bc_umi_counts,
+        }
+    }
 
-    let mean_gdna_corrected_genes: MeanMetric =
-        bc_gene_counts.values().map(|&x| x as i64).collect();
-    let mean_gdna_corrected_umis: MeanMetric = bc_umi_counts.values().map(|&x| x as i64).collect();
+    /// Record the probe-barcode counts of one barcode. Ignore the barcode if it is not
+    /// a filtered barcode.
+    pub fn add_barcode(&mut self, barcode: &Barcode, counts: &[ProbeBarcodeCount]) {
+        if !self.filtered_barcodes.contains(barcode) {
+            return;
+        }
+        self.num_barcodes_added += 1;
+        let mut num_genes = 0;
+        let mut num_umis = 0;
+        for count in counts {
+            let Some(&Some(gene)) = self.probe_to_gene.get(count.probe_idx as usize) else {
+                continue;
+            };
+            num_umis += count.umi_count;
+            if self.gene_last_seen[gene] != self.num_barcodes_added {
+                self.gene_last_seen[gene] = self.num_barcodes_added;
+                num_genes += 1;
+            }
+        }
+        *self.bc_gene_counts.get_mut(barcode).unwrap() = num_genes;
+        *self.bc_umi_counts.get_mut(barcode).unwrap() = num_umis as usize;
+    }
 
-    Ok(GdnaCorrectedMetrics {
-        mean_gdna_corrected_genes: mean_gdna_corrected_genes.mean(),
-        mean_gdna_corrected_umis: mean_gdna_corrected_umis.mean(),
-        median_gdna_corrected_genes: calculate_median_of_unsorted(bc_gene_counts.into_values()),
-        median_gdna_corrected_umis: calculate_median_of_unsorted(bc_umi_counts.into_values()),
-    })
+    /// Return the mean and median of the gene and UMI counts over the filtered barcodes.
+    pub fn finish(self) -> GdnaCorrectedMetrics {
+        let mean_gdna_corrected_genes: MeanMetric =
+            self.bc_gene_counts.values().map(|&x| x as i64).collect();
+        let mean_gdna_corrected_umis: MeanMetric =
+            self.bc_umi_counts.values().map(|&x| x as i64).collect();
+        GdnaCorrectedMetrics {
+            mean_gdna_corrected_genes: mean_gdna_corrected_genes.mean(),
+            mean_gdna_corrected_umis: mean_gdna_corrected_umis.mean(),
+            median_gdna_corrected_genes: calculate_median_of_unsorted(
+                self.bc_gene_counts.into_values(),
+            )
+            .unwrap_or(0),
+            median_gdna_corrected_umis: calculate_median_of_unsorted(
+                self.bc_umi_counts.into_values(),
+            )
+            .unwrap_or(0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::probe_barcode_matrix::with_barcode_counts;
+    use cr_types::{GenomeName, ProbeType};
+    use itertools::Itertools;
+    use shardio::{Compressor, ShardWriter};
+    use tempfile::TempDir;
+
+    fn barcode(index: usize) -> Barcode {
+        let bases = *b"ACGT";
+        let seq: Vec<u8> = (0..8).map(|i| bases[(index >> (2 * i)) & 3]).collect();
+        format!("{}-1", String::from_utf8(seq).unwrap())
+            .parse()
+            .unwrap()
+    }
+
+    fn probe(probe_idx: usize, gene_id: &str, pass_filter: bool) -> ProbeCounts {
+        ProbeCounts {
+            probe_idx,
+            probe_id: format!("{gene_id}|{probe_idx}"),
+            gene_name: gene_id.to_string(),
+            gene_id: gene_id.to_string(),
+            included: true,
+            region: None,
+            umis_in_all_barcodes: 0,
+            umis_in_filtered_barcodes: 0,
+            pass_filter,
+            probe_type: ProbeType::default(),
+            ref_sequence_name: String::new(),
+            ref_sequence_pos: None,
+            cigar_string: String::new(),
+            genome: GenomeName::from("GRCh38"),
+        }
+    }
+
+    fn record(bc_idx: usize, probe_idx: u32, umi_count: u32) -> ProbeBarcodeCount {
+        ProbeBarcodeCount {
+            barcode: barcode(bc_idx),
+            probe_idx,
+            umi_count,
+        }
+    }
+
+    #[test]
+    fn test_gdna_corrected_counter() {
+        // Probes 0 and 1 are of gene A, probe 2 is of gene B, and probe 3 fails the filter.
+        let probes = [
+            probe(0, "A", true),
+            probe(1, "A", true),
+            probe(2, "B", true),
+            probe(3, "C", false),
+        ];
+        // Barcodes 0, 1 and 2 are filtered. Barcode 2 has no records. Barcode 9 is not filtered.
+        let filtered_barcodes: TxHashSet<_> = (0..3).map(barcode).collect();
+        let mut counter = GdnaCorrectedCounter::new(&probes, &filtered_barcodes);
+        // Barcode 0: genes A and B, 3 + 4 + 5 UMIs; the filtered probe 3 is ignored.
+        counter.add_barcode(
+            &barcode(0),
+            &[
+                record(0, 0, 3),
+                record(0, 1, 4),
+                record(0, 2, 5),
+                record(0, 3, 100),
+            ],
+        );
+        // Barcode 1: gene B only, 7 UMIs.
+        // Probe 9 is not in the probe set, so it is ignored.
+        counter.add_barcode(&barcode(1), &[record(1, 2, 7), record(1, 9, 50)]);
+        counter.add_barcode(&barcode(9), &[record(9, 0, 1000)]);
+        let metrics = counter.finish();
+        // Genes per barcode are 2, 1 and 0. UMIs per barcode are 12, 7 and 0.
+        assert_eq!(metrics.mean_gdna_corrected_genes, 1.0);
+        assert_eq!(metrics.mean_gdna_corrected_umis, 19.0 / 3.0);
+        assert_eq!(metrics.median_gdna_corrected_genes, 1);
+        assert_eq!(metrics.median_gdna_corrected_umis, 7);
+    }
+
+    #[test]
+    fn test_with_barcode_counts_groups_by_barcode_across_shards() -> Result<()> {
+        let dir = TempDir::new()?;
+        // Barcodes alternate between two shards and each has probes 0 to its index.
+        let mut shards: Vec<CountShardFile> = Vec::new();
+        for shard_idx in 0..2 {
+            let path: CountShardFile = dir.path().join(format!("{shard_idx}.csf")).into();
+            let mut writer = ShardWriter::<ProbeBarcodeCount>::with_compressor(
+                &path,
+                16,
+                64,
+                256,
+                Compressor::Lz4,
+            )?;
+            let mut sender = writer.get_sender();
+            for bc_idx in (0..6).filter(|bc_idx| bc_idx % 2 == shard_idx) {
+                for probe_idx in 0..=bc_idx {
+                    sender.send(record(bc_idx, u32::try_from(probe_idx).unwrap(), 1))?;
+                }
+            }
+            sender.finished()?;
+            writer.finish()?;
+            shards.push(path);
+        }
+
+        let groups = with_barcode_counts(&shards, |barcode_counts| {
+            Ok(barcode_counts
+                .map(|(barcode, counts)| (barcode, counts.len()))
+                .collect_vec())
+        })?;
+
+        let expected = (0..6)
+            .map(|bc_idx| (barcode(bc_idx), bc_idx + 1))
+            .sorted()
+            .collect_vec();
+        assert_eq!(groups, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn test_sum_probe_umis() -> Result<()> {
+        const NUM_PROBES: usize = 7;
+        let dir = TempDir::new()?;
+        let mut expected_all = vec![0; NUM_PROBES];
+        let mut expected_filtered = vec![0; NUM_PROBES];
+        let filtered_barcodes: TxHashSet<_> = (0..40).step_by(3).map(barcode).collect();
+        let mut shards: Vec<CountShardFile> = Vec::new();
+        for shard_idx in 0..5 {
+            let path: CountShardFile = dir.path().join(format!("{shard_idx}.csf")).into();
+            let mut writer = ShardWriter::<ProbeBarcodeCount>::with_compressor(
+                &path,
+                16,
+                64,
+                256,
+                Compressor::Lz4,
+            )?;
+            let mut sender = writer.get_sender();
+            for bc_idx in (shard_idx * 8)..((shard_idx + 1) * 8) {
+                for probe_idx in (0..NUM_PROBES).filter(|p| (p + bc_idx) % 2 == 0) {
+                    let umi_count = u32::try_from(bc_idx + probe_idx + 1).unwrap();
+                    let bc = barcode(bc_idx);
+                    expected_all[probe_idx] += umi_count as usize;
+                    if filtered_barcodes.contains(&bc) {
+                        expected_filtered[probe_idx] += umi_count as usize;
+                    }
+                    sender.send(ProbeBarcodeCount {
+                        barcode: bc,
+                        probe_idx: u32::try_from(probe_idx).unwrap(),
+                        umi_count,
+                    })?;
+                }
+            }
+            sender.finished()?;
+            writer.finish()?;
+            shards.push(path);
+        }
+
+        let sums = sum_probe_umis(&shards, &filtered_barcodes)?;
+        let expected: Vec<_> = (0..NUM_PROBES)
+            .map(|probe_idx| ProbeUmiSum {
+                probe_idx: probe_idx as u32,
+                umis_in_all_barcodes: expected_all[probe_idx],
+                umis_in_filtered_barcodes: expected_filtered[probe_idx],
+            })
+            .collect();
+        assert_eq!(sums, expected);
+
+        // The sums of two halves of the shards add up to the sums of all of the shards.
+        let (first, second) = shards.split_at(2);
+        let mut added = vec![(0, 0); NUM_PROBES];
+        for sum in sum_probe_umis(first, &filtered_barcodes)?
+            .into_iter()
+            .chain(sum_probe_umis(second, &filtered_barcodes)?)
+        {
+            added[sum.probe_idx as usize].0 += sum.umis_in_all_barcodes;
+            added[sum.probe_idx as usize].1 += sum.umis_in_filtered_barcodes;
+        }
+        assert_eq!(
+            added,
+            zip_eq(&expected_all, &expected_filtered)
+                .map(|(&all, &filtered)| (all, filtered))
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
 }

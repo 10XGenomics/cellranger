@@ -1,6 +1,5 @@
-//! WriteAnnCsv stage produces the CS outputs `all_contig_annotations.csv` and
+//! Martian stage WRITE_ANN_CSV produces the CS outputs `all_contig_annotations.csv` and
 //! `filtered_contig_annotations.csv` from the contig annotations json file.
-#![expect(missing_docs)]
 
 use anyhow::Result;
 use martian::prelude::*;
@@ -9,43 +8,75 @@ use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::tabular_file::CsvFile;
 use martian_filetypes::{LazyFileTypeIO, LazyWrite};
 use serde::{Deserialize, Serialize};
-use vdj_ann::annotate::ContigAnnotation;
+use vdj_ann::ContigAnnotation;
 use vdj_types::VdjRegion;
 
-// One row in contig annotations csv file.
+/// A row in `all_contig_annotations.csv` or `filtered_contig_annotations.csv`
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ContigAnnotationCsvRow {
+    /// The sample name
     pub sample: String,
+    /// The cell barcode
     pub barcode: String,
+    /// Whether the barcode is a cell
     pub is_cell: bool,
+    /// The contig name
     pub contig_id: String,
+    /// Whether the contig is high confidence
     pub high_confidence: bool,
+    /// The length of the contig sequence
     pub length: usize,
+    /// The chain type
     pub chain: String,
+    /// The V gene name
     pub v_gene: Option<String>,
+    /// The D gene name
     pub d_gene: Option<String>,
+    /// The J gene name
     pub j_gene: Option<String>,
+    /// The C gene name
     pub c_gene: Option<String>,
+    /// Whether the contig is full length
     pub full_length: bool,
+    /// Whether the contig is productive
     pub productive: bool,
+    /// The FWR1 amino acid sequence
     pub fwr1: Option<String>,
+    /// The FWR1 nucleotide sequence
     pub fwr1_nt: Option<String>,
+    /// The CDR1 amino acid sequence
     pub cdr1: Option<String>,
+    /// The CDR1 nucleotide sequence
     pub cdr1_nt: Option<String>,
+    /// The FWR2 amino acid sequence
     pub fwr2: Option<String>,
+    /// The FWR2 nucleotide sequence
     pub fwr2_nt: Option<String>,
+    /// The CDR2 amino acid sequence
     pub cdr2: Option<String>,
+    /// The CDR2 nucleotide sequence
     pub cdr2_nt: Option<String>,
+    /// The FWR3 amino acid sequence
     pub fwr3: Option<String>,
+    /// The FWR3 nucleotide sequence
     pub fwr3_nt: Option<String>,
+    /// The CDR3 amino acid sequence
     pub cdr3: Option<String>,
+    /// The CDR3 nucleotide sequence
     pub cdr3_nt: Option<String>,
+    /// The FWR4 amino acid sequence
     pub fwr4: Option<String>,
+    /// The FWR4 nucleotide sequence
     pub fwr4_nt: Option<String>,
+    /// The number of reads
     pub reads: usize,
+    /// The number of UMIs
     pub umis: usize,
+    /// The raw clonotype ID
     pub raw_clonotype_id: Option<String>,
+    /// The raw consensus ID
     pub raw_consensus_id: Option<String>,
+    /// The exact subclonotype ID
     pub exact_subclonotype_id: Option<String>,
 }
 
@@ -61,10 +92,10 @@ impl From<&ContigAnnotation> for ContigAnnotationCsvRow {
             chain: ann
                 .chain_type()
                 .map_or_else(|| (*"None").to_string(), |c| c.to_string()),
-            v_gene: ann.get_gene_name(VdjRegion::V).cloned(),
-            d_gene: ann.get_gene_name(VdjRegion::D).cloned(),
-            j_gene: ann.get_gene_name(VdjRegion::J).cloned(),
-            c_gene: ann.get_gene_name(VdjRegion::C).cloned(),
+            v_gene: ann.get_gene_name(VdjRegion::V).map(String::from),
+            d_gene: ann.get_gene_name(VdjRegion::D).map(String::from),
+            j_gene: ann.get_gene_name(VdjRegion::J).map(String::from),
+            c_gene: ann.get_gene_name(VdjRegion::C).map(String::from),
             full_length: ann.is_full_length(),
             productive: ann.is_productive(),
             fwr1: ann.fwr1.as_ref().map(|r| r.aa_seq.clone()),
@@ -91,6 +122,7 @@ impl From<&ContigAnnotation> for ContigAnnotationCsvRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+#[expect(missing_docs)]
 pub struct WriteAnnCsvStageInputs {
     pub all_contig_annotations_json: JsonFile<Vec<ContigAnnotation>>,
 }
@@ -101,9 +133,10 @@ pub struct WriteAnnCsvStageOutputs {
     pub filtered_contig_annotations_csv: CsvFile<ContigAnnotationCsvRow>,
 }
 
+/// Martian stage WRITE_ANN_CSV
 pub struct WriteAnnCsv;
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for WriteAnnCsv {
     type StageInputs = WriteAnnCsvStageInputs;
     type StageOutputs = WriteAnnCsvStageOutputs;

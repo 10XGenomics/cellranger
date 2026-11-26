@@ -1,6 +1,6 @@
 //! Barcodes which are defined based segmented spatial cells
-#![expect(missing_docs)]
-use anyhow::ensure;
+
+use anyhow::{anyhow, ensure};
 use pyo3::{pyclass, pymethods};
 use serde::{Deserialize, Serialize};
 use std::fmt::{Display, Formatter};
@@ -8,9 +8,11 @@ use std::str::FromStr;
 
 pub(super) const CELL_ID_PREFIX: &str = "cellid";
 
+/// A cell identifier for segmented spatial cells.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Hash, Debug)]
-#[pyclass(eq, str, get_all)]
+#[pyclass(from_py_object, eq, str, get_all)]
 pub struct CellId {
+    /// The numeric cell identifier.
     pub id: u32,
 }
 
@@ -24,7 +26,7 @@ impl FromStr for CellId {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         fn error(s: &str) -> anyhow::Error {
-            anyhow::anyhow!("Unable to parse {s} as a segmented cell barcode.")
+            anyhow!("Unable to parse {s} as a segmented cell barcode.")
         }
         let s = match s.split_once('-') {
             Some((barcode, _gem_group)) => barcode,
@@ -49,20 +51,22 @@ impl FromStr for CellId {
 
 #[pymethods]
 impl CellId {
+    /// Create a new CellId from either a barcode string or an integer id.
     #[new]
     #[pyo3(signature = (barcode=None, id=None))]
     pub fn new(barcode: Option<String>, id: Option<usize>) -> pyanyhow::Result<Self> {
         match (barcode, id) {
             (Some(barcode), None) => Ok(barcode.parse()?),
             (None, Some(id)) => Ok(CellId { id: id as u32 }),
-            bad_args => Err(anyhow::anyhow!(
-                "Cell-ID either has to \
-             be a string with prefix {CELL_ID_PREFIX} or an integer. Found: {bad_args:?}"
+            bad_args => Err(anyhow!(
+                "Cell-ID either has to be a string with prefix {CELL_ID_PREFIX} or an integer. \
+                 Found: {bad_args:?}"
             )
             .into()),
         }
     }
 
+    /// Format this cell ID with the default GEM group.
     pub fn with_default_gem_group(&self) -> String {
         format!("{self}-1")
     }

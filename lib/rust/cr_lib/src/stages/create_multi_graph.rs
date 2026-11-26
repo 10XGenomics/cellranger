@@ -1,7 +1,7 @@
 //! Martian stage CREATE_MULTI_GRAPH
 //! Create the multiplexing sample graph.
 //! This stage requires information from both the multi config CSV and chemistry detection.
-#![deny(missing_docs)]
+
 use super::detect_chemistry::DetectedProbeBarcodePairingFile;
 use anyhow::Result;
 use cr_types::CrMultiGraph;
@@ -9,7 +9,7 @@ use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::{FileTypeRead, FileTypeWrite};
-use multi::config::MultiConfigCsvFile;
+use multi::MultiConfigCsvFile;
 use serde::{Deserialize, Serialize};
 
 pub type CrMultiGraphFile = JsonFile<CrMultiGraph>;

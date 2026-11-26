@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved
 #
 """Assign protospacers to cells.
@@ -36,6 +34,10 @@ if TYPE_CHECKING:
 # still split (e.g. 75k guides -> 8 chunks), bounding per-chunk wall time.
 GUIDES_PER_CHUNK = 10_000
 
+# Resident memory per feature of a loaded FeatureReference (FeatureDef objects plus the id map),
+# rounded up from ~860 bytes measured on a 1.1M-guide panel.
+MEM_BYTES_PER_FEATURE = 1024
+
 __MRO__ = """
 stage CALL_PROTOSPACERS(
     in  h5   filtered_feature_counts_matrix,
@@ -58,14 +60,14 @@ stage CALL_PROTOSPACERS(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """CALL_PROTOSPACERS stage inputs."""
 
     filtered_feature_counts_matrix: mro_filetypes.h5
     min_crispr_umi_threshold: int
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """CALL_PROTOSPACERS stage outputs."""
 
     protospacer_calls_summary: mro_filetypes.csv
@@ -76,31 +78,36 @@ class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
     protospacer_umi_thresholds_csv: mro_filetypes.csv
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """CALL_PROTOSPACERS chunk inputs."""
 
     chunk_start: int
     chunk_end: int
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """CALL_PROTOSPACERS chunk outputs."""
 
     chunk_cells_per_protospacer: mro_filetypes.json
     chunk_protospacer_umi_thresholds: mro_filetypes.json
 
 
-def split(args: StageInputs):
-    num_crispr_features = CountMatrix.load_feature_ref_from_h5_file(
+def split(args: StageInputs):  # noqa: ANN201
+    num_crispr_features = CountMatrix.load_feature_type_counts_from_h5_file(
         args.filtered_feature_counts_matrix
-    ).get_count_of_feature_type(rna_library.CRISPR_LIBRARY_TYPE)
-    _num_features, num_barcodes, nnz = CountMatrix.load_dims_from_h5(
+    ).get(rna_library.CRISPR_LIBRARY_TYPE, 0)
+    num_features, num_barcodes, nnz = CountMatrix.load_dims_from_h5(
         args.filtered_feature_counts_matrix
     )
-    # get_mem_gb_from_matrix_dim already over-estimates the loaded CRISPR matrix vs observed peak
-    # (~0.7x of the estimate at case1/case2), so the matrix term alone already exceeds peak; keep a
-    # small +0.5 cushion for the calling algorithm's working set and a 1 GiB floor.
-    mem_gib = max(1.0, 0.5 + CountMatrix.get_mem_gb_from_matrix_dim(num_barcodes, nnz, scale=1))
+    # Every chunk and the join load the whole matrix, so they share one estimate: the sparse
+    # matrix, the FeatureReference of every feature in the file (which dominates for large guide
+    # panels), a small cushion for the calling algorithm's working set, and a 1 GiB floor.
+    mem_gib = max(
+        1.0,
+        0.5
+        + CountMatrix.get_mem_gb_from_matrix_dim(num_barcodes, nnz, scale=1)
+        + num_features * MEM_BYTES_PER_FEATURE / 1024**3,
+    )
     print(f"{num_crispr_features=},{num_barcodes=},{nnz=},{mem_gib=}")
 
     if num_barcodes == 0:
@@ -126,12 +133,22 @@ def split(args: StageInputs):
     }
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
-    filtered_feature_counts_matrix = (
-        CountMatrix.load_h5_file(args.filtered_feature_counts_matrix)
-        .select_features_by_type(rna_library.CRISPR_LIBRARY_TYPE)
-        .select_features(range(args.chunk_start, args.chunk_end))
-    )
+def _load_crispr_matrix(filename: str) -> CountMatrix:
+    """Load the CRISPR Guide Capture features of a matrix HDF5 file.
+
+    Subsetting copies the matrix and its FeatureReference, so it is skipped when every feature
+    is already a CRISPR feature.
+    """
+    matrix = CountMatrix.load_h5_file(filename)
+    if matrix.get_library_types() == {rna_library.CRISPR_LIBRARY_TYPE}:
+        return matrix
+    return matrix.select_features_by_type(rna_library.CRISPR_LIBRARY_TYPE)
+
+
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
+    filtered_feature_counts_matrix = _load_crispr_matrix(
+        args.filtered_feature_counts_matrix
+    ).select_features(range(args.chunk_start, args.chunk_end))
 
     guide_assigner = GuideAssigner(
         matrix=filtered_feature_counts_matrix,
@@ -146,11 +163,17 @@ def main(args: ChunkInputs, outs: ChunkOutputs):
     )
 
 
-def dump_json(obj, filename, *, indent=4):
+def dump_json(obj, filename, *, indent=4):  # noqa: ANN001, ANN201
     """Dump a JSON object to a file with a trailing newline."""
     with open(filename, "w") as f:
         json.dump(obj, f, indent=indent)
         f.write("\n")
+
+
+def load_json(filename):  # noqa: ANN001, ANN201
+    """Load a JSON object from a file."""
+    with open(filename) as f:
+        return json.load(f)
 
 
 def get_counts_for_features(
@@ -161,15 +184,13 @@ def get_counts_for_features(
     return (matrix.m[matrix.feature_id_to_int(x.encode()), barcode_index] for x in features)
 
 
-def join(
+def join(  # pylint: disable=too-many-locals  # noqa: ANN201
     args: StageInputs,
     outs: StageOutputs,
     _chunk_defs: list[ChunkInputs],
     chunk_outs: list[ChunkOutputs],
 ):
-    matrix = CountMatrix.load_h5_file(args.filtered_feature_counts_matrix).select_features_by_type(
-        rna_library.CRISPR_LIBRARY_TYPE
-    )
+    matrix = _load_crispr_matrix(args.filtered_feature_counts_matrix)
     num_cells = matrix.bcs_dim
     if num_cells == 0:
         martian.clear(outs)
@@ -178,7 +199,7 @@ def join(
     # cells_per_protospacer.json
     cells_per_protospacer: dict[str, list[str]] = reduce(
         operator.ior,
-        (json.load(open(chunk.chunk_cells_per_protospacer)) for chunk in chunk_outs),
+        (load_json(chunk.chunk_cells_per_protospacer) for chunk in chunk_outs),
     )
     dump_json(cells_per_protospacer, outs.cells_per_protospacer, indent=2)
 
@@ -267,7 +288,7 @@ def join(
     # protospacer_umi_thresholds_json.json
     protospacer_umi_thresholds = reduce(
         operator.ior,
-        (json.load(open(chunk.chunk_protospacer_umi_thresholds)) for chunk in chunk_outs),
+        (load_json(chunk.chunk_protospacer_umi_thresholds) for chunk in chunk_outs),
     )
     dump_json(protospacer_umi_thresholds, outs.protospacer_umi_thresholds_json)
 

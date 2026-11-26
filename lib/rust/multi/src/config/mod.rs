@@ -1,10 +1,4 @@
 //! Multi config CSV
-#![deny(missing_docs)]
-
-pub(super) mod csv;
-pub(super) mod parse;
-pub mod preflight;
-pub(super) mod scsv;
 
 use self::csv::CsvParser;
 use self::multiconst::FUNCTIONAL_MAP;
@@ -14,36 +8,27 @@ use self::parse::{
 use self::preflight::{
     check_antigen_specificity, check_duplicate_libraries, check_duplicate_sample_barcode_ids,
     check_duplicate_samples, check_feature_functional_map, check_library_chemistries,
-    check_library_combinations, check_physical_library_ids, check_platform_restrictions,
+    check_library_combinations, check_library_platforms, check_physical_library_ids,
 };
 use self::scsv::{Section, SectionHdr, Span, XtraData, section_csv};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use barcode::whitelist::{
-    BarcodeId, RTLMultiplexingBarcodeType, ReqStrand, categorize_rtl_multiplexing_barcode_id,
-};
-use barcode::{BarcodeConstruct, WhitelistSource};
-use cloud_utils;
-use cr_types::cell_annotation::CellAnnotationModel;
-use cr_types::chemistry::{
-    AutoChemistryName, AutoOrRefinedChemistry, ChemistryDef, ChemistryName, ChemistrySpecs,
-};
-use cr_types::constants::DEFAULT_MIN_CRISPR_UMI_THRESHOLD;
-use cr_types::reference::feature_reference::{
-    BeamMode, FeatureConfig, MHC_ALLELE, NO_ALLELE, SpecificityControls,
-};
-use cr_types::reference::probe_set_reference::TargetSetFile;
-use cr_types::sample_def::{FastqMode, SampleDef};
-use cr_types::types::{
-    BarcodeMultiplexingType, CellLevel, CrMultiGraph, CrMultiGraphBuilder, Fingerprint, ReadLevel,
+use barcode::{
+    BarcodeConstruct, BarcodeId, RTLMultiplexingBarcodeType, ReqStrand, WhitelistSource,
+    categorize_rtl_multiplexing_barcode_id,
 };
 use cr_types::{
-    AlignerParam, FeatureBarcodeType, LibraryType, MinimapPreset, SequencingPlatform,
-    TargetingMethod, VdjChainType, enum_maker,
+    AlignerParam, AutoChemistryName, AutoOrRefinedChemistry, BarcodeMultiplexingType, BeamMode,
+    CellAnnotationModel, CellLevel, ChemistryDef, ChemistryName, ChemistrySpecs, CrMultiGraph,
+    CrMultiGraphBuilder, DEFAULT_MIN_CRISPR_READS_PER_UMI, DEFAULT_MIN_CRISPR_UMI_THRESHOLD,
+    DataType, FeatureBarcodeType, FeatureConfig, FeatureReferencePath, Fingerprint, Lanes, Library,
+    LibraryType, MHC_ALLELE, MinimapPreset, NO_ALLELE, ParseFeatureType, ReadLevel,
+    SequencingPlatform, SpecificityControls, SubsampleRate, TargetSetPath, TargetingMethod,
+    VdjChainType, data_type_for_row, default_physical_library_id, enum_maker,
 };
 use itertools::Itertools;
 use martian::{AsMartianPrimaryType, MartianPrimaryType};
+use martian_derive::MartianStruct;
 use metric::{TxHashMap, TxHashSet};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::convert::{AsRef, TryFrom};
@@ -54,6 +39,12 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use strum::{Display as EnumDisplay, EnumString, IntoEnumIterator, IntoStaticStr};
+use universal_io::UniversalPath;
+
+pub(crate) mod csv;
+pub(crate) mod parse;
+pub(crate) mod preflight;
+pub(crate) mod scsv;
 
 const MIN_FORCE_CELLS: usize = 10;
 
@@ -176,7 +167,6 @@ macro_rules! invalid_chars {
 enum_maker! {
     /// Sample barcode column names used in the [samples] CSV section.
     #[derive(strum::EnumIter, EnumDisplay)]
-    #[expect(missing_docs)]
     SampleBarcodeColumn,
     (CmoIds, "cmo_ids"),
     (HashtagIds, "hashtag_ids"),
@@ -192,12 +182,11 @@ impl FromStr for Bool {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self> {
-        let s = s.to_lowercase();
-        match s.as_str() {
-            "0" | "f" | "false" => Ok(Bool(false)),
-            "1" | "t" | "true" => Ok(Bool(true)),
+        Ok(Bool(match s.to_lowercase().as_str() {
+            "0" | "f" | "false" => false,
+            "1" | "t" | "true" => true,
             _ => bail!("invalid boolean, must be one of [true, false]"),
-        }
+        }))
     }
 }
 
@@ -207,23 +196,11 @@ impl From<Bool> for bool {
     }
 }
 
-pub(crate) struct Ident(String);
+pub(crate) struct Ident(Box<str>);
 
-impl AsRef<str> for Ident {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Display for Ident {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.pad(self.0.as_str())
-    }
-}
-
-impl From<Ident> for String {
-    fn from(v: Ident) -> Self {
-        v.0
+impl Ident {
+    pub(crate) fn into_string(self) -> String {
+        self.0.into_string()
     }
 }
 
@@ -237,23 +214,17 @@ impl FromStr for Ident {
             invalid.is_empty(),
             "invalid character(s): '{}', must contain only \
              letters (A-Z and a-z), digits (0-9), underscore (_), and hyphen (-)",
-            invalid.iter().join("', '")
+            invalid.iter().format("', '")
         );
-        Ok(Ident((*s).to_string()))
+        Ok(Ident(Box::from(s)))
     }
 }
 
-struct SampleId(String);
+struct SampleId(Box<str>);
 
-impl Display for SampleId {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.pad(self.0.as_str())
-    }
-}
-
-impl From<SampleId> for String {
-    fn from(v: SampleId) -> Self {
-        v.0
+impl SampleId {
+    fn into_string(self) -> String {
+        self.0.into_string()
     }
 }
 
@@ -272,11 +243,11 @@ impl FromStr for SampleId {
     }
 }
 
-struct MhcAllele(String);
+struct MhcAllele(Box<str>);
 
-impl From<MhcAllele> for String {
-    fn from(v: MhcAllele) -> Self {
-        v.0
+impl MhcAllele {
+    fn into_string(self) -> String {
+        self.0.into_string()
     }
 }
 
@@ -290,7 +261,7 @@ impl FromStr for MhcAllele {
             "invalid character(s): '{}', must match [A-Za-z0-9_-*:]+",
             invalid.iter().join("', '")
         );
-        Ok(MhcAllele((*s).to_string()))
+        Ok(MhcAllele(Box::from(s)))
     }
 }
 
@@ -491,7 +462,7 @@ impl AsMartianPrimaryType for ChemistryParam {
 }
 
 impl ChemistryParam {
-    #[allow(non_upper_case_globals)]
+    #[expect(non_upper_case_globals)]
     /// Alias for custom chemistry.
     pub const Custom: Self = Self::AutoOrRefined(AutoOrRefinedChemistry::Custom);
 
@@ -595,6 +566,7 @@ impl FromStr for ParseAutoOrRefinedChemistry {
             "mfrp-r1-48-uncollapsed" => Refined(MFRP_R1_48_uncollapsed),
             "mfrp-r1-no-trim-r2" => Refined(MfrpR1NoTrimR2),
             "flex-v2-r1" => Refined(Flex_v2_R1),
+            "flex-v2-r1:71" => Refined(Flex_v2_R1_71),
             "flex-v2-rna-r2" => Refined(Flex_v2_RNA_R2),
             "flex-v2-ab-r2:45" => Refined(Flex_v2_Ab_R2_45),
             "flex-v2-ab-r2:64" => Refined(Flex_v2_Ab_R2_64),
@@ -607,12 +579,21 @@ impl FromStr for ParseAutoOrRefinedChemistry {
     }
 }
 
+/// Return whether the path extension is a CSV file (`.csv`),
+/// optionally gzip- or zstd-compressed (`.csv.gz` or `.csv.zst`).
+fn is_csv_or_compressed_csv(path: &Path) -> bool {
+    let filename = path.to_str().unwrap();
+    filename.ends_with(".csv") || filename.ends_with(".csv.gz") || filename.ends_with(".csv.zst")
+}
+
 /// The gene-expression parameters in the experiment CSV
 #[derive(Debug, Default, Serialize)]
 #[expect(missing_docs)]
 pub struct GeneExpressionParams {
-    pub reference_path: Option<PathBuf>,
-    pub probe_set: Vec<TargetSetFile>,
+    /// The transcriptome reference as the user wrote it, possibly remote.
+    /// Read through [`Self::user_provided_reference_path`].
+    pub(crate) reference_path: Option<UniversalPath>,
+    pub probe_set: Vec<TargetSetPath>,
     pub emptydrops_minimum_umis: Option<usize>,
     pub global_minimum_umis: Option<usize>,
     pub max_mito_percent: Option<f64>,
@@ -622,6 +603,8 @@ pub struct GeneExpressionParams {
     pub expect_cells: Option<usize>,
     pub force_cells: Option<usize>,
     pub cell_calling_mode: Option<CellCallingMode>,
+    /// Align then sort, or sort then align.
+    pub align_first: Option<bool>,
     pub enable_tsne: bool,
     pub no_secondary_analysis: bool,
     pub include_introns: bool,
@@ -631,13 +614,13 @@ pub struct GeneExpressionParams {
     pub create_bam: bool,
     pub filter_probes: Option<bool>,
     pub filter_high_occupancy_gems: bool,
-    pub cmo_set: Option<PathBuf>,
+    pub cmo_set: Option<UniversalPath>,
     pub min_assignment_confidence: Option<f64>,
-    pub barcode_sample_assignment: Option<PathBuf>,
+    pub barcode_sample_assignment: Option<UniversalPath>,
     /// Select which model is used by the cell annotation service. The default string is "default" but will be validated
     pub cell_annotation_model: Option<CellAnnotationModel>,
     pub skip_cell_annotation: bool,
-    pub tenx_cloud_token_path: Option<String>,
+    pub tenx_cloud_token_path: Option<UniversalPath>,
     /// Hidden parameter: Number of reads to sample for chemistry detection
     pub detect_chemistry_sample_reads: Option<usize>,
     /// Hidden parameter: Total reads to consider for chemistry detection
@@ -651,8 +634,22 @@ pub struct GeneExpressionParams {
 }
 
 impl GeneExpressionParams {
+    /// Return whether a transcriptome reference is specified.
+    pub fn has_reference(&self) -> bool {
+        self.reference_path.is_some()
+    }
+
+    /// The transcriptome reference directory as the user specified it, which
+    /// may be remote.
+    ///
+    /// This is the user's input, not something to open: reference files are
+    /// read through the localized path in `ReferenceInfo`.
+    pub fn user_provided_reference_path(&self) -> Option<&UniversalPath> {
+        self.reference_path.as_ref()
+    }
+
     /// Return the probe set.
-    pub fn probe_set(&self) -> &[TargetSetFile] {
+    pub fn probe_set(&self) -> &[TargetSetPath] {
         &self.probe_set
     }
 
@@ -707,16 +704,39 @@ impl GeneExpressionParams {
     }
 
     /// Return either the specified token path or the default one
-    pub fn get_tenx_cloud_token_path(&self) -> Option<String> {
+    pub fn get_tenx_cloud_token_path(&self) -> Option<UniversalPath> {
         if self.tenx_cloud_token_path.is_none() {
             if let Ok(default_token_path) = cloud_utils::default_token_path() {
-                return Some(default_token_path);
+                return Some(UniversalPath::from(default_token_path));
             }
             eprintln!("{}", cloud_utils::cell_annotation_homedir_msg());
             return None;
         }
         self.tenx_cloud_token_path.clone()
     }
+}
+
+/// Canonical `[gene-expression]` row keys, shared between the parser (the
+/// `TryFrom<&Section>` impl below) and any writer that needs to emit them
+/// (e.g. `cr_wrap`'s `Count::to_multi`). Each const is the parser's primary
+/// synonym — see the match arm below for the full accepted synonym list.
+#[expect(missing_docs)]
+pub mod gex_config_keys {
+    pub const REFERENCE: &str = "reference";
+    pub const R1_LENGTH: &str = "r1-length";
+    pub const R2_LENGTH: &str = "r2-length";
+    pub const CHEMISTRY: &str = "chemistry";
+    pub const EXPECT_CELLS: &str = "expect-cells";
+    pub const FORCE_CELLS: &str = "force-cells";
+    pub const CREATE_BAM: &str = "create-bam";
+    pub const NO_SECONDARY_ANALYSIS: &str = "no-secondary-analysis";
+    pub const INCLUDE_INTRONS: &str = "include-introns";
+    pub const CHECK_LIBRARY_COMPATIBILITY: &str = "check-library-compatibility";
+    pub const ENABLE_TSNE: &str = "enable-tsne";
+    pub const CELL_ANNOTATION_MODEL: &str = "cell-annotation-model";
+    pub const SKIP_CELL_ANNOTATION: &str = "skip-cell-annotation";
+    pub const TENX_CLOUD_TOKEN_PATH: &str = "tenx-cloud-token-path";
+    pub const FILTER_HIGH_OCCUPANCY_GEMS: &str = "filter-high-occupancy-gems";
 }
 
 /// A combinator to turn Some("") into None, useful for parsing logic
@@ -733,8 +753,8 @@ impl<'a> TryFrom<&Section<'a>> for GeneExpressionParams {
 
     fn try_from(sec: &Section<'a>) -> Result<Self> {
         let ctx = ParseCtx::Hdr(sec.name);
-        let mut reference_path: Option<PathBuf> = None;
-        let mut probe_set: Vec<TargetSetFile> = Vec::new();
+        let mut reference_path: Option<UniversalPath> = None;
+        let mut probe_set: Vec<TargetSetPath> = Vec::new();
         let mut filter_probes: Option<bool> = None;
         let mut emptydrops_minimum_umis = None;
         let mut global_minimum_umis = None;
@@ -745,6 +765,7 @@ impl<'a> TryFrom<&Section<'a>> for GeneExpressionParams {
         let mut expect_cells: Option<usize> = None;
         let mut force_cells: Option<usize> = None;
         let mut cell_calling_mode: Option<CellCallingMode> = None;
+        let mut align_first: Option<bool> = None;
         let mut enable_tsne = false;
         let mut no_secondary_analysis = false;
         let mut include_introns: Option<bool> = None;
@@ -752,12 +773,12 @@ impl<'a> TryFrom<&Section<'a>> for GeneExpressionParams {
         let mut aligner: Option<AlignerParam> = None;
         let mut minimap_preset: Option<MinimapPreset> = None;
         let mut create_bam = None;
-        let mut cmo_set: Option<PathBuf> = None;
+        let mut cmo_set: Option<UniversalPath> = None;
         let mut min_assignment_confidence: Option<f64> = None;
-        let mut barcode_sample_assignment: Option<PathBuf> = None;
+        let mut barcode_sample_assignment: Option<UniversalPath> = None;
         let mut cell_annotation_model: Option<CellAnnotationModel> = None;
         let mut skip_cell_annotation: bool = false;
-        let mut tenx_cloud_token_path: Option<String> = None;
+        let mut tenx_cloud_token_path: Option<UniversalPath> = None;
         let mut filter_high_occupancy_gems = true;
         let mut detect_chemistry_sample_reads: Option<usize> = None;
         let mut detect_chemistry_total_reads: Option<usize> = None;
@@ -771,19 +792,19 @@ impl<'a> TryFrom<&Section<'a>> for GeneExpressionParams {
             let param = row[0].fragment().to_ascii_lowercase();
             let ctx = ctx.with_col(param.as_str());
             match param.as_str() {
-                "ref" | "reference" | "reference-path" => {
+                gex_config_keys::REFERENCE | "ref" | "reference-path" => {
                     if let Some(path) = row.get(1).and_then(empty_is_none) {
-                        reference_path = Some(path.parse::<PathBuf>(ctx)?);
+                        reference_path = Some(path.parse::<PathBuf>(ctx)?.into());
                     }
                 }
                 "probe-set" => {
                     if let Some(path) = row.get(1).and_then(empty_is_none) {
                         let probe_set_path = path.parse::<PathBuf>(ctx)?;
                         ensure!(
-                            probe_set_path.extension().is_some_and(|ext| ext == "csv"),
-                            MultiConfigCsvError::InvalidProbeSetPathExtension { probe_set_path }
+                            is_csv_or_compressed_csv(&probe_set_path),
+                            MultiConfigCsvError::InvalidTargetSetPathExtension { probe_set_path }
                         );
-                        probe_set.push(TargetSetFile::from(probe_set_path));
+                        probe_set.push(TargetSetPath::from(probe_set_path));
                     }
                 }
                 "filter-probes" => {
@@ -806,27 +827,27 @@ impl<'a> TryFrom<&Section<'a>> for GeneExpressionParams {
                         max_mito_percent = Some(val.parse::<Percent>(ctx)?.0);
                     }
                 }
-                "r1-length" => {
+                gex_config_keys::R1_LENGTH => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         r1_length = Some(val.parse::<AtLeastOne>(ctx)?.0);
                     }
                 }
-                "r2-length" => {
+                gex_config_keys::R2_LENGTH => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         r2_length = Some(val.parse::<AtLeastOne>(ctx)?.0);
                     }
                 }
-                "chemistry" => {
+                gex_config_keys::CHEMISTRY => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         chemistry = Some(val.parse::<ChemistryParam>(ctx)?);
                     }
                 }
-                "expect-cells" => {
+                gex_config_keys::EXPECT_CELLS => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         expect_cells = Some(val.parse::<usize>(ctx)?);
                     }
                 }
-                "force-cells" => {
+                gex_config_keys::FORCE_CELLS => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         let parsed_val = val.parse::<usize>(ctx)?;
                         ensure!(
@@ -843,12 +864,12 @@ impl<'a> TryFrom<&Section<'a>> for GeneExpressionParams {
                         cell_calling_mode = Some(val.parse::<CellCallingMode>(ctx)?);
                     }
                 }
-                "introns" | "includeintrons" | "include-introns" => {
+                gex_config_keys::INCLUDE_INTRONS | "introns" | "includeintrons" => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         include_introns = Some(val.parse::<Bool>(ctx)?.into());
                     }
                 }
-                "check_library_compatibility" | "check-library-compatibility" => {
+                gex_config_keys::CHECK_LIBRARY_COMPATIBILITY | "check_library_compatibility" => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         check_library_compatibility = val.parse::<Bool>(ctx)?.into();
                     }
@@ -863,24 +884,29 @@ impl<'a> TryFrom<&Section<'a>> for GeneExpressionParams {
                         minimap_preset = Some(val.parse::<MinimapPreset>(ctx)?);
                     }
                 }
-                "enable-tsne" => {
+                "align-first" => {
+                    if let Some(val) = row.get(1).and_then(empty_is_none) {
+                        align_first = Some(val.parse::<Bool>(ctx)?.into());
+                    }
+                }
+                gex_config_keys::ENABLE_TSNE => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         enable_tsne = val.parse::<Bool>(ctx)?.into();
                     }
                 }
-                "nosecondary" | "no-secondary" | "no-secondary-analysis" => {
+                gex_config_keys::NO_SECONDARY_ANALYSIS | "nosecondary" | "no-secondary" => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         no_secondary_analysis = val.parse::<Bool>(ctx)?.into();
                     }
                 }
-                "createbam" | "create-bam" => {
+                gex_config_keys::CREATE_BAM | "createbam" => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         create_bam = Some(val.parse::<Bool>(ctx)?.0);
                     }
                 }
                 "cmoset" | "cmo-set" => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
-                        cmo_set = Some(val.parse::<PathBuf>(ctx)?);
+                        cmo_set = Some(val.parse::<PathBuf>(ctx)?.into());
                     }
                 }
                 "min-assignment-confidence" | "min-assignment-conf" | "min-asgmt-conf" => {
@@ -890,25 +916,25 @@ impl<'a> TryFrom<&Section<'a>> for GeneExpressionParams {
                 }
                 "barcode-sample-assignment" => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
-                        barcode_sample_assignment = Some(val.parse::<PathBuf>(ctx)?);
+                        barcode_sample_assignment = Some(val.parse::<PathBuf>(ctx)?.into());
                     }
                 }
-                "cell-annotation-model" => {
+                gex_config_keys::CELL_ANNOTATION_MODEL => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         cell_annotation_model = Some(val.parse::<CellAnnotationModel>(ctx)?);
                     }
                 }
-                "skip-cell-annotation" => {
+                gex_config_keys::SKIP_CELL_ANNOTATION => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         skip_cell_annotation = val.parse::<Bool>(ctx)?.into();
                     }
                 }
-                "tenx-cloud-token-path" => {
+                gex_config_keys::TENX_CLOUD_TOKEN_PATH => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
-                        tenx_cloud_token_path = Some(val.parse::<String>(ctx)?);
+                        tenx_cloud_token_path = Some(val.parse::<PathBuf>(ctx)?.into());
                     }
                 }
-                "filter-high-occupancy-gems" => {
+                gex_config_keys::FILTER_HIGH_OCCUPANCY_GEMS => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         filter_high_occupancy_gems = val.parse::<Bool>(ctx)?.into();
                     }
@@ -1025,6 +1051,7 @@ impl<'a> TryFrom<&Section<'a>> for GeneExpressionParams {
             expect_cells,
             force_cells,
             cell_calling_mode,
+            align_first,
             enable_tsne,
             no_secondary_analysis,
             include_introns: include_introns.unwrap_or(true),
@@ -1059,11 +1086,23 @@ impl FromStr for ParseFraction {
     }
 }
 
+/// Canonical `[feature]` row keys, shared between the parser (the
+/// `TryFrom<&Section>` impl below) and any writer that needs to emit them
+/// (e.g. `cr_wrap`'s `Count::to_multi`). Each const is the parser's primary
+/// synonym — see the match arm below for the full accepted synonym list.
+#[expect(missing_docs)]
+pub mod feature_config_keys {
+    pub const REFERENCE: &str = "reference";
+    pub const MIN_CRISPR_UMI: &str = "min-crispr-umi";
+    pub const MIN_CRISPR_READS_PER_UMI: &str = "min-crispr-reads-per-umi";
+    pub const FILTER_AGGREGATES: &str = "filter-aggregates";
+}
+
 /// Section [feature] parameters.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct FeatureParams {
     /// ref or reference or reference-path
-    pub reference_path: Option<PathBuf>,
+    pub reference_path: Option<FeatureReferencePath>,
     /// r1-length
     pub r1_length: Option<usize>,
     /// r2-length
@@ -1072,6 +1111,8 @@ pub struct FeatureParams {
     pub filter_aggregates: bool,
     /// min-crispr-umi
     pub min_crispr_umi: usize,
+    /// min-crispr-reads-per-umi. Defaults to [`DEFAULT_MIN_CRISPR_READS_PER_UMI`].
+    pub min_crispr_reads_per_umi: usize,
     /// crispr-probe-barcode-location
     /// Optional location for CRISPR probe barcode on R2.
     /// See: CELLRANGER-9564
@@ -1083,11 +1124,12 @@ impl<'a> TryFrom<&Section<'a>> for FeatureParams {
 
     fn try_from(sec: &Section<'a>) -> Result<Self> {
         let ctx = ParseCtx::Hdr(sec.name);
-        let mut reference_path: Option<PathBuf> = None;
+        let mut reference_path: Option<FeatureReferencePath> = None;
         let mut r1_length: Option<usize> = None;
         let mut r2_length: Option<usize> = None;
         let mut filter_aggregates = true;
         let mut min_crispr_umi = DEFAULT_MIN_CRISPR_UMI_THRESHOLD;
+        let mut min_crispr_reads_per_umi = DEFAULT_MIN_CRISPR_READS_PER_UMI;
         let mut crispr_probe_barcode_location: Option<usize> = None;
 
         for row in &sec.rows {
@@ -1097,9 +1139,14 @@ impl<'a> TryFrom<&Section<'a>> for FeatureParams {
             let param = row[0].fragment().to_ascii_lowercase();
             let ctx = ctx.with_col(param.as_str());
             match param.as_str() {
-                "ref" | "reference" | "reference-path" => {
+                feature_config_keys::REFERENCE | "ref" | "reference-path" => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
-                        reference_path = Some(val.parse::<PathBuf>(ctx)?);
+                        let path: PathBuf = val.parse::<PathBuf>(ctx)?;
+                        ensure!(
+                            is_csv_or_compressed_csv(&path),
+                            "The 'reference' parameter specified under the '[feature]' section must have a 'csv', 'csv.gz', or 'csv.zst' filename extension: {path:?}"
+                        );
+                        reference_path = Some(FeatureReferencePath::from(path));
                     }
                 }
                 "r1-length" => {
@@ -1112,14 +1159,19 @@ impl<'a> TryFrom<&Section<'a>> for FeatureParams {
                         r2_length = Some(val.parse::<AtLeastOne>(ctx)?.0);
                     }
                 }
-                "filter-aggregates" => {
+                feature_config_keys::FILTER_AGGREGATES => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         filter_aggregates = val.parse::<Bool>(ctx)?.into();
                     }
                 }
-                "min-crispr-umi" => {
+                feature_config_keys::MIN_CRISPR_UMI => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         min_crispr_umi = val.parse::<AtLeastOne>(ctx)?.0;
+                    }
+                }
+                feature_config_keys::MIN_CRISPR_READS_PER_UMI => {
+                    if let Some(val) = row.get(1).and_then(empty_is_none) {
+                        min_crispr_reads_per_umi = val.parse::<usize>(ctx)?;
                     }
                 }
                 "crispr-probe-barcode-location" => {
@@ -1143,20 +1195,35 @@ impl<'a> TryFrom<&Section<'a>> for FeatureParams {
             r2_length,
             filter_aggregates,
             min_crispr_umi,
+            min_crispr_reads_per_umi,
             crispr_probe_barcode_location,
         })
     }
+}
+
+/// Canonical `[vdj]` row keys, shared between the parser (the
+/// `TryFrom<&Section>` impl below) and any writer that needs to emit them
+/// (e.g. `cr_wrap`'s `Vdj::into_multi`). Each const is the parser's primary
+/// synonym — see the match arm below for the full accepted synonym list.
+#[expect(missing_docs)]
+pub mod vdj_config_keys {
+    pub const REFERENCE: &str = "reference";
+    pub const DENOVO: &str = "denovo";
+    pub const INNER_ENRICHMENT_PRIMERS: &str = "inner-enrichment-primers";
+    pub const SKIP_CLONOTYPING: &str = "skip-clonotyping";
+    pub const MIN_JUNCTION_UMIS: &str = "min-junction-umis";
+    pub const MIN_ASSEMBLED_UMIS: &str = "min-assembled-umis";
 }
 
 /// Section [vdj] parameters.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct VdjParams {
     /// ref or reference or reference-path
-    pub reference_path: Option<PathBuf>,
+    pub reference_path: Option<UniversalPath>,
     /// denovo
     pub denovo: Option<bool>,
     /// inner-enrichment-primers
-    pub inner_enrichment_primers: Option<PathBuf>,
+    pub inner_enrichment_primers: Option<UniversalPath>,
     /// r1-length
     pub r1_length: Option<usize>,
     /// r2-length
@@ -1169,10 +1236,25 @@ pub struct VdjParams {
     pub umi_baseline_filter: Option<bool>,
     /// min-contig-length
     pub min_contig_length: Option<usize>,
+    /// min-junction-umis
+    pub min_junction_umis: Option<usize>,
+    /// min-assembled-umis
+    pub min_assembled_umis: Option<usize>,
     /// skip-clonotyping
     pub skip_clonotyping: Option<bool>,
     /// max-reads-per-barcode
     pub max_reads_per_barcode: Option<usize>,
+}
+
+impl VdjParams {
+    /// The V(D)J reference directory as the user specified it, which may be
+    /// remote.
+    ///
+    /// This is the user's input, not something to open: reference files are
+    /// read through the localized path.
+    pub fn user_provided_reference_path(&self) -> Option<&UniversalPath> {
+        self.reference_path.as_ref()
+    }
 }
 
 impl<'a> TryFrom<&Section<'a>> for VdjParams {
@@ -1180,15 +1262,17 @@ impl<'a> TryFrom<&Section<'a>> for VdjParams {
 
     fn try_from(sec: &Section<'a>) -> Result<Self> {
         let ctx = ParseCtx::Hdr(sec.name);
-        let mut reference_path: Option<PathBuf> = None;
+        let mut reference_path: Option<UniversalPath> = None;
         let mut denovo = None;
-        let mut inner_enrichment_primers: Option<PathBuf> = None;
+        let mut inner_enrichment_primers: Option<UniversalPath> = None;
         let mut r1_length: Option<usize> = None;
         let mut r2_length: Option<usize> = None;
         let mut multiplet_filter = None;
         let mut shared_contig_filter = None;
         let mut umi_baseline_filter = None;
         let mut min_contig_length = None;
+        let mut min_junction_umis = None;
+        let mut min_assembled_umis = None;
         let mut skip_clonotyping = None;
         let mut max_reads_per_barcode = None;
         for row in &sec.rows {
@@ -1198,19 +1282,19 @@ impl<'a> TryFrom<&Section<'a>> for VdjParams {
             let param = row[0].fragment().to_ascii_lowercase();
             let ctx = ctx.with_col(row[0].fragment());
             match param.as_str() {
-                "ref" | "reference" | "reference-path" => {
+                vdj_config_keys::REFERENCE | "ref" | "reference-path" => {
                     if let Some(path) = row.get(1).and_then(empty_is_none) {
-                        reference_path = Some(path.parse::<PathBuf>(ctx)?);
+                        reference_path = Some(path.parse::<PathBuf>(ctx)?.into());
                     }
                 }
-                "denovo" => {
+                vdj_config_keys::DENOVO => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         denovo = Some(val.parse::<Bool>(ctx)?.into());
                     }
                 }
-                "inner-enrichment-primers" => {
+                vdj_config_keys::INNER_ENRICHMENT_PRIMERS => {
                     if let Some(path) = row.get(1).and_then(empty_is_none) {
-                        inner_enrichment_primers = Some(path.parse::<PathBuf>(ctx)?);
+                        inner_enrichment_primers = Some(path.parse::<PathBuf>(ctx)?.into());
                     }
                 }
                 "r1-length" => {
@@ -1248,7 +1332,17 @@ impl<'a> TryFrom<&Section<'a>> for VdjParams {
                         min_contig_length = Some(val.parse::<usize>(ctx)?);
                     }
                 }
-                "skip-clonotyping" => {
+                vdj_config_keys::MIN_JUNCTION_UMIS => {
+                    if let Some(val) = row.get(1).and_then(empty_is_none) {
+                        min_junction_umis = Some(val.parse::<usize>(ctx)?);
+                    }
+                }
+                vdj_config_keys::MIN_ASSEMBLED_UMIS => {
+                    if let Some(val) = row.get(1).and_then(empty_is_none) {
+                        min_assembled_umis = Some(val.parse::<usize>(ctx)?);
+                    }
+                }
+                vdj_config_keys::SKIP_CLONOTYPING => {
                     if let Some(val) = row.get(1).and_then(empty_is_none) {
                         skip_clonotyping = Some(val.parse::<Bool>(ctx)?.into());
                     }
@@ -1284,335 +1378,56 @@ impl<'a> TryFrom<&Section<'a>> for VdjParams {
             shared_contig_filter,
             umi_baseline_filter,
             min_contig_length,
+            min_junction_umis,
+            min_assembled_umis,
             skip_clonotyping,
             max_reads_per_barcode,
         })
     }
 }
 
-/// Wrapper type for case-insensitive parsing.
-struct ParseFeatureType(LibraryType);
-
-impl FromStr for ParseFeatureType {
-    type Err = anyhow::Error;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(ParseFeatureType(match s.to_ascii_lowercase().as_str() {
-            "gene expression" => LibraryType::Gex,
-            "vdj" => LibraryType::VdjAuto,
-            "vdj-t" => LibraryType::Vdj(VdjChainType::VdjT),
-            "vdj-t-gd" => LibraryType::Vdj(VdjChainType::VdjTGD),
-            "vdj-b" => LibraryType::Vdj(VdjChainType::VdjB),
-            "antibody capture" => LibraryType::Antibody,
-            "multiplexing capture" => LibraryType::Cellplex,
-            "crispr guide capture" => LibraryType::Crispr,
-            "antigen capture" => LibraryType::Antigen,
-            "custom" => LibraryType::Custom,
-            _ => bail!("unknown feature_type '{s}'"),
-        }))
-    }
-}
-
-/// Specifes which lanes to use.
-/// TODO: Use `LaneSpec` here.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(from = "Option<Vec<usize>>", into = "Option<Vec<usize>>")]
-pub enum Lanes {
-    /// Use all lanes.
-    Any,
-    /// Use the specified lanes.
-    Lanes(Vec<usize>),
-}
-
-impl Lanes {
-    fn overlaps(&self, other: &Lanes) -> bool {
-        use self::Lanes::{Any, Lanes};
-        match (self, other) {
-            (Any, _) | (_, Any) => true,
-            (Lanes(l1), Lanes(l2)) => {
-                let l1: TxHashSet<_> = l1.iter().copied().collect();
-                let l2: TxHashSet<_> = l2.iter().copied().collect();
-                // if the intersection isn't empty, we overlap
-                l1.intersection(&l2).count() > 0
-            }
-        }
-    }
-}
-
-impl From<Option<Vec<usize>>> for Lanes {
-    fn from(o: Option<Vec<usize>>) -> Self {
-        match o {
-            None => Lanes::Any,
-            Some(ls) => Lanes::Lanes(ls),
-        }
-    }
-}
-
-impl From<Lanes> for Option<Vec<usize>> {
-    fn from(val: Lanes) -> Option<Vec<usize>> {
-        match val {
-            Lanes::Any => None,
-            Lanes::Lanes(ls) => Some(ls),
-        }
-    }
-}
-
-// this is why we have Lanes implemented here instead of LaneSpec:
-//   I cannot define TryFrom (from std) for an external type
-impl<'a, 'b, 'c> TryFrom<(ParseCtx<'a, SectionHdr<'b>>, Span<'c>)> for Lanes {
-    type Error = anyhow::Error;
-
-    fn try_from((ctx, span): (ParseCtx<'a, SectionHdr<'b>>, Span<'c>)) -> Result<Self> {
-        if &span.fragment().to_ascii_lowercase() == "any" {
-            return Ok(Lanes::Any);
-        }
-
-        let Ok(lanes) = parse_vec(span.clone()) else {
-            bail!(
-                "{ctx} has invalid {} '{}' at line: {}, col: {}",
-                libsconst::LANES,
-                span.fragment(),
-                span.location_line(),
-                span.get_utf8_column(),
-            );
-        };
-
-        Ok(Lanes::Lanes(
-            lanes
-                .into_iter()
-                .map(parse_range)
-                .flatten_ok()
-                .process_results(|iter| iter.sorted())?
-                .dedup()
-                .collect(),
-        ))
-    }
-}
-
-/// subsample_rate
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-#[serde(transparent)]
-pub struct SubsampleRate(f64);
-
-/// How should we interpret the data in the source directory?
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
-#[expect(missing_docs)]
-pub enum DataType {
-    /// FASTQ files from `bcl2fastq`
-    Bcl2Fastq {
-        fastq_id: String,
-        lanes: Lanes,
-        /// Fastq ID might be edited to handle case of duplicate fastq IDs referring to different data.
-        ilmn_fastq_id: Option<String>,
-    },
-    /// FASTQ files from `BclProcessor`
-    BclProcessor {
-        sample_indices: Vec<String>,
-        lanes: Lanes,
-    },
-    /// Long-read files with additional specifications.
-    LongRead { format: SequencingDataFormat },
-}
-
-/// Known sequencing data formats.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
-pub enum SequencingDataFormat {
-    /// Expect to read FASTQ files.
-    Fastq,
-    /// Expect to read BAM files.
-    Bam,
-}
-
-/// One row of the section [libraries].
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
-#[expect(missing_docs)]
-pub struct Library {
-    pub physical_library_id: String,
-    pub feature_type: LibraryType,
-    pub subsample_rate: Option<SubsampleRate>,
-    pub chemistry: Option<AutoOrRefinedChemistry>,
-    pub read_path: PathBuf,
-    pub platform: SequencingPlatform,
-    pub data_type: DataType,
-}
-
-impl Library {
-    /// Return true if the library is CMO.
-    pub fn is_multiplexing(&self) -> bool {
-        self.feature_type == LibraryType::Cellplex
+/// Parse the `lanes` column of a [libraries] CSV row.
+///
+/// Lives here (not next to `Lanes` in `cr_types`) because it depends on
+/// multi-private parser types (`ParseCtx`, `SectionHdr`, `Span`) — the orphan
+/// rule prevents the canonical impl from sitting alongside `Lanes` itself.
+fn parse_lanes_field(ctx: ParseCtx<'_, SectionHdr<'_>>, span: Span<'_>) -> Result<Lanes> {
+    if &span.fragment().to_ascii_lowercase() == "any" {
+        return Ok(Lanes::Any);
     }
 
-    /// Return true if the library is VDJ.
-    pub fn is_vdj(&self) -> bool {
-        self.feature_type.is_vdj()
-    }
+    let Ok(lanes) = parse_vec(span.clone()) else {
+        bail!(
+            "{ctx} has invalid {} '{}' at line: {}, col: {}",
+            libsconst::LANES,
+            span.fragment(),
+            span.location_line(),
+            span.get_utf8_column(),
+        );
+    };
 
-    fn is_antigen(&self) -> bool {
-        self.feature_type.is_fb_type(FeatureBarcodeType::Antigen)
-    }
-
-    /// Return true if the library is GEX.
-    pub fn is_gex(&self) -> bool {
-        self.feature_type.is_gex()
-    }
-
-    fn is_crispr(&self) -> bool {
-        self.feature_type.is_fb_type(FeatureBarcodeType::Crispr)
-    }
-
-    /// Return true if the sequencing data from these two libraries overlap.
-    fn overlaps(&self, other: &Library) -> bool {
-        if self.read_path != other.read_path {
-            return false;
-        }
-        match &self.data_type {
-            DataType::Bcl2Fastq {
-                fastq_id,
-                lanes,
-                ilmn_fastq_id,
-            } => {
-                let DataType::Bcl2Fastq {
-                    fastq_id: fastq_id1,
-                    lanes: lanes1,
-                    ilmn_fastq_id: ilmn_fastq_id1,
-                } = &other.data_type
-                else {
-                    return false;
-                };
-                let fastq_id1 = ilmn_fastq_id1.as_ref().unwrap_or(fastq_id1);
-                let fastq_id = ilmn_fastq_id.as_ref().unwrap_or(fastq_id);
-                if fastq_id1 != fastq_id {
-                    return false;
-                }
-                lanes1.overlaps(lanes)
-            }
-            DataType::BclProcessor {
-                sample_indices,
-                lanes,
-            } => {
-                let DataType::BclProcessor {
-                    sample_indices: sample_indices1,
-                    lanes: lanes1,
-                } = &other.data_type
-                else {
-                    return false;
-                };
-                // Check for overlap between sample indices.
-                if sample_indices.iter().all(|i| !sample_indices1.contains(i)) {
-                    return false;
-                }
-                // Some index overlap - only a problem if there is lanes overlap.
-                lanes1.overlaps(lanes)
-            }
-            DataType::LongRead { format } => {
-                let DataType::LongRead { format: format1 } = &other.data_type else {
-                    return false;
-                };
-                format == format1
-            }
-        }
-    }
-
-    /// Convert to `SampleDef`.
-    pub fn to_sample_def(&self) -> SampleDef {
-        let library_type = Some({
-            // CELLRANGER-7889: this was previously an domain boundary where all
-            // VDJ chain types would be collapsed down into a single "VDJ" type.
-            // Retain this invariant for the moment by collapsing all VDJ chain types
-            // down to Auto.
-            let library_type = self.feature_type;
-            if library_type.is_vdj() {
-                LibraryType::VdjAuto
-            } else {
-                library_type
-            }
-        });
-        let gem_group = Some(1);
-        match &self.data_type {
-            DataType::Bcl2Fastq {
-                fastq_id,
-                lanes,
-                ilmn_fastq_id,
-            } => {
-                let sample_name = match ilmn_fastq_id {
-                    Some(orig) => orig.clone(),
-                    None => fastq_id.clone(),
-                };
-                SampleDef {
-                    fastq_mode: FastqMode::ILMN_BCL2FASTQ,
-                    gem_group,
-                    lanes: lanes.clone().into(),
-                    library_type,
-                    r1_length: None,
-                    r2_length: None,
-                    read_path: self.read_path.clone(),
-                    sample_indices: None,
-                    sample_names: Some(vec![sample_name]),
-                    subsample_rate: self.subsample_rate.map(|sr| sr.0),
-                    fastq_id: Some(fastq_id.clone()),
-                }
-            }
-            DataType::BclProcessor {
-                sample_indices,
-                lanes,
-            } => {
-                // Heuristic to use the flowcell id as the fastq_id based on how internal fastqs
-                // are along paths like:
-                // /somepath/pipestances/HKWWVDSXC/BCL_PROCESSOR_PD/...
-                let pattern = r"([^/]+)/BCL_PROCESSOR_PD";
-                let re = Regex::new(pattern).unwrap();
-
-                let flow_cell_id = re
-                    .captures(self.read_path.to_str().unwrap())
-                    .and_then(|caps| caps.get(1).map(|m| String::from(m.as_str())));
-                SampleDef {
-                    fastq_mode: FastqMode::BCL_PROCESSOR,
-                    gem_group,
-                    lanes: lanes.clone().into(),
-                    library_type,
-                    r1_length: None,
-                    r2_length: None,
-                    read_path: self.read_path.clone(),
-                    sample_indices: Some(sample_indices.clone()),
-                    sample_names: None,
-                    subsample_rate: self.subsample_rate.map(|sr| sr.0),
-                    fastq_id: flow_cell_id,
-                }
-            }
-            DataType::LongRead { format: _format } => SampleDef {
-                // TODO: use the format spec here instead of platform, SampleDef
-                // shouldn't know about platforms
-                fastq_mode: match self.platform {
-                    SequencingPlatform::PacBio => FastqMode::PACBIO,
-                    SequencingPlatform::OxfordNanopore => FastqMode::ONT,
-                    SequencingPlatform::Sbx => FastqMode::SBX,
-                    SequencingPlatform::Illumina | SequencingPlatform::Ultima => unreachable!(),
-                },
-                gem_group,
-                lanes: None,
-                library_type,
-                r1_length: None,
-                r2_length: None,
-                read_path: self.read_path.clone(),
-                sample_indices: None,
-                sample_names: None,
-                subsample_rate: self.subsample_rate.map(|sr| sr.0),
-                fastq_id: None,
-            },
-        }
-    }
+    Ok(Lanes::Lanes(
+        lanes
+            .into_iter()
+            .map(parse_range)
+            .flatten_ok()
+            .process_results(|iter| iter.sorted())?
+            .dedup()
+            .collect(),
+    ))
 }
 
 mod libsconst {
-    pub(super) const FASTQ_ID: &str = "fastq_id";
-    pub(super) const FASTQS: &str = "fastqs";
-    pub(super) const PHYSICAL_LIBRARY_ID: &str = "physical_library_id";
-    pub(super) const FEATURE_TYPES: &str = "feature_types";
-    pub(super) const LIBS_REQ_HDRS: &[&str] = &[FASTQ_ID, FASTQS, FEATURE_TYPES];
+    // Universal-format column names and header sets: canonical home is
+    // `cr_types::libraries`. Re-exported here so existing `libsconst::*`
+    // references inside this module continue to work.
+    pub(super) use cr_types::{
+        CHEMISTRY, FASTQ_ID, FEATURE_TYPES, LANES, LIBS_ANY_OPT_HDRS, LIBS_ANY_REQ_HDRS,
+        PHYSICAL_LIBRARY_ID, PLATFORM, READ_PATH, SUBSAMPLE_RATE,
+    };
 
-    pub(super) const LANES: &str = "lanes";
-    pub(super) const SUBSAMPLE_RATE: &str = "subsample_rate";
-    pub(super) const CHEMISTRY: &str = "chemistry";
+    pub(super) const FASTQS: &str = "fastqs";
+    pub(super) const LIBS_REQ_HDRS: &[&str] = &[FASTQ_ID, FASTQS, FEATURE_TYPES];
     pub(super) const LIBS_OPT_HDRS: &[&str] =
         &[PHYSICAL_LIBRARY_ID, LANES, SUBSAMPLE_RATE, CHEMISTRY];
 
@@ -1621,17 +1436,6 @@ mod libsconst {
     pub(super) const LIBS_INT_REQ_HDRS: &[&str] = &[FASTQ_PATH, SAMPLE_INDICES, FEATURE_TYPES];
     pub(super) const LIBS_INT_OPT_HDRS: &[&str] =
         &[PHYSICAL_LIBRARY_ID, LANES, SUBSAMPLE_RATE, CHEMISTRY];
-
-    pub(super) const PLATFORM: &str = "platform";
-    pub(super) const READ_PATH: &str = "read_path";
-    pub(super) const LIBS_ANY_REQ_HDRS: &[&str] = &[PLATFORM, READ_PATH, FEATURE_TYPES];
-    pub(super) const LIBS_ANY_OPT_HDRS: &[&str] = &[
-        FASTQ_ID,
-        PHYSICAL_LIBRARY_ID,
-        LANES,
-        SUBSAMPLE_RATE,
-        CHEMISTRY,
-    ];
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, EnumDisplay, EnumString)]
@@ -1650,12 +1454,20 @@ enum LibrariesCsvFormat {
 pub struct LibrariesCsv {
     /// The rows of the section [libraries].
     pub libs: Vec<Library>,
+    /// True if the user declared each library's platform in a `platform` column.
+    /// Otherwise `Library.platform` is the implied default, not user input.
+    #[serde(default)]
+    platform_declared: bool,
 }
 
 impl LibrariesCsv {
-    /// Create a new LibrariesCsv with the specified libraries and format
-    pub fn new(libraries: Vec<Library>) -> Self {
-        Self { libs: libraries }
+    /// Create a new LibrariesCsv. `platform_declared` is true if the user
+    /// declared each library's platform rather than it being the implied default.
+    pub fn new(libraries: Vec<Library>, platform_declared: bool) -> Self {
+        Self {
+            libs: libraries,
+            platform_declared,
+        }
     }
 
     /// Return an iterator over the library types.
@@ -1726,6 +1538,11 @@ impl LibrariesCsv {
         self.has_library_type(LibraryType::Vdj(VdjChainType::VdjB))
     }
 
+    /// Return true if the library chemistries are RTL.
+    pub fn is_rtl(&self) -> bool {
+        self.libs.iter().any(Library::is_rtl)
+    }
+
     /// Return the BEAM mode, if any VDJ libraries are present.
     pub fn beam_mode(&self) -> Option<BeamMode> {
         if self.has_vdj_t_or_gd() {
@@ -1762,33 +1579,17 @@ impl LibrariesCsv {
             .find(|lib| lib.is_gex())
             .map(|l| l.platform)
     }
-}
 
-fn library_type_short(ft: LibraryType) -> &'static str {
-    match ft {
-        LibraryType::Gex => "GEX",
-        LibraryType::FeatureBarcodes(fb) => {
-            #[allow(clippy::enum_glob_use)]
-            use FeatureBarcodeType::*;
-            match fb {
-                Antibody => "ABC",
-                Antigen => "AGC",
-                Crispr => "CGC",
-                Custom => "CUST",
-                Multiplexing => "CMO",
-            }
-        }
-        LibraryType::Vdj(ct) => {
-            #[allow(clippy::enum_glob_use)]
-            use VdjChainType::*;
-            match ct {
-                Auto => "VDJ",
-                VdjT => "VDJT",
-                VdjB => "VDJB",
-                VdjTGD => "VDJTGD",
-            }
-        }
-        LibraryType::Atac => unreachable!(),
+    /// Return true if any library uses a long-read sequencing platform.
+    fn has_long_read_platform(&self) -> bool {
+        self.libs.iter().any(|lib| {
+            matches!(
+                lib.platform,
+                SequencingPlatform::Sbx
+                    | SequencingPlatform::OxfordNanopore
+                    | SequencingPlatform::PacBio
+            )
+        })
     }
 }
 
@@ -1831,7 +1632,7 @@ impl<'a> TryFrom<&Section<'a>> for LibrariesCsv {
             let lanes = parser
                 .find_opt(row, LANES)?
                 .and_then(empty_is_none)
-                .map(|span| Lanes::try_from((ctx, span.clone())))
+                .map(|span| parse_lanes_field(ctx, span.clone()))
                 .transpose()?
                 .unwrap_or(Lanes::Any);
             let physical_library_id = if let Some(pli) = parser
@@ -1839,7 +1640,7 @@ impl<'a> TryFrom<&Section<'a>> for LibrariesCsv {
                 .and_then(empty_is_none)
             {
                 pli.parse::<Ident>(ctx.with_col(PHYSICAL_LIBRARY_ID))?
-                    .to_string()
+                    .into_string()
             } else {
                 if feature_type == LibraryType::VdjAuto {
                     num_vdj_libs += 1;
@@ -1852,11 +1653,7 @@ impl<'a> TryFrom<&Section<'a>> for LibrariesCsv {
                         ctx.with_col(PHYSICAL_LIBRARY_ID)
                     );
                 }
-                format!(
-                    "{}_{gem_group}",
-                    library_type_short(feature_type),
-                    gem_group = 1,
-                )
+                default_physical_library_id(feature_type)
             };
             let subsample_rate = parser
                 .find_opt(row, SUBSAMPLE_RATE)?
@@ -1892,7 +1689,7 @@ impl<'a> TryFrom<&Section<'a>> for LibrariesCsv {
                     feature_type,
                     subsample_rate,
                     chemistry,
-                    read_path: PathBuf::from(parser.find_req(row, FASTQ_PATH)?.fragment()),
+                    read_path: UniversalPath::from(*parser.find_req(row, FASTQ_PATH)?.fragment()),
                     platform: SequencingPlatform::Illumina,
                     data_type: DataType::BclProcessor {
                         sample_indices,
@@ -1903,7 +1700,7 @@ impl<'a> TryFrom<&Section<'a>> for LibrariesCsv {
                 let mut fastq_id = parser
                     .find_req(row, FASTQ_ID)?
                     .parse::<Ident>(ctx.with_col(FASTQ_ID))?
-                    .to_string();
+                    .into_string();
 
                 // if the same fastq ID has been used already, add a count afterward
                 // hold on to the original fastq ID to use as "sample name" and pass bcl2fastq checks
@@ -1921,7 +1718,7 @@ impl<'a> TryFrom<&Section<'a>> for LibrariesCsv {
                     feature_type,
                     subsample_rate,
                     chemistry,
-                    read_path: PathBuf::from(parser.find_req(row, FASTQS)?.fragment()),
+                    read_path: UniversalPath::from(*parser.find_req(row, FASTQS)?.fragment()),
                     platform: SequencingPlatform::Illumina,
                     data_type: DataType::Bcl2Fastq {
                         fastq_id,
@@ -1934,40 +1731,20 @@ impl<'a> TryFrom<&Section<'a>> for LibrariesCsv {
                     .find_req(row, libsconst::PLATFORM)?
                     .parse::<SequencingPlatform>(ctx.with_col(libsconst::PLATFORM))?;
                 let read_path =
-                    PathBuf::from(parser.find_req(row, libsconst::READ_PATH)?.fragment());
-                let data_type = match platform {
-                    SequencingPlatform::Illumina => {
-                        let mut fastq_id = parser
+                    UniversalPath::from(*parser.find_req(row, libsconst::READ_PATH)?.fragment());
+                let ilmn_fastq_id_str = if platform == SequencingPlatform::Illumina {
+                    Some(
+                        parser
                             .find_opt(row, FASTQ_ID)?
                             .ok_or_else(|| anyhow!("{ctx} is missing required field '{FASTQ_ID}'"))?
                             .parse::<Ident>(ctx.with_col(FASTQ_ID))?
-                            .to_string();
-                        let mut ilmn_fastq_id = None;
-                        let fastq_count = fastq_id_counts.entry(fastq_id.clone()).or_insert(0);
-                        *fastq_count += 1;
-
-                        if *fastq_count > 1 {
-                            ilmn_fastq_id = Some(fastq_id.clone());
-                            fastq_id = format!("{fastq_id} ({fastq_count})");
-                        }
-                        DataType::Bcl2Fastq {
-                            fastq_id,
-                            ilmn_fastq_id,
-                            lanes,
-                        }
-                    }
-                    SequencingPlatform::OxfordNanopore | SequencingPlatform::PacBio => {
-                        DataType::LongRead {
-                            format: SequencingDataFormat::Bam,
-                        }
-                    }
-                    SequencingPlatform::Sbx => DataType::LongRead {
-                        format: SequencingDataFormat::Fastq,
-                    },
-                    SequencingPlatform::Ultima => {
-                        todo!("library specifications for additional sequencers");
-                    }
+                            .into_string(),
+                    )
+                } else {
+                    None
                 };
+                let data_type =
+                    data_type_for_row(platform, ilmn_fastq_id_str, lanes, &mut fastq_id_counts)?;
                 data.push(Library {
                     physical_library_id,
                     feature_type,
@@ -1980,11 +1757,14 @@ impl<'a> TryFrom<&Section<'a>> for LibrariesCsv {
             }
         }
         check_duplicate_libraries(&data)?;
-        check_platform_restrictions(&data)?;
+        check_library_platforms(&data)?;
         check_physical_library_ids(&data)?;
         check_library_combinations(&data)?;
         check_library_chemistries(&data)?;
-        Ok(LibrariesCsv::new(data))
+        Ok(LibrariesCsv::new(
+            data,
+            format == LibrariesCsvFormat::Universal,
+        ))
     }
 }
 
@@ -2024,7 +1804,7 @@ impl SampleRow {
 
     /// Return an iterator of the sample barcode IDs, either CMO or probe barcode IDs.
     /// Control probe barcode iteration using the provided option.
-    pub(super) fn sample_barcode_ids(
+    fn sample_barcode_ids(
         &self,
         probe_barcode_iteration_mode: ProbeBarcodeIterationMode,
     ) -> Option<impl Iterator<Item = &str> + '_> {
@@ -2035,7 +1815,7 @@ impl SampleRow {
     /// Return all of the sample barcode IDs, either CMO or probe barcode IDs.
     /// Retain any existing |-separated groupings in the result.
     /// Control probe barcode iteration using the provided option.
-    pub(super) fn sample_barcode_id_groupings(
+    fn sample_barcode_id_groupings(
         &self,
         probe_barcode_iteration_mode: ProbeBarcodeIterationMode,
     ) -> Option<Vec<Vec<&str>>> {
@@ -2288,7 +2068,7 @@ impl SamplesCsv {
         self.multiplexing_type == BarcodeMultiplexingType::ReadLevel(ReadLevel::RTL)
     }
 
-    pub(super) fn get_cmo_sample_map(&self) -> TxHashMap<String, String> {
+    pub(crate) fn get_cmo_sample_map(&self) -> TxHashMap<String, String> {
         let mut res = TxHashMap::default();
         for row in &self.rows {
             if let Some(ref cmo_ids) = row.cmo_ids {
@@ -2303,7 +2083,7 @@ impl SamplesCsv {
         res
     }
 
-    pub(super) fn get_hashtag_sample_map(&self) -> TxHashMap<String, String> {
+    pub(crate) fn get_hashtag_sample_map(&self) -> TxHashMap<String, String> {
         let mut res = TxHashMap::default();
         for row in &self.rows {
             if let Some(ref hashtag_ids) = row.hashtag_ids {
@@ -2478,10 +2258,10 @@ impl<'a> TryFrom<&Section<'a>> for SamplesCsv {
                 "{ctx} has multiplexing type {row_multiplexing_type:?} but expected {barcode_multiplexing_type:?} based on the first row"
             );
 
-            let sample_id: String = parser
+            let sample_id = parser
                 .find_req(row, SAMPLE_ID)?
                 .parse::<SampleId>(ctx.with_col(SAMPLE_ID))?
-                .into();
+                .into_string();
 
             let cmo_ids = parser.find_opt(row, SampleBarcodeColumn::CmoIds.as_str())?;
             let hashtag_ids = parser.find_opt(row, SampleBarcodeColumn::HashtagIds.as_str())?;
@@ -2810,7 +2590,7 @@ impl<'a> TryFrom<&Section<'a>> for AntigenSpecificityCsv {
                 .and_then(empty_is_none)
                 .map(|a| a.parse::<MhcAllele>(ctx.with_col(MHC_ALLELE)))
                 .transpose()?
-                .map(String::from);
+                .map(MhcAllele::into_string);
             data.push(AntigenSpecificityRow {
                 control_id,
                 mhc_allele,
@@ -2949,7 +2729,7 @@ pub mod multiconst {
     pub(super) const GEX: &str = "gex";
     pub const FEATURE: &str = "feature";
     pub const VDJ: &str = "vdj";
-    pub(super) const LIBRARIES: &str = "libraries";
+    pub const LIBRARIES: &str = "libraries";
     pub(super) const LIBS: &str = "libs";
     pub(crate) const SAMPLES: &str = "samples";
     pub(super) const ANTIGEN_SPECIFICITY: &str = "antigen-specificity";
@@ -2959,8 +2739,8 @@ pub mod multiconst {
     pub const DEFAULT_INCLUDE_INTRONS: bool = true;
 }
 
+#[expect(missing_docs)]
 mod types {
-    #![expect(missing_docs)]
     use martian_derive::martian_filetype;
     use serde::{Deserialize, Serialize};
     martian_filetype!(MultiConfigCsvFile, "csv");
@@ -2994,8 +2774,96 @@ pub struct MultiConfigCsv {
     pub functional_map: Option<FunctionalMapCsv>,
 }
 
-/// A representation of a `cellranger multi` configuration
+/// Pipeline disable flags determined by a multi config CSV.
+///
+/// The invocation supplies these as a literal top-level pipeline input, so
+/// Martian can prune the subpipelines they gate when it builds the call graph,
+/// rather than creating every node and disabling it at runtime. A true field
+/// guarantees the pipeline would disable the same stages at runtime. Every
+/// field except `disable_vdj_t` and `disable_vdj_b` is also exact when false.
+/// `PARSE_MULTI_CONFIG` checks the struct against the config.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, MartianStruct)]
+pub struct StaticPipelineConfig {
+    /// No VDJ library is configured.
+    pub disable_vdj: bool,
+    /// No VDJ-T-GD library is configured (gamma/delta is never auto-detected).
+    pub disable_vdj_t_gd: bool,
+    /// No VDJ-T or auto-detected VDJ library is configured.
+    pub disable_vdj_t: bool,
+    /// No VDJ-B or auto-detected VDJ library is configured.
+    pub disable_vdj_b: bool,
+    /// No gene expression or feature barcode library is configured.
+    pub disable_count: bool,
+    /// No Antibody Capture library is configured.
+    pub disable_antibody: bool,
+    /// No Antigen Capture library is configured.
+    pub disable_antigen: bool,
+    /// No CRISPR Guide Capture library is configured, or secondary analysis is off.
+    pub disable_crispr_secondary_analysis: bool,
+    /// Library-level CRISPR secondary analysis is off. Analyzed per sample.
+    pub disable_library_crispr_secondary_analysis: bool,
+    /// Library-level cell annotation is off. Annotated per sample.
+    pub disable_library_cas: bool,
+    /// Library-level count analysis is off. Analyzed per sample.
+    pub disable_library_count_analyzer: bool,
+    /// No count input, or cell annotation is skipped.
+    pub disable_cell_annotation: bool,
+    /// No Multiplexing Capture library is configured.
+    pub disable_multiplexing: bool,
+    /// The config has no `[samples]` section.
+    pub not_multiplexed: bool,
+    /// No gene expression library or no probe set is configured.
+    pub disable_rtl: bool,
+}
+
+/// A representation of a multi configuration (`cellranger count --config`)
 impl MultiConfigCsv {
+    /// Return the pipeline disable flags determined by this config.
+    pub fn static_pipeline_config(&self) -> StaticPipelineConfig {
+        let disable_count = !self
+            .libraries
+            .library_types()
+            .any(|ft| ft == LibraryType::Gex || ft.is_fb());
+        let disable_cell_annotation = disable_count
+            || self
+                .gene_expression
+                .as_ref()
+                .is_none_or(|gex| gex.skip_cell_annotation);
+        StaticPipelineConfig {
+            disable_vdj: !self.libraries.has_vdj(),
+            disable_vdj_t_gd: !self
+                .libraries
+                .has_library_type(LibraryType::Vdj(VdjChainType::VdjTGD)),
+            disable_vdj_t: !self
+                .libraries
+                .has_library_type(LibraryType::Vdj(VdjChainType::VdjT))
+                && !self.libraries.has_library_type(LibraryType::VdjAuto),
+            disable_vdj_b: !self
+                .libraries
+                .has_library_type(LibraryType::Vdj(VdjChainType::VdjB))
+                && !self.libraries.has_library_type(LibraryType::VdjAuto),
+            disable_count,
+            disable_antibody: !self.libraries.has_antibody_capture(),
+            disable_antigen: !self.libraries.has_antigen_capture(),
+            disable_crispr_secondary_analysis: !self.libraries.has_crispr_guide_capture()
+                || self
+                    .gene_expression
+                    .as_ref()
+                    .is_some_and(|gex| gex.no_secondary_analysis),
+            disable_library_crispr_secondary_analysis: true,
+            disable_library_cas: true,
+            disable_library_count_analyzer: true,
+            disable_cell_annotation,
+            disable_multiplexing: !self.libraries.has_multiplexing(),
+            not_multiplexed: self.samples.is_none(),
+            disable_rtl: !(self.libraries.has_gene_expression()
+                && self
+                    .gene_expression
+                    .as_ref()
+                    .is_some_and(GeneExpressionParams::has_probe_set)),
+        }
+    }
+
     /// Load a MultiConfigCsv from a path
     pub fn from_csv(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
@@ -3172,12 +3040,14 @@ impl MultiConfigCsv {
             .is_some_and(SamplesCsv::is_rtl_multiplexed)
     }
 
-    /// Return whether either [gene-expression] or [samples] is RTL.
+    /// Return whether either [gene-expression], or [libraries], or [samples] is RTL.
     pub fn is_rtl(&self) -> bool {
-        self.gene_expression
-            .as_ref()
-            .is_some_and(GeneExpressionParams::is_rtl)
-            || self.is_rtl_multiplexed()
+        self.is_rtl_multiplexed()
+            || self
+                .gene_expression
+                .as_ref()
+                .is_some_and(GeneExpressionParams::is_rtl)
+            || self.libraries.is_rtl()
     }
 
     /// Return whether these multiplexing barcode types need translation.
@@ -3212,6 +3082,34 @@ impl MultiConfigCsv {
     /// Return an iterator over the library types.
     pub fn library_types(&self) -> impl Iterator<Item = LibraryType> + '_ {
         self.libraries.library_types()
+    }
+
+    /// Return the sequencing platform declared for the library matching `library_type`.
+    ///
+    /// For a VDJ chain type, also matches a generic `LibraryType::VdjAuto` library
+    /// (declared without a specific chain type) if no exact chain-type match exists.
+    pub fn library_platform(&self, library_type: LibraryType) -> Option<SequencingPlatform> {
+        self.libraries
+            .libs
+            .iter()
+            .find(|lib| {
+                lib.feature_type == library_type
+                    || (matches!(library_type, LibraryType::Vdj(_))
+                        && lib.feature_type == LibraryType::VdjAuto)
+            })
+            .map(|lib| lib.platform)
+    }
+
+    /// Like `library_platform`, but returns `None` when the user did not declare a
+    /// `platform` column in the libraries section.
+    pub fn declared_library_platform(
+        &self,
+        library_type: LibraryType,
+    ) -> Option<SequencingPlatform> {
+        self.libraries
+            .platform_declared
+            .then(|| self.library_platform(library_type))
+            .flatten()
     }
 
     /// Return the mapping of chemistry specs, derived from a combination of
@@ -3298,9 +3196,9 @@ enum MultiConfigCsvError {
     )]
     FlexIncludeIntrons,
     #[error(
-        "The 'probe-set' parameter specified under the '[gene-expression]' section must have a 'csv' filename extension: {probe_set_path:?}"
+        "The 'probe-set' parameter specified under the '[gene-expression]' section must have a 'csv', 'csv.gz', or 'csv.zst' filename extension: {probe_set_path:?}"
     )]
-    InvalidProbeSetPathExtension { probe_set_path: PathBuf },
+    InvalidTargetSetPathExtension { probe_set_path: PathBuf },
 }
 
 impl MultiConfigCsvBuilder {
@@ -3530,7 +3428,7 @@ impl MultiConfigCsvBuilder {
 
         if libraries.has_gene_expression() && is_rtl == Some(false) {
             ensure!(
-                gene_expression.is_some_and(|x| x.reference_path.is_some()),
+                gene_expression.is_some_and(GeneExpressionParams::has_reference),
                 MultiConfigCsvError::MissingRefPathForGex,
             );
         }
@@ -3554,7 +3452,7 @@ impl MultiConfigCsvBuilder {
         if libraries.has_gene_expression() {
             ensure!(
                 gene_expression.is_some_and(GeneExpressionParams::has_probe_set)
-                    || gene_expression.is_some_and(|x| x.reference_path.is_some()),
+                    || gene_expression.is_some_and(GeneExpressionParams::has_reference),
                 MultiConfigCsvError::GexMissingProbeSetAndRefPath,
             );
         }
@@ -3633,6 +3531,15 @@ impl MultiConfigCsvBuilder {
             multiconst::GENE_EXPRESSION,
             multiconst::SAMPLES,
         );
+        ensure!(
+            !(libraries.has_long_read_platform()
+                && gene_expression
+                    .and_then(|gex| gex.umi_min_read_length)
+                    .is_some()),
+            "failed to parse CSV: [{}] section parameter `umi-min-read-length` is not supported for \
+             long read platforms (SBX, ONT, PacBio)",
+            multiconst::GENE_EXPRESSION,
+        );
 
         Ok(MultiConfigCsv {
             gene_expression: gene_expression_owned,
@@ -3651,15 +3558,16 @@ mod tests {
     use super::scsv::XtraData;
     use super::*;
     use anyhow::Result;
-    use barcode::whitelist::BarcodeId;
-    use cr_types::chemistry::{AutoOrRefinedChemistry, ChemistryName};
-    use cr_types::reference::probe_set_reference::TargetSetFile;
-    use cr_types::{BarcodeMultiplexingType, CellLevel, Fingerprint, LibraryType};
+    use barcode::BarcodeId;
+    use cr_types::{
+        AutoOrRefinedChemistry, BarcodeMultiplexingType, CellLevel, ChemistryName, Fingerprint,
+        LibraryType, SequencingDataFormat, TargetSetPath,
+    };
     use insta::{assert_debug_snapshot, assert_json_snapshot, assert_snapshot};
     use itertools::Itertools;
     use metric::TxHashMap;
     use std::collections::HashMap;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     // initialize insta test harness
     #[ctor::ctor(unsafe)]
@@ -3780,7 +3688,7 @@ chemistry,
 create-bam,true
 
 [feature]
-reference,/path/to/feature/ref
+reference,/path/to/feature/ref.csv
 
 [vdj]
 ref,/path/to/vdj/ref
@@ -3839,7 +3747,7 @@ mygex,/path/to/fastqs,a,Gene Expression
 sample_id,probe_barcode_ids,description,force_cells,expect_cells,
 whoami,BC1,hidad!,,100
 ";
-        let exp_err = MultiConfigCsvError::InvalidProbeSetPathExtension {
+        let exp_err = MultiConfigCsvError::InvalidTargetSetPathExtension {
             probe_set_path: PathBuf::from("/path/to/probe_set.tsv"),
         };
         let act_err = MultiConfigCsv::from_reader(csv.as_bytes(), XtraData::new(""))
@@ -3864,7 +3772,7 @@ mygex,/path/to/fastqs,a,Gene Expression
 sample_id,probe_barcode_ids,description,force_cells,expect_cells,
 whoami,BC1,hidad!,,100
 ";
-        let exp_err = MultiConfigCsvError::InvalidProbeSetPathExtension {
+        let exp_err = MultiConfigCsvError::InvalidTargetSetPathExtension {
             probe_set_path: PathBuf::from("/path/to/probe_set"),
         };
         let act_err = MultiConfigCsv::from_reader(csv.as_bytes(), XtraData::new(""))
@@ -3872,6 +3780,28 @@ whoami,BC1,hidad!,,100
             .downcast::<MultiConfigCsvError>()
             .unwrap();
         assert_eq!(act_err, exp_err);
+    }
+
+    #[test]
+    fn test_probe_set_compressed_ext_accepted() {
+        for ext in [".csv.gz", ".csv.zst"] {
+            let csv = format!(
+                r"
+                [gene-expression]
+                probe-set,/path/to/probe_set{ext}
+                create-bam,true
+
+                [libraries]
+                fastq_id,fastqs,physical_library_id,feature_types
+                mygex,/path/to/fastqs,a,Gene Expression
+
+                [samples]
+                sample_id,probe_barcode_ids
+                whoami,BC1
+                "
+            );
+            MultiConfigCsv::from_reader(csv.as_bytes(), XtraData::new("")).unwrap();
+        }
     }
 
     #[test]
@@ -3902,7 +3832,7 @@ chemistry,
 create-bam,true
 
 [feature]
-reference,/path/to/feature/ref
+reference,/path/to/feature/ref.csv
 
 [vdj]
 ref,/path/to/vdj/ref
@@ -3927,7 +3857,7 @@ include-introns,false
 create-bam,true
 
 [feature]
-reference,/path/to/feature/ref
+reference,/path/to/feature/ref.csv
 
 [vdj]
 ref,/path/to/vdj/ref
@@ -4144,7 +4074,7 @@ chemistry,SC3Pv3
 create-bam,true
 
 [feature]
-ref,/path/to/feature/ref
+ref,/path/to/feature/ref.csv
 r1-length,28
 r2-length,51
 
@@ -4472,9 +4402,12 @@ vdj_ig,fastqs/cellranger/multi/vdj_ig_tiny,any,,vdj,
             .expect("gene expression section not present");
         assert_eq!(
             gex.probe_set,
-            vec![TargetSetFile::from("/path/to/probe_set")]
+            vec![TargetSetPath::from("/path/to/probe_set.csv")]
         );
-        assert_eq!(gex.reference_path, Some(PathBuf::from("mm10-2020-A-chr19")));
+        assert_eq!(
+            gex.reference_path,
+            Some(UniversalPath::from("mm10-2020-A-chr19"))
+        );
 
         let lib_count = res.libraries.libs.len();
         assert_eq!(lib_count, 2, "expected 2 libraries, found {lib_count}");
@@ -4516,13 +4449,13 @@ vdj_ig,fastqs/cellranger/multi/vdj_ig_tiny,any,,vdj,
         assert_eq!(
             gex.probe_set,
             vec![
-                TargetSetFile::from("/path/to/probe_set1"),
-                TargetSetFile::from("/path/to/probe_set2"),
+                TargetSetPath::from("/path/to/probe_set1.csv"),
+                TargetSetPath::from("/path/to/probe_set2.csv"),
             ]
         );
         assert_eq!(
-            gex.reference_path.as_deref(),
-            Some(Path::new("mm10-2020-A-chr19"))
+            gex.reference_path,
+            Some(UniversalPath::from("mm10-2020-A-chr19"))
         );
 
         let lib_count = res.libraries.libs.len();
@@ -4852,7 +4785,7 @@ vdj_ig,fastqs/cellranger/multi/vdj_ig_tiny,any,,vdj,
 
             [feature]
             crispr-probe-barcode-location,1
-            reference,/path/to/reference
+            reference,/path/to/reference.csv
 
             [libraries]
             fastq_id,fastqs,lanes,physical_library_id,feature_types
@@ -4866,6 +4799,73 @@ vdj_ig,fastqs/cellranger/multi/vdj_ig_tiny,any,,vdj,
             ",
             "`crispr-probe-barcode-location` may only be used with manually specified RTL chemistries",
         );
+    }
+
+    #[test]
+    fn min_crispr_reads_per_umi_defaults_to_zero() -> Result<()> {
+        let csv = r"
+[gene-expression]
+ref,/path/to/gex/ref
+create-bam,false
+
+[feature]
+reference,/path/to/feature/ref.csv
+
+[libraries]
+fastq_id,fastqs,feature_types
+gex,/path/to/fastqs,Gene Expression
+crispr,/path/to/fastqs,CRISPR Guide Capture
+";
+        let cfg = MultiConfigCsv::from_reader(csv.as_bytes(), XtraData::new(""))?;
+        let feature = cfg.feature.as_ref().unwrap();
+        assert_eq!(
+            feature.min_crispr_reads_per_umi,
+            DEFAULT_MIN_CRISPR_READS_PER_UMI
+        );
+        assert_eq!(feature.min_crispr_reads_per_umi, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn min_crispr_reads_per_umi_parses_explicit_value() -> Result<()> {
+        let csv = r"
+[gene-expression]
+ref,/path/to/gex/ref
+create-bam,false
+
+[feature]
+reference,/path/to/feature/ref.csv
+min-crispr-reads-per-umi,4
+
+[libraries]
+fastq_id,fastqs,feature_types
+gex,/path/to/fastqs,Gene Expression
+crispr,/path/to/fastqs,CRISPR Guide Capture
+";
+        let cfg = MultiConfigCsv::from_reader(csv.as_bytes(), XtraData::new(""))?;
+        assert_eq!(cfg.feature.as_ref().unwrap().min_crispr_reads_per_umi, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn min_crispr_reads_per_umi_accepts_zero() -> Result<()> {
+        let csv = r"
+[gene-expression]
+ref,/path/to/gex/ref
+create-bam,false
+
+[feature]
+reference,/path/to/feature/ref.csv
+min-crispr-reads-per-umi,0
+
+[libraries]
+fastq_id,fastqs,feature_types
+gex,/path/to/fastqs,Gene Expression
+crispr,/path/to/fastqs,CRISPR Guide Capture
+";
+        let cfg = MultiConfigCsv::from_reader(csv.as_bytes(), XtraData::new(""))?;
+        assert_eq!(cfg.feature.as_ref().unwrap().min_crispr_reads_per_umi, 0);
+        Ok(())
     }
 
     #[test]
@@ -4955,6 +4955,20 @@ vdj_ig,fastqs/cellranger/multi/vdj_ig_tiny,any,,vdj,
     fn test_multiplexing_no_samples() {
         assert_snapshot!(
             MultiConfigCsv::from_csv("test/invalid_csvs/multiplexing_no_samples.csv").unwrap_err()
+        );
+    }
+
+    #[test]
+    fn test_samples_section_empty() {
+        assert_snapshot!(
+            MultiConfigCsv::from_csv("test/invalid_csvs/samples_section_empty.csv").unwrap_err()
+        );
+    }
+
+    #[test]
+    fn test_samples_section_no_rows() {
+        assert_snapshot!(
+            MultiConfigCsv::from_csv("test/invalid_csvs/samples_section_no_rows.csv").unwrap_err()
         );
     }
 
@@ -5136,6 +5150,122 @@ vdj_ig,fastqs/cellranger/multi/vdj_ig_tiny,any,,vdj,
     }
 
     #[test]
+    fn test_min_junction_umis_parsed_when_set() {
+        let csv = r"
+        [vdj]
+        ref,/path/to/vdj/ref
+        min-junction-umis,1
+
+        [libraries]
+        fastq_id,fastqs,physical_library_id,feature_types
+        myvdj,/path/to/fastqs,vdj,VDJ
+        ";
+        let cfg = assert_parse_ok(csv);
+        assert_eq!(cfg.vdj.unwrap().min_junction_umis, Some(1));
+    }
+
+    #[test]
+    fn test_min_junction_umis_absent_is_none() {
+        let csv = r"
+        [vdj]
+        ref,/path/to/vdj/ref
+
+        [libraries]
+        fastq_id,fastqs,physical_library_id,feature_types
+        myvdj,/path/to/fastqs,vdj,VDJ
+        ";
+        let cfg = assert_parse_ok(csv);
+        assert_eq!(cfg.vdj.unwrap().min_junction_umis, None);
+    }
+
+    #[test]
+    fn test_min_junction_umis_accepts_zero() {
+        let csv = r"
+        [vdj]
+        ref,/path/to/vdj/ref
+        min-junction-umis,0
+
+        [libraries]
+        fastq_id,fastqs,physical_library_id,feature_types
+        myvdj,/path/to/fastqs,vdj,VDJ
+        ";
+        let cfg = assert_parse_ok(csv);
+        assert_eq!(cfg.vdj.unwrap().min_junction_umis, Some(0));
+    }
+
+    #[test]
+    fn test_min_junction_umis_rejects_non_integer() {
+        let csv = r"
+        [vdj]
+        ref,/path/to/vdj/ref
+        min-junction-umis,nope
+
+        [libraries]
+        fastq_id,fastqs,physical_library_id,feature_types
+        myvdj,/path/to/fastqs,vdj,VDJ
+        ";
+        assert!(MultiConfigCsv::from_reader(csv.as_bytes(), XtraData::new("tests")).is_err());
+    }
+
+    #[test]
+    fn test_min_assembled_umis_parsed_when_set() {
+        let csv = r"
+        [vdj]
+        ref,/path/to/vdj/ref
+        min-assembled-umis,1
+
+        [libraries]
+        fastq_id,fastqs,physical_library_id,feature_types
+        myvdj,/path/to/fastqs,vdj,VDJ
+        ";
+        let cfg = assert_parse_ok(csv);
+        assert_eq!(cfg.vdj.unwrap().min_assembled_umis, Some(1));
+    }
+
+    #[test]
+    fn test_min_assembled_umis_absent_is_none() {
+        let csv = r"
+        [vdj]
+        ref,/path/to/vdj/ref
+
+        [libraries]
+        fastq_id,fastqs,physical_library_id,feature_types
+        myvdj,/path/to/fastqs,vdj,VDJ
+        ";
+        let cfg = assert_parse_ok(csv);
+        assert_eq!(cfg.vdj.unwrap().min_assembled_umis, None);
+    }
+
+    #[test]
+    fn test_min_assembled_umis_accepts_zero() {
+        let csv = r"
+        [vdj]
+        ref,/path/to/vdj/ref
+        min-assembled-umis,0
+
+        [libraries]
+        fastq_id,fastqs,physical_library_id,feature_types
+        myvdj,/path/to/fastqs,vdj,VDJ
+        ";
+        let cfg = assert_parse_ok(csv);
+        assert_eq!(cfg.vdj.unwrap().min_assembled_umis, Some(0));
+    }
+
+    #[test]
+    fn test_min_assembled_umis_rejects_non_integer() {
+        let csv = r"
+        [vdj]
+        ref,/path/to/vdj/ref
+        min-assembled-umis,nope
+
+        [libraries]
+        fastq_id,fastqs,physical_library_id,feature_types
+        myvdj,/path/to/fastqs,vdj,VDJ
+        ";
+        assert!(MultiConfigCsv::from_reader(csv.as_bytes(), XtraData::new("tests")).is_err());
+    }
+
+    #[test]
     fn test_any_platform_libs_req_headers() {
         assert_parse_ok(
             r"
@@ -5184,7 +5314,7 @@ ont,/path/to/bams,Gene Expression,mygex,a,any,0.5,",
         assert_eq!(
             csv.libraries.libs.first().unwrap(),
             &Library {
-                read_path: PathBuf::from("/path/to/bams"),
+                read_path: "/path/to/bams".into(),
                 physical_library_id: "a".to_string(),
                 feature_type: LibraryType::Gex,
                 subsample_rate: Some(SubsampleRate(0.5)),
@@ -5208,7 +5338,7 @@ pb,/path/to/bams,Gene Expression,mygex,a,any,0.5,",
         assert_eq!(
             csv.libraries.libs.first().unwrap(),
             &Library {
-                read_path: PathBuf::from("/path/to/bams"),
+                read_path: "/path/to/bams".into(),
                 physical_library_id: "a".to_string(),
                 feature_type: LibraryType::Gex,
                 subsample_rate: Some(SubsampleRate(0.5)),
@@ -5232,7 +5362,7 @@ ilmn,/path/to/fastqs,Gene Expression,mygex,a,any,0.5,",
         assert_eq!(
             csv.libraries.libs.first().unwrap(),
             &Library {
-                read_path: PathBuf::from("/path/to/fastqs"),
+                read_path: "/path/to/fastqs".into(),
                 physical_library_id: "a".to_string(),
                 feature_type: LibraryType::Gex,
                 subsample_rate: Some(SubsampleRate(0.5)),
@@ -5247,6 +5377,8 @@ ilmn,/path/to/fastqs,Gene Expression,mygex,a,any,0.5,",
         );
     }
 
+    /// Gene Expression libraries on different platforms are rejected while
+    /// parsing.
     #[test]
     fn test_gex_multi_platforms() {
         assert_parse_fails(
@@ -5266,6 +5398,27 @@ ilmn,/path/to/fastqs,Gene Expression,mygex",
         );
     }
 
+    /// Explicit distinct physical_library_ids on Gene Expression libraries
+    /// with different platforms report the platform error, not the
+    /// physical_library_id error.
+    #[test]
+    fn test_gex_multi_platforms_distinct_physical_library_ids() {
+        assert_parse_fails(
+            r"
+[gene-expression]
+ref,/path/to/gex/ref
+create-bam,true
+
+[libraries]
+platform,read_path,feature_types,fastq_id,physical_library_id
+ont,/path/to/bams,Gene Expression,,gex_ont
+ilmn,/path/to/fastqs,Gene Expression,mygex,gex_ilmn",
+            "[libraries] All Gene Expression libraries must use the same sequencing platform.",
+        );
+    }
+
+    /// A non-GEX library on a long-read platform is rejected while parsing,
+    /// before any read_path is inspected for BAMs or FASTQs.
     #[test]
     fn test_non_gex_lr_platforms() {
         assert_parse_fails(
@@ -5359,5 +5512,435 @@ ilmn,/path/to/fastqs,Antibody Capture,myab",
         }
 
         Ok(())
+    }
+
+    #[test]
+    fn test_umi_min_read_length_invalid_for_long_read_platforms() {
+        assert_parse_fails(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,True
+            umi-min-read-length,8
+
+            [libraries]
+            platform,read_path,feature_types
+            ont,/path/to/reads,Gene Expression
+            ",
+            "failed to parse CSV: [gene-expression] section parameter \
+            `umi-min-read-length` is not supported for long read platforms (SBX, ONT, PacBio)",
+        );
+    }
+
+    #[test]
+    fn test_library_platform_specific_vdj_chain_type() {
+        let csv = assert_parse_ok(
+            r"
+            [vdj]
+            ref,vdj/vdj_ref
+
+            [libraries]
+            fastq_id,platform,read_path,feature_types
+            vdj_t,ilmn,/path/to/fastqs,VDJ-T",
+        );
+        assert_eq!(
+            csv.library_platform(LibraryType::Vdj(VdjChainType::VdjT)),
+            Some(SequencingPlatform::Illumina)
+        );
+        // No TRGD or IG library was declared, and there's no generic VdjAuto
+        // library to fall back to.
+        assert_eq!(
+            csv.library_platform(LibraryType::Vdj(VdjChainType::VdjTGD)),
+            None
+        );
+        assert_eq!(
+            csv.library_platform(LibraryType::Vdj(VdjChainType::VdjB)),
+            None
+        );
+    }
+
+    #[test]
+    fn test_library_platform_falls_back_to_vdj_auto() {
+        let csv = assert_parse_ok(
+            r"
+            [vdj]
+            ref,vdj/vdj_ref
+
+            [libraries]
+            fastq_id,platform,read_path,feature_types
+            vdj,ilmn,/path/to/fastqs,VDJ",
+        );
+        // A generic VDJ library applies to any receptor's chain type.
+        assert_eq!(
+            csv.library_platform(LibraryType::Vdj(VdjChainType::VdjT)),
+            Some(SequencingPlatform::Illumina)
+        );
+        assert_eq!(
+            csv.library_platform(LibraryType::Vdj(VdjChainType::VdjTGD)),
+            Some(SequencingPlatform::Illumina)
+        );
+        assert_eq!(
+            csv.library_platform(LibraryType::Vdj(VdjChainType::VdjB)),
+            Some(SequencingPlatform::Illumina)
+        );
+    }
+
+    #[test]
+    fn test_library_platform_no_vdj_library() {
+        let csv = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,true
+
+            [libraries]
+            platform,read_path,feature_types
+            ont,/path/to/bams,Gene Expression",
+        );
+        assert_eq!(
+            csv.library_platform(LibraryType::Vdj(VdjChainType::VdjT)),
+            None
+        );
+    }
+
+    #[test]
+    fn test_library_platform() {
+        let csv = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,true
+
+            [libraries]
+            platform,read_path,feature_types
+            pb,/path/to/bams,Gene Expression",
+        );
+        assert_eq!(
+            csv.library_platform(LibraryType::Gex),
+            Some(SequencingPlatform::PacBio)
+        );
+        // No library of this type was declared.
+        assert_eq!(
+            csv.library_platform(LibraryType::Vdj(VdjChainType::VdjT)),
+            None
+        );
+    }
+
+    #[test]
+    fn test_declared_library_platform() {
+        let universal = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,true
+
+            [libraries]
+            platform,read_path,feature_types
+            pb,/path/to/bams,Gene Expression",
+        );
+        assert_eq!(
+            universal.declared_library_platform(LibraryType::Gex),
+            Some(SequencingPlatform::PacBio)
+        );
+
+        let legacy = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,true
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            gex,/path/to/fastqs,Gene Expression",
+        );
+        assert_eq!(
+            legacy.library_platform(LibraryType::Gex),
+            Some(SequencingPlatform::Illumina)
+        );
+        assert_eq!(legacy.declared_library_platform(LibraryType::Gex), None);
+    }
+
+    #[test]
+    fn test_declared_library_platform_vdj() {
+        let universal = assert_parse_ok(
+            r"
+            [vdj]
+            ref,vdj/vdj_ref
+
+            [libraries]
+            fastq_id,platform,read_path,feature_types
+            vdj,ilmn,/path/to/fastqs,VDJ",
+        );
+        // A generic VDJ library is declared for every receptor's chain type.
+        for chain_type in [VdjChainType::VdjT, VdjChainType::VdjTGD, VdjChainType::VdjB] {
+            assert_eq!(
+                universal.declared_library_platform(LibraryType::Vdj(chain_type)),
+                Some(SequencingPlatform::Illumina)
+            );
+        }
+
+        let legacy = assert_parse_ok(
+            r"
+            [vdj]
+            ref,vdj/vdj_ref
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            vdj_t,/path/to/fastqs,VDJ-T",
+        );
+        assert_eq!(
+            legacy.library_platform(LibraryType::Vdj(VdjChainType::VdjT)),
+            Some(SequencingPlatform::Illumina)
+        );
+        assert_eq!(
+            legacy.declared_library_platform(LibraryType::Vdj(VdjChainType::VdjT)),
+            None
+        );
+    }
+
+    #[test]
+    fn test_static_pipeline_config() {
+        // A plain gene expression config.
+        let all_disabled = StaticPipelineConfig {
+            disable_vdj: true,
+            disable_vdj_t_gd: true,
+            disable_vdj_t: true,
+            disable_vdj_b: true,
+            disable_count: false,
+            disable_antibody: true,
+            disable_antigen: true,
+            disable_crispr_secondary_analysis: true,
+            disable_library_crispr_secondary_analysis: true,
+            disable_library_cas: true,
+            disable_library_count_analyzer: true,
+            disable_cell_annotation: false,
+            disable_multiplexing: true,
+            not_multiplexed: true,
+            disable_rtl: true,
+        };
+
+        let gex_only = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,true
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            gex,/path/to/fastqs,Gene Expression",
+        );
+        assert_eq!(gex_only.static_pipeline_config(), all_disabled);
+
+        // An auto-detected VDJ library may turn out to be either chain.
+        let gex_vdj_auto = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,true
+
+            [vdj]
+            ref,/path/to/vdj/ref
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            gex,/path/to/fastqs,Gene Expression
+            vdj,/path/to/fastqs,VDJ",
+        );
+        assert_eq!(
+            gex_vdj_auto.static_pipeline_config(),
+            StaticPipelineConfig {
+                disable_vdj: false,
+                disable_vdj_t: false,
+                disable_vdj_b: false,
+                ..all_disabled
+            }
+        );
+
+        let vdj_b_only = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,true
+
+            [vdj]
+            ref,/path/to/vdj/ref
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            gex,/path/to/fastqs,Gene Expression
+            vdj_b,/path/to/fastqs,VDJ-B",
+        );
+        assert_eq!(
+            vdj_b_only.static_pipeline_config(),
+            StaticPipelineConfig {
+                disable_vdj: false,
+                disable_vdj_b: false,
+                ..all_disabled
+            }
+        );
+
+        let vdj_t_gd = assert_parse_ok(
+            r"
+            [vdj]
+            ref,/path/to/vdj/ref
+            inner-enrichment-primers,/path/to/primers.txt
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            vdj_t,/path/to/fastqs,VDJ-T
+            vdj_t_gd,/path/to/fastqs,VDJ-T-GD",
+        );
+        assert_eq!(
+            vdj_t_gd.static_pipeline_config(),
+            StaticPipelineConfig {
+                disable_vdj: false,
+                disable_vdj_t_gd: false,
+                disable_vdj_t: false,
+                disable_count: true,
+                disable_cell_annotation: true,
+                ..all_disabled
+            }
+        );
+
+        let gex_ab_crispr = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,true
+
+            [feature]
+            ref,/path/to/feature/ref.csv
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            gex,/path/to/fastqs,Gene Expression
+            ab,/path/to/fastqs,Antibody Capture
+            crispr,/path/to/fastqs,CRISPR Guide Capture",
+        );
+        assert_eq!(
+            gex_ab_crispr.static_pipeline_config(),
+            StaticPipelineConfig {
+                disable_antibody: false,
+                disable_crispr_secondary_analysis: false,
+                ..all_disabled
+            }
+        );
+
+        // Without secondary analysis there is no CRISPR analysis either.
+        let gex_crispr_no_secondary = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,true
+            no-secondary,true
+
+            [feature]
+            ref,/path/to/feature/ref.csv
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            gex,/path/to/fastqs,Gene Expression
+            crispr,/path/to/fastqs,CRISPR Guide Capture",
+        );
+        assert_eq!(
+            gex_crispr_no_secondary.static_pipeline_config(),
+            all_disabled
+        );
+
+        let gex_skip_annotation = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,true
+            skip-cell-annotation,true
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            gex,/path/to/fastqs,Gene Expression",
+        );
+        assert_eq!(
+            gex_skip_annotation.static_pipeline_config(),
+            StaticPipelineConfig {
+                disable_cell_annotation: true,
+                ..all_disabled
+            }
+        );
+
+        let gex_antigen_vdj = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,true
+
+            [feature]
+            ref,/path/to/feature/ref.csv
+
+            [vdj]
+            ref,/path/to/vdj/ref
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            gex,/path/to/fastqs,Gene Expression
+            ag,/path/to/fastqs,Antigen Capture
+            vdj_b,/path/to/fastqs,VDJ-B",
+        );
+        assert_eq!(
+            gex_antigen_vdj.static_pipeline_config(),
+            StaticPipelineConfig {
+                disable_vdj: false,
+                disable_vdj_b: false,
+                disable_antigen: false,
+                ..all_disabled
+            }
+        );
+
+        // Multiplexing capture is a feature barcode library, so it counts.
+        let cmo_samples = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            create-bam,true
+
+            [libraries]
+            fastq_id,fastqs,physical_library_id,feature_types
+            mygex,/path/to/fastqs,a,Gene Expression
+            mycmo,/path/to/fastqs,1,Multiplexing Capture
+
+            [samples]
+            sample_id,cmo_ids,description
+            whoami,cmo_2,hidad!",
+        );
+        assert_eq!(
+            cmo_samples.static_pipeline_config(),
+            StaticPipelineConfig {
+                disable_multiplexing: false,
+                not_multiplexed: false,
+                ..all_disabled
+            }
+        );
+
+        let flex = assert_parse_ok(
+            r"
+            [gene-expression]
+            ref,/path/to/gex/ref
+            probe-set,/path/to/probe_set.csv
+            create-bam,true
+
+            [libraries]
+            fastq_id,fastqs,physical_library_id,feature_types
+            mygex,/path/to/fastqs,a,Gene Expression
+
+            [samples]
+            sample_id,probe_barcode_ids,description
+            whoami,BC1,hidad!",
+        );
+        assert_eq!(
+            flex.static_pipeline_config(),
+            StaticPipelineConfig {
+                not_multiplexed: false,
+                disable_rtl: false,
+                ..all_disabled
+            }
+        );
     }
 }

@@ -1,7 +1,8 @@
 //! multiconfig_converter
 #![deny(missing_docs)]
+
 use anyhow::Result;
-use multi::config::MultiConfigCsv;
+use multi::MultiConfigCsv;
 use serde_json::to_vec;
 use std::slice::{from_raw_parts, from_raw_parts_mut};
 

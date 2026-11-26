@@ -28,7 +28,7 @@ NEW_BARCODE_KEY = "new_barcode"
 OLD_BARCODES_KEY = "old_barcodes"
 
 
-def split(args):
+def split(args):  # noqa: ANN001, ANN201
     if not args.metacell_json:
         return {"chunks": [], "join": {"__mem_gb": 1}}
     else:
@@ -37,7 +37,7 @@ def split(args):
         return {"chunks": [], "join": {"__mem_gb": mem_gb}}
 
 
-def join(args, outs, _chunk_defs, _chunk_outs):
+def join(args, outs, _chunk_defs, _chunk_outs):  # noqa: ANN001, ANN201
     if not args.cell_types_in:
         martian.clear(outs=outs)
         return
@@ -49,17 +49,16 @@ def join(args, outs, _chunk_defs, _chunk_outs):
         metacell_list = json.load(f)
     metacell_dict = {x[NEW_BARCODE_KEY]: x[OLD_BARCODES_KEY] for x in metacell_list}
 
-    with open(outs.cell_types, "w") as f:
-        with open(args.cell_types_in) as g:
-            reader = csv.DictReader(g)
-            column_names = reader.fieldnames
-            writer = csv.DictWriter(f, fieldnames=column_names)
-            writer.writeheader()
-            for row in reader:
-                if row[BARCODE_KEY] not in metacell_dict:
-                    writer.writerow(row)
-                else:
-                    new_row = row.copy()
-                    for bc in metacell_dict[row[BARCODE_KEY]]:
-                        new_row[BARCODE_KEY] = bc
-                        writer.writerow(new_row)
+    with open(outs.cell_types, "w") as f, open(args.cell_types_in) as g:
+        reader = csv.DictReader(g)
+        column_names = reader.fieldnames
+        writer = csv.DictWriter(f, fieldnames=column_names)
+        writer.writeheader()
+        for row in reader:
+            if row[BARCODE_KEY] not in metacell_dict:
+                writer.writerow(row)
+            else:
+                new_row = row.copy()
+                for bc in metacell_dict[row[BARCODE_KEY]]:
+                    new_row[BARCODE_KEY] = bc
+                    writer.writerow(new_row)

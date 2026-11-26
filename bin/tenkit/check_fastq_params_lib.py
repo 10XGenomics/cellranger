@@ -2,6 +2,7 @@
 #
 # Copyright (c) 2016 10x Genomics, Inc. All rights reserved.
 #
+"""Check FASTQ demux scheme and sample name for the mkfastq/bcl2fastq CLI wrapper."""
 
 from __future__ import annotations
 
@@ -13,7 +14,8 @@ from six import ensure_str
 from tenkit.fasta import check_fastq_types_multipath
 
 
-def make_parser():
+def make_parser():  # noqa: ANN201
+    """Build the argument parser for the check-fastq-params CLI."""
     parser = argparse.ArgumentParser(
         description="Check demux scheme and sample name, if applicable."
     )
@@ -24,7 +26,8 @@ def make_parser():
     return parser
 
 
-def get_mro_params(fastq_paths, fastqprefixes):
+def get_mro_params(fastq_paths, fastqprefixes):  # noqa: ANN001, ANN201
+    """Print the detected fastq mode and sample name for fastq_paths, then exit."""
     try:
         fastq_mode, sample_name = check_fastq_types_multipath(fastq_paths, fastqprefixes)
         print(f"{fastq_mode}\t{ensure_str(sample_name)}")
@@ -34,16 +37,13 @@ def get_mro_params(fastq_paths, fastqprefixes):
         sys.exit(1)
 
 
-def main():
+def main():  # noqa: ANN201
     parser = make_parser()
     args = parser.parse_args()
 
     fastq_paths = args.fastqs.split(",")
 
-    if args.fastqprefix:
-        fastqprefixes = args.fastqprefix.split(",")
-    else:
-        fastqprefixes = None
+    fastqprefixes = args.fastqprefix.split(",") if args.fastqprefix else None
     get_mro_params(fastq_paths, fastqprefixes)
 
 

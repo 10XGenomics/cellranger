@@ -1,5 +1,4 @@
-#![expect(missing_docs)]
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use csv::StringRecord;
 use itertools::Itertools;
 use std::collections::{BTreeMap, HashMap};
@@ -47,6 +46,8 @@ impl CsvParser {
     pub fn len(&self) -> usize {
         self.rows.len()
     }
+
+    /// Return true if there are no data rows.
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
@@ -79,9 +80,9 @@ impl CsvParser {
     }
 
     /// Get a value of type `T` from column `col` on the current line.
-    /// Returns None is the column doesn't exist. Returns an error if the
+    /// Return None if the column doesn't exist. Return an error if the
     /// contents of the csv cannot be parsed as `T`. Panics if the field doesn't exist.
-    /// Returns Ok(None) for an empty field
+    /// Return Ok(None) for an empty field
     pub fn try_parse_field<T>(&self, col: &str, expected: &str) -> Result<Option<T>>
     where
         T: FromStr,
@@ -105,9 +106,9 @@ impl CsvParser {
     }
 
     /// Get a value of type `T` from column `col` on the current line.
-    /// Returns None is the column doesn't exist. Returns an error if the
+    /// Return None is the column doesn't exist. Return an error if the
     /// contents of the csv cannot be parsed as `T`. Panics if the field doesn't exist.
-    /// Returns Ok(None) for an empty field
+    /// Return Ok(None) for an empty field
     pub fn parse_field<T>(&self, col: &str, expected: &str) -> Result<T>
     where
         T: FromStr,
@@ -188,7 +189,7 @@ impl CsvParser {
     }
 
     /// Get a string from column `col` on the current line.
-    /// Returns an error on an empty string, Panics if column doesn't exist
+    /// Return an error on an empty string, Panics if column doesn't exist
     pub fn require_string(&self, col: &str) -> Result<String> {
         self.try_get_string(col).ok_or_else(|| {
             anyhow!(
@@ -202,13 +203,13 @@ impl CsvParser {
     }
 
     /// Get a string from column `col` on the current line.
-    /// Returns "" for an empty string, Panics if column doesn't exist
+    /// Return "" for an empty string, Panics if column doesn't exist
     pub fn get_string(&self, col: &str) -> String {
         self.try_get_string(col).unwrap_or_default()
     }
 
     /// Get a string from column `col` on the current line.
-    /// Returns None for an empty string, Panics if column doesn't exist
+    /// Return None for an empty string, Panics if column doesn't exist
     pub fn try_get_string(&self, col: &str) -> Option<String> {
         let col = self.col_map.get(col);
         let col = col.unwrap();
@@ -227,14 +228,13 @@ impl CsvParser {
 
         // check that we have required headers
         for r in required {
-            if !headers.contains(&r.as_ref().into()) {
-                bail!(
-                    "The input file '{}' must contain a column named '{}', but it was not found. \
-                    Please check the headers in the CSV file.",
-                    file_arg.display(),
-                    r.as_ref()
-                );
-            }
+            ensure!(
+                headers.contains(&r.as_ref().into()),
+                "The input file '{}' must contain a column named '{}', but it was not found. \
+                 Please check the headers in the CSV file.",
+                file_arg.display(),
+                r.as_ref()
+            );
         }
 
         // column name to column index map

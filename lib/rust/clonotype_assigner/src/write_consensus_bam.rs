@@ -1,5 +1,4 @@
-//! WriteConsensusBam stage code
-#![expect(missing_docs)]
+//! Martian stage WRITE_CONSENSUS_BAM
 
 use crate::assigner::{
     BamBaiFile, BamFile, ProtoBinFile, QUALITY_OFFSET, SamFile, bam_record_from_align,
@@ -7,8 +6,8 @@ use crate::assigner::{
 };
 use anyhow::Result;
 use bio::alignment::pairwise::Aligner;
-use cr_types::clonotype::ClonotypeId;
-use enclone_proto::proto_io::read_proto;
+use cr_types::ClonotypeId;
+use enclone_proto::read_proto;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::LazyFileTypeIO;
@@ -18,10 +17,11 @@ use rust_htslib::bam;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Instant;
-use vdj_ann::annotate::ContigAnnotation;
-use vdj_asm_utils::bam_utils::add_ref_to_bam_header;
+use vdj_ann::ContigAnnotation;
+use vdj_asm_utils::add_ref_to_bam_header;
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+#[expect(missing_docs)]
 pub struct WriteConsensusBamStageInputs {
     pub sample_id: Option<String>,
     pub enclone_output: ProtoBinFile,
@@ -34,10 +34,10 @@ pub struct WriteConsensusBamStageOutputs {
     pub consensus_bam_bai: BamBaiFile,
 }
 
-// This is our stage struct
+/// Martian stage WRITE_CONSENSUS_BAM
 pub struct WriteConsensusBam;
 
-#[make_mro(mem_gb = 4, threads = 4)]
+#[make_mro(mem_gb = 2, threads = 4, volatile = strict)]
 impl MartianMain for WriteConsensusBam {
     type StageInputs = WriteConsensusBamStageInputs;
     type StageOutputs = WriteConsensusBamStageOutputs;
@@ -110,7 +110,7 @@ impl MartianMain for WriteConsensusBam {
                     let x = &enclone_outs.clonotypes[i];
                     let clonotype_chains = &x.chains;
                     for j in 0..x.exact_clonotypes.len() {
-                        let barcodes: &Vec<String> = &x.exact_clonotypes[j].cell_barcodes;
+                        let barcodes = &x.exact_clonotypes[j].cell_barcodes;
                         for k in 0..x.exact_clonotypes[j].chains.len() {
                             let index = x.exact_clonotypes[j].chains[k].index as usize;
                             let refid = to_tid[&(i, index)];
@@ -119,7 +119,7 @@ impl MartianMain for WriteConsensusBam {
                             for (l, id) in contig_ids.iter().enumerate() {
                                 let tig_seq = &to_seq[id];
                                 let tig_quals = &to_quals[id];
-                                let mut aligner = Aligner::new(-6, -1, &score);
+                                let mut aligner = Aligner::new(-7, -1, &score);
                                 let al = aligner.semiglobal(tig_seq.as_bytes(), seq);
                                 let rec = bam_record_from_align(
                                     &al,

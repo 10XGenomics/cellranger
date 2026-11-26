@@ -1,31 +1,28 @@
 //! Martian stage CALL_TAGS_READ_LEVEL
 //! Assign cells to samples using their sample barcode sequence.
-#![deny(missing_docs)]
 
 use crate::barcode_overlap::{
-    FRPGemBarcodeOverlapRow, GelBeadBarcodesPerProbeBarcode, ProbeBarcodeGelBeadGrouper,
-    calculate_frp_gem_barcode_overlap,
+    FRPGemBarcodeOverlapRow, GelBeadBarcodesPerProbeBarcode, calculate_frp_gem_barcode_overlap,
+    count_gel_bead_barcodes_per_probe_barcode,
 };
 use crate::detect_chemistry::probe_bc_pairing::get_rtl_and_ab_barcode_from_row;
+use crate::extract_sample_barcode;
 use crate::read_level_multiplexing::{
     get_barcodes_per_multiplexing_identifier, get_umi_per_multiplexing_identifier,
     get_umi_per_multiplexing_identifier_for_feature_type,
 };
 use anyhow::Result;
-use barcode::whitelist::{
-    BarcodeId, RTLMultiplexingBarcodeType, categorize_rtl_multiplexing_barcode_id,
+use barcode::{
+    BarcodeId, BcSeq, GelBeadAndProbeConstruct, RTLMultiplexingBarcodeType,
+    categorize_rtl_multiplexing_barcode_id,
 };
-use barcode::{BarcodeConstruct, BcSeq, GelBeadAndProbeConstruct};
-use cr_h5::count_matrix::{CountMatrix, CountMatrixFile, CountMatrixStreaming};
-use cr_types::chemistry::{BarcodeKind, BarcodeReadComponent, ChemistryDefs};
-use cr_types::reference::feature_reference::FeatureType;
-use cr_types::types::FeatureBarcodeType;
-use cr_types::utils::calculate_median_of_sorted;
+use cr_h5::{CountMatrix, CountMatrixFile, CountMatrixStreaming};
 use cr_types::{
-    BarcodeMultiplexingType, CrMultiGraph, Fingerprint, LibraryType, MetricsFile, ReadLevel,
+    BarcodeKind, BarcodeMultiplexingType, BarcodeReadComponent, ChemistryDef, ChemistryDefs,
+    CrMultiGraph, FeatureBarcodeType, FeatureType, Fingerprint, MetricsFile, ReadLevel,
 };
 use itertools::{Itertools, process_results};
-use martian::{MartianRover, MartianStage, MartianVoid, Resource, StageDef};
+use martian::{MartianFileType, MartianRover, MartianStage, MartianVoid, Resource, StageDef};
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::tabular_file::CsvFile;
@@ -33,83 +30,66 @@ use martian_filetypes::{FileTypeRead, FileTypeWrite};
 use metric::{TxHashMap, TxHashSet, join_metric_name};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use stats::calculate_median_of_unsorted_vec;
 use std::ops::{Range, RangeTo};
 
 /// Partitions a barcode sequence into its gel bead and sample barcode ranges.
+#[derive(Clone, Debug, PartialEq)]
 struct BarcodePartition {
-    gel_bead_range: RangeTo<usize>,
-    sample_barcode_range: Range<usize>,
-}
-
-// Helper struct for barcode partition calculation
-struct SampleBarcodeStartAndGelBeadEnd {
-    sample_barcode_start: usize,
-    gel_bead_end: usize,
+    gel_bead: RangeTo<usize>,
+    sample: Range<usize>,
 }
 
 impl BarcodePartition {
-    /// Extracts the sample barcode start position and gel bead end position from a barcode construct.
-    fn get_sample_barcode_start_and_gel_bead_end(
-        barcode_construct: &BarcodeConstruct<&BarcodeReadComponent>,
-    ) -> SampleBarcodeStartAndGelBeadEnd {
-        match barcode_construct {
-            BarcodeConstruct::GelBeadAndProbe(x) => match x.probe.kind() {
-                BarcodeKind::Overhang => SampleBarcodeStartAndGelBeadEnd {
-                    sample_barcode_start: x.probe.offset(),
-                    gel_bead_end: x.gel_bead.length(),
-                },
-                BarcodeKind::RightProbe => SampleBarcodeStartAndGelBeadEnd {
-                    sample_barcode_start: x.gel_bead.length(),
-                    gel_bead_end: x.gel_bead.length(),
-                },
-                _ => panic!("Unsupported probe barcode kind."),
-            },
-            BarcodeConstruct::SegmentedGelBeadAndSample(x) => {
-                let gb_len = x.gel_bead_segments.iter().map(|s| s.length()).sum();
-                SampleBarcodeStartAndGelBeadEnd {
-                    sample_barcode_start: gb_len,
-                    gel_bead_end: gb_len,
-                }
-            }
-            _ => {
-                panic!("Barcode partitioning is unsupported for this construct")
-            }
+    /// Make a barcode partition from a chemistry definition.
+    fn from_chemistry_def(chemistry_def: &ChemistryDef) -> Self {
+        let gel_bead_len: usize = chemistry_def
+            .barcode_construct()
+            .iter()
+            .filter(|x| x.kind() == BarcodeKind::GelBead)
+            .map(BarcodeReadComponent::length)
+            .sum();
+        let sample_barcode_range = chemistry_def.sample_barcode_range();
+        Self {
+            gel_bead: ..gel_bead_len,
+            sample: sample_barcode_range,
         }
     }
 
-    /// Calculate barcode partition from chemistry barcode constructs.
-    fn from_constructs(
-        barcode_constructs: &HashMap<&LibraryType, BarcodeConstruct<&BarcodeReadComponent>>,
-    ) -> Self {
-        let (gel_bead_range, sample_barcode_range) = barcode_constructs
+    /// Make a barcode partition from chemistry definitions.
+    fn from_chemistry_defs(chemistry_defs: &ChemistryDefs) -> Self {
+        let barcode_partitions: Vec<_> = chemistry_defs
             .values()
-            .map(|construct| {
-                let result = Self::get_sample_barcode_start_and_gel_bead_end(construct);
-                (
-                    ..result.gel_bead_end,
-                    result.sample_barcode_start
-                        ..result.sample_barcode_start + construct.option_probe().unwrap().length(),
-                )
-            })
+            .map(BarcodePartition::from_chemistry_def)
             .dedup()
-            .exactly_one()
-            .unwrap();
+            .collect();
 
-        Self {
-            gel_bead_range,
-            sample_barcode_range,
-        }
+        if let [partition] = barcode_partitions.as_slice() {
+            return partition.clone();
+        };
+
+        // Use the longest sample barcode when the lengths differ.
+        assert!(barcode_partitions.iter().map(|x| x.gel_bead).all_equal());
+        assert!(
+            barcode_partitions
+                .iter()
+                .map(|x| x.sample.start)
+                .all_equal()
+        );
+        barcode_partitions
+            .into_iter()
+            .max_by_key(|x| x.sample.end)
+            .unwrap()
     }
 
     /// Extract gel bead barcode from a full barcode.
     fn extract_gel_bead(&self, barcode: &[u8]) -> BcSeq {
-        BcSeq::from_bytes(&barcode[self.gel_bead_range])
+        BcSeq::from_bytes(&barcode[self.gel_bead])
     }
 
     /// Extract sample barcode from a full barcode.
     fn extract_sample(&self, barcode: &[u8]) -> BcSeq {
-        BcSeq::from_bytes(&barcode[self.sample_barcode_range.clone()])
+        BcSeq::from_bytes(extract_sample_barcode(barcode, &self.sample))
     }
 }
 
@@ -136,9 +116,9 @@ impl CallTagsReadLevelStageOutputs {
     fn build(
         rover: &MartianRover,
         barcodes_per_tag_file: JsonFile<TxHashMap<BarcodeId, Vec<String>>>,
-        gel_bead_barcodes_per_probe_barcode: GelBeadBarcodesPerProbeBarcode<BcSeq>,
+        gel_bead_barcodes_per_probe_barcode: GelBeadBarcodesPerProbeBarcode,
         umi_per_sample_barcode: Vec<(String, Value)>,
-        valid_barcodes_per_sample_barcode: TxHashMap<BarcodeId, Vec<String>>,
+        valid_barcodes_per_sample_barcode: TxHashMap<BarcodeId, i64>,
         frp_gem_barcode_overlap: Option<Vec<FRPGemBarcodeOverlapRow>>,
     ) -> Result<Self> {
         // Build metrics
@@ -198,17 +178,10 @@ struct CallTagsReadLevelMetrics {
 impl CallTagsReadLevelMetrics {
     /// Calculate the sample barcode metrics.
     fn new(
-        valid_barcodes_per_sample_barcode: TxHashMap<BarcodeId, Vec<String>>,
-        gel_bead_barcodes_per_probe_barcode: GelBeadBarcodesPerProbeBarcode<BcSeq>,
+        valid_barcodes_per_sample_barcode: TxHashMap<BarcodeId, i64>,
+        gel_bead_barcodes_per_probe_barcode: GelBeadBarcodesPerProbeBarcode,
         frp_gem_barcode_overlap: Option<&[FRPGemBarcodeOverlapRow]>,
     ) -> Self {
-        let valid_barcodes_per_sample_barcode = valid_barcodes_per_sample_barcode
-            .into_iter()
-            .map(|(sample_barcode, gel_bead_barcodes)| {
-                (sample_barcode, gel_bead_barcodes.len() as i64)
-            })
-            .collect();
-
         let filtered_barcodes_per_sample_barcode = gel_bead_barcodes_per_probe_barcode
             .iter()
             .map(|(sample_barcode_id, gel_bead_barcodes)| {
@@ -265,8 +238,10 @@ impl MartianStage for CallTagsReadLevel {
             .raw_feature_bc_matrix
             .estimate_mem_gib_without_counts()?;
         println!("raw_matrix_gib={raw_matrix_gib:.1}");
-        // We end up creating a data structure that holds all of the barcodes,
-        // so we need about twice as much memory to handle the raw matrix.
+        // The join holds the raw matrix barcodes and features throughout.
+        // Allow as much again for the per-barcode structures built from them:
+        // a reference to every raw barcode while writing barcodes_per_tag,
+        // and the gel bead maps built from the raw antibody counts.
         Ok(StageDef::with_join_resource(Resource::with_mem_gb(
             4 + 2 * raw_matrix_gib.ceil() as isize,
         )))
@@ -293,72 +268,52 @@ impl MartianStage for CallTagsReadLevel {
         let Some(BarcodeMultiplexingType::ReadLevel(multiplexing_type)) =
             multi_graph.barcode_multiplexing_type()
         else {
-            anyhow::bail!("This stage is only valid for read-level-multiplexed data.");
+            unreachable!("unexpected {:?}", multi_graph.barcode_multiplexing_type());
         };
 
-        let barcode_constructs: HashMap<_, _> = args
+        let barcode_partition = BarcodePartition::from_chemistry_defs(&args.chemistry_defs);
+
+        let sample_barcode_seq_to_id = args
             .chemistry_defs
-            .iter()
-            .map(|(library_type, chemistry_def)| {
-                let barcode_construct = chemistry_def.barcode_construct();
-                match barcode_construct {
-                    BarcodeConstruct::GelBeadAndProbe(_)
-                    | BarcodeConstruct::SegmentedGelBeadAndSample(_) => {
-                        (library_type, barcode_construct)
-                    }
-                    BarcodeConstruct::GelBeadOnly(gb) => {
-                        let oh = chemistry_def
-                            .overhang_read_barcode()
-                            .expect("Expected overhang read barcode for GelBeadOnly construct");
-                        (
-                            library_type,
-                            BarcodeConstruct::new_gel_bead_and_probe(gb, oh),
-                        )
-                    }
-                    BarcodeConstruct::SpatialSegmented(_) => {
-                        panic!("This stage is not valid for spatial data.")
-                    }
-                }
-            })
-            .collect();
-
-        let barcode_partition = BarcodePartition::from_constructs(&barcode_constructs);
-
-        let sample_barcode_seq_to_id: TxHashMap<_, _> = barcode_constructs
             .into_values()
-            .map(|x| {
-                x.probe()
-                    .whitelist()
-                    .as_source()?
-                    .as_translation_seq_to_id()
-            })
+            .map(|x| x.sample_barcode().unwrap().build_seq_to_id_map())
             .flatten_ok()
             .map_ok(|(seq, id)| (BcSeq::from_bytes(seq.as_bytes()), id))
             .try_collect()?;
 
         let raw_matrix = args.raw_feature_bc_matrix.read_streaming()?;
 
-        let valid_barcodes_per_sample_barcode = get_barcodes_per_multiplexing_identifier(
-            &raw_matrix,
-            &sample_barcode_seq_to_id,
-            &barcode_partition.sample_barcode_range,
-        );
         let barcodes_per_tag_file: JsonFile<_> = rover.make_path("barcodes_per_tag");
-        barcodes_per_tag_file.write(&valid_barcodes_per_sample_barcode)?;
+        let valid_barcodes_per_sample_barcode = {
+            // Borrows every raw matrix barcode; keep only the counts once written.
+            let barcodes_per_sample_barcode = get_barcodes_per_multiplexing_identifier(
+                &raw_matrix,
+                &sample_barcode_seq_to_id,
+                &barcode_partition.sample,
+            );
+            // Typed as borrowed `&str` so writing doesn't copy every raw barcode; serde
+            // writes `&str` and `String` identically, so readers still see `Vec<String>`.
+            JsonFile::<TxHashMap<BarcodeId, Vec<&str>>>::from_path(barcodes_per_tag_file.as_ref())
+                .write(&barcodes_per_sample_barcode)?;
+            barcodes_per_sample_barcode
+                .into_iter()
+                .map(|(sample_barcode, barcodes)| (sample_barcode, barcodes.len() as i64))
+                .collect()
+        };
 
         // Setting it up this way for consistency with previous CALL_TAGS_OH. Can be simplified in the future if we output this metric for all feature types.
         let umi_per_sample_barcode: Vec<_> = (match multiplexing_type {
             ReadLevel::OH => get_umi_per_multiplexing_identifier_for_feature_type(
                 &raw_matrix,
                 &sample_barcode_seq_to_id,
-                &barcode_partition.sample_barcode_range,
+                &barcode_partition.sample,
                 FeatureType::Gene,
             )
             .map(|umis| [(FeatureType::Gene, umis)].into_iter().collect()),
             ReadLevel::RTL | ReadLevel::CMX => get_umi_per_multiplexing_identifier(
                 &raw_matrix,
                 &sample_barcode_seq_to_id,
-                &barcode_partition.sample_barcode_range,
+                &barcode_partition.sample,
             ),
         })?
         .into_iter()
@@ -371,14 +326,16 @@ impl MartianStage for CallTagsReadLevel {
         .collect();
         let filtered_matrix = args.filtered_feature_bc_matrix.read_streaming()?;
         // Gather data for probe barcode overlap computations.
-        let gel_bead_barcodes_per_probe_barcode = ProbeBarcodeGelBeadGrouper::group_all(
-            filtered_matrix
-                .barcodes()
-                .iter()
-                .map(|barcode| GelBeadAndProbeConstruct {
-                    gel_bead: barcode_partition.extract_gel_bead(barcode.as_bytes()),
-                    probe: barcode_partition.extract_sample(barcode.as_bytes()),
-                }),
+        let gel_bead_barcodes_per_probe_barcode = count_gel_bead_barcodes_per_probe_barcode(
+            filtered_matrix.barcodes().iter().map(|barcode| {
+                (
+                    GelBeadAndProbeConstruct {
+                        gel_bead: barcode_partition.extract_gel_bead(barcode.as_bytes()),
+                        probe: barcode_partition.extract_sample(barcode.as_bytes()),
+                    },
+                    1,
+                )
+            }),
             &sample_barcode_seq_to_id,
         );
 
@@ -394,7 +351,6 @@ impl MartianStage for CallTagsReadLevel {
         }
 
         // RTL specific computation:
-
         let mut frp_gem_barcode_overlap =
             calculate_frp_gem_barcode_overlap(&gel_bead_barcodes_per_probe_barcode);
         // Determine if we have barcode pairings; if so, run suspicious pairing
@@ -441,8 +397,7 @@ fn get_ab_barcode_pairings(multi_graph: &CrMultiGraph) -> TxHashMap<BarcodeId, B
                 .iter()
                 .filter(|x| {
                     categorize_rtl_multiplexing_barcode_id(x)
-                        .expect("Missing Multiplexing Barcode!")
-                        == RTLMultiplexingBarcodeType::Antibody
+                        == Some(RTLMultiplexingBarcodeType::Antibody)
                 })
                 .at_most_one()
                 .unwrap()
@@ -455,6 +410,7 @@ fn get_ab_barcode_pairings(multi_graph: &CrMultiGraph) -> TxHashMap<BarcodeId, B
         })
         .collect()
 }
+
 /// Run RTL+AB pairing detection if needed.
 fn handle_rtl_ab_pairings(
     raw_matrix: &CountMatrixStreaming,
@@ -462,14 +418,12 @@ fn handle_rtl_ab_pairings(
     barcode_partition: &BarcodePartition,
     sample_barcode_seq_to_id: &TxHashMap<BcSeq, BarcodeId>,
     barcode_pairings: &TxHashMap<BarcodeId, BarcodeId>,
-    // The RTL probe barcode grouping data.
-    gex_gel_bead_barcodes_per_probe_barcode: &GelBeadBarcodesPerProbeBarcode<BcSeq>,
+    gex_gel_bead_barcodes_per_probe_barcode: &GelBeadBarcodesPerProbeBarcode,
 ) -> Result<Vec<FRPGemBarcodeOverlapRow>> {
     if barcode_pairings.is_empty() {
         return Ok(Vec::default());
     }
-    let median_umi_per_cell =
-        get_median_umi_per_cell(filtered_matrix, &barcode_partition.sample_barcode_range)?;
+    let median_umi_per_cell = get_median_umi_per_cell(filtered_matrix, &barcode_partition.sample)?;
 
     detect_suspicious_rtl_ab_pairings(
         raw_matrix,
@@ -504,26 +458,29 @@ fn detect_suspicious_rtl_ab_pairings(
     // containing it.
     median_umi_per_cell_per_probe_barcode: &TxHashMap<(FeatureType, BcSeq), usize>,
     // The RTL probe barcode grouping data.
-    gex_gel_bead_barcodes_per_probe_barcode: &GelBeadBarcodesPerProbeBarcode<BcSeq>,
+    gex_gel_bead_barcodes_per_probe_barcode: &GelBeadBarcodesPerProbeBarcode,
 ) -> Result<Vec<FRPGemBarcodeOverlapRow>> {
     // Mapping to reverse-translate antibody probe barcode sequences into IDs.
     let reverse_translation: TxHashMap<_, _> = sample_barcode_seq_to_id
         .iter()
         .map(|(bc, id)| (*bc, *barcode_pairings.get(id).unwrap_or(id)))
         .collect();
-    let mut fb_barcode_groups = ProbeBarcodeGelBeadGrouper::new(&reverse_translation);
 
-    for count in raw_matrix.counts()? {
-        let count = count?;
-        if count.feature.feature_type != FeatureType::Barcode(FeatureBarcodeType::Antibody) {
-            continue;
-        }
-        let construct = GelBeadAndProbeConstruct {
-            gel_bead: barcode_partition.extract_gel_bead(count.barcode.as_bytes()),
-            probe: barcode_partition.extract_sample(count.barcode.as_bytes()),
-        };
-        fb_barcode_groups.group(construct, count.count as usize);
-    }
+    let mut ab_gel_bead_barcodes_per_probe_barcode = raw_matrix
+        .counts()?
+        .filter_ok(|x| x.feature.feature_type == FeatureType::Barcode(FeatureBarcodeType::Antibody))
+        .map_ok(|x| {
+            (
+                GelBeadAndProbeConstruct {
+                    gel_bead: barcode_partition.extract_gel_bead(x.barcode.as_bytes()),
+                    probe: barcode_partition.extract_sample(x.barcode.as_bytes()),
+                },
+                x.count as usize,
+            )
+        })
+        .process_results(|iter| {
+            count_gel_bead_barcodes_per_probe_barcode(iter, &reverse_translation)
+        })?;
 
     // Reverse-translate the median UMI data for the antibody barcodes.
     // This ensures the barcode IDs match the reverse-translated IDs we collected above.
@@ -553,8 +510,6 @@ fn detect_suspicious_rtl_ab_pairings(
                 Some(((*feature_type, probe_bc_id), median_umi))
             })
             .collect();
-
-    let mut ab_gel_bead_barcodes_per_probe_barcode = fb_barcode_groups.finish();
 
     // Filter the antibody data based on the median UMI in any called cell for this feature type.
     // Allow counts down to 10% of the median UMI count.
@@ -651,9 +606,11 @@ fn get_median_umi_per_cell(
             .into_group_map()
             // Find medians.
             .into_iter()
-            .map(|(id, mut counts)| {
-                counts.sort();
-                (id, calculate_median_of_sorted(&counts).unwrap() as usize)
+            .map(|(id, counts)| {
+                (
+                    id,
+                    calculate_median_of_unsorted_vec(counts).unwrap() as usize,
+                )
             })
             .collect()
     })

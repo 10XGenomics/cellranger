@@ -1,5 +1,6 @@
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 """The JibesData class used by both the Rust and Python implementations."""
+
 from __future__ import annotations
 
 import numpy as np
@@ -11,8 +12,7 @@ BARCODE_COL = "Barcode"
 class JibesData:
     """The raw data for a JIBES model."""
 
-    # pylint: disable=too-few-public-methods
-    def __init__(self, data, column_names, barcodes):
+    def __init__(self, data, column_names, barcodes):  # noqa: ANN001, ANN204
         """Initialize the data with a numpy matrix, with columns given the column names and.
 
         barcodes the row names.
@@ -27,7 +27,7 @@ class JibesData:
         self.column_names = column_names
         self.barcodes = barcodes
 
-    def subset_to_barcodes(self, valid_bcs):
+    def subset_to_barcodes(self, valid_bcs):  # noqa: ANN001, ANN201
         """Take only a subset of the barcodes to use.
 
         :param valid_bcs: an iterator of valid_bcs

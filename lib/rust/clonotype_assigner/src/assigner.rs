@@ -1,15 +1,11 @@
 //! Martian stage RUN_ENCLONE
-#![expect(missing_docs)]
 
 use anyhow::Result;
 use bio::alignment::{Alignment, AlignmentOperation};
-use enclone_process::{
-    ClonotypingConfig, Dataset, InputSpec, VdjReceptor as EncloneRangerVdjReceptor, run_enclone,
-};
-use enclone_proto::proto_io::read_proto;
-use enclone_proto::types::EncloneOutputs;
+use enclone_process::{ClonotypingConfig, Dataset, InputSpec, run_enclone};
+use enclone_proto::{EncloneOutputs, read_proto};
 use martian::prelude::*;
-use martian_derive::{MartianStruct, make_mro, martian_filetype};
+use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::FileTypeWrite;
 use martian_filetypes::json_file::JsonFile;
 use rust_htslib::bam;
@@ -22,22 +18,28 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 use string_utils::TextUtils;
-use vdj_ann::annotate::ContigAnnotation;
-use vdj_filter_barcodes::filter_log::FilterSwitch;
+use vdj_ann::ContigAnnotation;
+use vdj_filter_barcodes::FilterSwitch;
 use vdj_reference::VdjReceptor;
+use vdj_types::VdjReceptor as EncloneRangerVdjReceptor;
 use vector_utils::next_diff;
 
 pub(super) const QUALITY_OFFSET: u8 = 33;
 
+/// Martian stage RUN_ENCLONE
 pub struct Assigner;
 
-martian_filetype!(Lz4File, "lz4");
-martian_filetype!(FaFile, "fa");
-martian_filetype!(BamFile, "bam");
-martian_filetype!(BamBaiFile, "bam.bai");
-martian_filetype!(SamFile, "sam");
-martian_filetype!(BinFile, "bin");
-martian_filetype!(ProtoBinFile, "pb");
+mod filetypes {
+    use martian_derive::martian_filetype;
+    use serde::{Deserialize, Serialize};
+
+    martian_filetype!(FaFile, "fa");
+    martian_filetype!(BamFile, "bam");
+    martian_filetype!(BamBaiFile, "bam.bai");
+    martian_filetype!(SamFile, "sam");
+    martian_filetype!(ProtoBinFile, "pb");
+}
+pub(crate) use filetypes::{BamBaiFile, BamFile, FaFile, ProtoBinFile, SamFile};
 
 /// RUN_ENCLONE metrics
 #[derive(Serialize)]
@@ -49,11 +51,13 @@ pub struct ClonotypeAssignerMetrics {
 }
 
 #[derive(Debug, Clone, Deserialize, MartianStruct)]
+#[expect(missing_docs)]
 pub struct ClonotypeAssignerStageInputs {
     pub filter_switch: FilterSwitch,
     pub vdj_reference_path: PathBuf,
     pub contig_annotations: JsonFile<Vec<ContigAnnotation>>,
-    pub receptor: VdjReceptor, // TODO: denovo needs to be handled
+    // TODO: denovo needs to be handled
+    pub receptor: VdjReceptor,
 }
 
 #[derive(Clone, Serialize, Deserialize, MartianStruct)]
@@ -134,7 +138,7 @@ pub(super) fn replace_sam_by_indexed_bam(sam_name: &Path) {
 // The allowed mem_gb is based on observed mem 3.59 GB for lena 180517.
 // Note that by using -4, in local mode, this forces this process to use the entire server.
 // This is not necessarily desirable.
-#[make_mro(mem_gb = 5, vmem_gb = 12, threads = -4, stage_name = RUN_ENCLONE)]
+#[make_mro(mem_gb = 3, vmem_gb = 12, threads = -4, stage_name = RUN_ENCLONE, volatile = strict)]
 impl MartianMain for Assigner {
     type StageInputs = ClonotypeAssignerStageInputs;
     type StageOutputs = ClonotypeAssignerStageOutputs;
@@ -245,7 +249,7 @@ impl MartianMain for Assigner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use enclone_proto::proto_io::ClonotypeIter;
+    use enclone_proto::ClonotypeIter;
     use std::collections::HashSet;
     use std::path::PathBuf;
 
@@ -266,7 +270,7 @@ mod tests {
 
         let mut cell_barcodes = HashSet::new();
         let mut num_clonotypes = 0;
-        for cl in ClonotypeIter::from_file(out.enclone_output)? {
+        for cl in ClonotypeIter::from_file(&out.enclone_output)? {
             cell_barcodes.extend(
                 cl.exact_clonotypes
                     .clone()

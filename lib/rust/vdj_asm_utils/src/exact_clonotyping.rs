@@ -1,4 +1,3 @@
-#![expect(missing_docs)]
 use anyhow::{Result, anyhow};
 use barcode::Barcode;
 use itertools::Itertools;
@@ -8,30 +7,41 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
-use vdj_ann::annotate::ContigAnnotation;
+use vdj_ann::ContigAnnotation;
 use vdj_types::{VdjChain, VdjRegion};
 
 /// Represent an exact clonotype.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExactClonotype {
+    /// A unique ID for this exact clonotype
     pub id: String,
+    /// The sorted set of productive contigs shared by all barcodes in this exact clonotype
     pub identity: Vec<ProductiveContig>,
+    /// The sorted barcodes belonging to this exact clonotype
     pub barcodes: Vec<String>,
 }
 
+/// A UMI supporting a productive contig in a particular barcode
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct BarcodeContigUMI {
+    /// The cell barcode
     pub barcode: Barcode,
+    /// The UMI count for the contig in this barcode
     pub umi: usize,
 }
 
 /// Contig-level information for exact-clonotype grouping.
 #[derive(Clone, Eq, PartialEq, Debug, Ord, PartialOrd, Serialize, Deserialize, Hash)]
 pub struct ProductiveContig {
+    /// The chain type
     pub chain: VdjChain,
+    /// The nucleotide CDR3 sequence
     pub cdr3_nt: String,
+    /// The nucleotide sequence spanning the V and J regions
     pub vdj_nt: String,
+    /// The name of the C-region gene, if annotated
     pub c_ref_name: Option<String>,
+    /// The gap between the end of the J-region and the start of the C-region annotation
     pub jc_delta: Option<i32>,
 }
 
@@ -65,6 +75,7 @@ impl XtraContigAnnotationMethods for ContigAnnotation {
 }
 
 impl ProductiveContig {
+    /// Build a `ProductiveContig` from a productive contig annotation
     pub fn new(ann: &ContigAnnotation) -> Result<ProductiveContig> {
         Ok(ProductiveContig {
             chain: ann
@@ -78,12 +89,13 @@ impl ProductiveContig {
             vdj_nt: ann
                 .get_vdj_seq()
                 .ok_or_else(|| anyhow!("required vdj_nt not found"))?,
-            c_ref_name: ann.get_gene_name(VdjRegion::C).cloned(),
+            c_ref_name: ann.get_gene_name(VdjRegion::C).map(String::from),
             jc_delta: ann.get_jc_delta(),
         })
     }
 }
 
+/// Group the productive contigs of cell barcodes into exact clonotypes
 pub fn generate_exact_clonotypes(
     all_contigs_json: JsonFile<Vec<ContigAnnotation>>,
 ) -> Result<Vec<ExactClonotype>> {
@@ -116,10 +128,11 @@ pub fn generate_exact_clonotypes(
             barcodes: bcs,
             identity: contigs,
         })
-        .collect::<Vec<ExactClonotype>>();
+        .collect();
     Ok(exact_clonotypes_vec)
 }
 
+/// Group the barcode/UMI pairs supporting each productive contig among the given cell barcodes
 pub fn generate_exact_contigs(
     all_contigs_json: &JsonFile<Vec<ContigAnnotation>>,
     cell_bcs: HashSet<String>,

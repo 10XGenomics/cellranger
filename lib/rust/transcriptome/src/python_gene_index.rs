@@ -1,18 +1,16 @@
 //! Datatypes for creating the GeneIndex class used in the
 //! python codebase from the reference GTF file.
-#![expect(missing_docs)]
 
 use crate::Transcriptome;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use bio::io::fasta::IndexedReader;
 use bio_types::strand::ReqStrand;
 use ordered_float::NotNan;
 use serde::Serialize;
-use serde_json;
 use statrs::statistics::{Data, OrderStatistics};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufWriter, Read, Seek, Write};
+use std::io::{Read, Seek};
 use std::path::Path;
 use std::process::Command;
 
@@ -183,7 +181,7 @@ fn open_fasta_reader(path: &Path) -> Result<IndexedReader<File>> {
     }
 }
 
-pub fn generate_gene_index(gtf_fn: &Path, fasta_fn: &Path) -> Result<String> {
+fn generate_gene_index(gtf_fn: &Path, fasta_fn: &Path) -> Result<String> {
     let txome = Transcriptome::from_gtf_path(gtf_fn)?;
 
     // throw an error if there are transcripts with no exons
@@ -207,12 +205,12 @@ pub fn generate_gene_index(gtf_fn: &Path, fasta_fn: &Path) -> Result<String> {
 pub fn write_gene_index(reference_path: &Path, json_fn: &Path) -> Result<()> {
     let gtf_path = reference_path.join("genes/genes.gtf");
     let fasta_path = reference_path.join("fasta/genome.fa");
-    if !fasta_path.exists() {
-        bail!("FASTA file doesn't exist: {}", fasta_path.display());
-    }
+    ensure!(
+        fasta_path.exists(),
+        "FASTA file doesn't exist: {}",
+        fasta_path.display()
+    );
 
     let r = generate_gene_index(&gtf_path, &fasta_path)?;
-    let mut w = BufWriter::new(File::create(json_fn)?);
-    w.write_all(r.as_bytes())?;
-    Ok(())
+    std::fs::write(json_fn, r).with_context(|| json_fn.display().to_string())
 }

@@ -3,22 +3,22 @@ import { MetricEntryConfig, MetricTableConfig } from "./types";
 
 export const q30BarcodeHelp = [
   {
-    msg: "Fraction of cell barcode bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. The cell barcode is the combination of the GEM barcode and probe barcode.",
+    msg: "Fraction of cell barcode bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. The cell barcode is the combination of the GEM barcode and probe barcode. May be unavailable for certain sequencing platforms or data types.",
     isRtl: true,
   },
   {
-    msg: "Fraction of cell barcode bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+    msg: "Fraction of cell barcode bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
     isRtl: false,
   },
 ];
 
 export const q30RnaRead1Help = [
   {
-    msg: "Fraction of probe read bases (R2) with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+    msg: "Fraction of probe read bases (R2) with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
     isRtl: true,
   },
   {
-    msg: "Fraction of RNA Read bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+    msg: "Fraction of RNA Read bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
     isRtl: false,
   },
 ];
@@ -83,15 +83,15 @@ const featureBarcodingSequencingMetricsTableEntries: MetricEntryConfig[] = [
   },
   {
     key: "q30_gem_barcode",
-    help: "Fraction of GEM barcode bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+    help: "Fraction of GEM barcode bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
   },
   {
     key: "q30_probe_barcode",
-    help: "Fraction of probe barcode bases (or antibody multiplexing barcode bases for Flex with Antibody Feature Barcode) with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+    help: "Fraction of probe barcode bases (or antibody multiplexing barcode bases for Flex with Antibody Feature Barcode) with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
   },
   {
     key: "q30_umi",
-    help: "Fraction of UMI bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+    help: "Fraction of UMI bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
   },
   {
     key: "q30_read1",
@@ -99,7 +99,7 @@ const featureBarcodingSequencingMetricsTableEntries: MetricEntryConfig[] = [
   },
   {
     key: "q30_read2",
-    help: "Fraction of RNA Read 2 bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+    help: "Fraction of RNA Read 2 bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
   },
 ];
 
@@ -202,11 +202,19 @@ const LibraryShared = {
           key: "vdj_good_bc_frac",
           help: "Fraction of reads with barcodes that are present in the whitelist after barcode correction.",
         },
+        {
+          key: "valid_gem_barcodes",
+          help: "Fraction of reads with GEM barcodes that are present in the whitelist after barcode correction.",
+        },
+        {
+          key: "valid_sample_barcodes",
+          help: "Fraction of reads with sample barcodes that are present in the whitelist after barcode correction.",
+        },
       ],
     },
     sequencing: {
       title: "VDJ Sequencing Run Quality",
-      help: "Metrics per sequencing run.",
+      help: "Metrics per sequencing run. Q30 metrics may be unavailable for certain sequencing platforms or data types.",
       entries: [
         {
           key: "fastq_id",
@@ -226,15 +234,15 @@ const LibraryShared = {
         },
         {
           key: "q30_gem_barcode",
-          help: "Fraction of GEM barcode bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+          help: "Fraction of GEM barcode bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
         },
         {
           key: "q30_probe_barcode",
-          help: "Fraction of GEM barcode bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+          help: "Fraction of probe barcode bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
         },
         {
           key: "q30_umi",
-          help: "Fraction of UMI bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+          help: "Fraction of UMI bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
         },
         {
           key: "q30_read1",
@@ -242,7 +250,7 @@ const LibraryShared = {
         },
         {
           key: "q30_read2",
-          help: "Fraction of RNA Read 2 bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+          help: "Fraction of RNA Read 2 bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
         },
       ],
       orderBy: ["fastq_id"],
@@ -265,6 +273,25 @@ const LibraryShared = {
         },
       ],
       orderBy: ["ocm_barcode_id", "sample_id"],
+    },
+    perProbeBarcode: {
+      title: "Metrics per sample barcode",
+      help: "Distribution of VDJ cells across sample barcodes in this library.",
+      entries: [
+        {
+          key: "probe_barcode_id",
+          help: "The identifier of this sample barcode.",
+        },
+        {
+          key: "sample_id",
+          help: "The identifier of the sample associated with this sample barcode.",
+        },
+        {
+          key: "vdj_cells_per_tag",
+          help: "Number and fraction of VDJ cells per sample barcode amongst all VDJ cells detected in this GEM well.",
+        },
+      ],
+      orderBy: ["probe_barcode_id", "sample_id"],
     },
     perHashtag: {
       title: "Metrics per Hashtag ID",
@@ -397,7 +424,7 @@ const MultiplexLibraryConfig = {
     readTrimmingQuality: readTrimmingQualityTable,
     sequencing: {
       title: "Sequencing Run Quality",
-      help: "Metrics per sequencing run.",
+      help: "Metrics per sequencing run. Q30 metrics may be unavailable for certain sequencing platforms or data types.",
       entries: [
         {
           key: "fastq_id",
@@ -417,15 +444,15 @@ const MultiplexLibraryConfig = {
         },
         {
           key: "q30_gem_barcode",
-          help: "Fraction of GEM barcode bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+          help: "Fraction of GEM barcode bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
         },
         {
           key: "q30_probe_barcode",
-          help: "Fraction of probe barcode bases (or antibody multiplexing barcode bases for Flex with Antibody Feature Barcode) with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+          help: "Fraction of probe barcode bases (or antibody multiplexing barcode bases for Flex with Antibody Feature Barcode) with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
         },
         {
           key: "q30_umi",
-          help: "Fraction of UMI bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+          help: "Fraction of UMI bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
         },
         {
           key: "q30_read1",
@@ -433,7 +460,7 @@ const MultiplexLibraryConfig = {
         },
         {
           key: "q30_read2",
-          help: "Fraction of RNA Read 2 bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+          help: "Fraction of RNA Read 2 bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
         },
       ],
       orderBy: ["fastq_id"],
@@ -499,7 +526,7 @@ const MultiplexLibraryConfig = {
     readTrimmingQuality: readTrimmingQualityTable,
     sequencing: {
       title: "Antibody Sequencing Run Quality",
-      help: "Metrics per sequencing run.",
+      help: "Metrics per sequencing run. Q30 metrics may be unavailable for certain sequencing platforms or data types.",
       entries: featureBarcodingSequencingMetricsTableEntries,
       orderBy: ["fastq_id"],
     },
@@ -548,7 +575,7 @@ const MultiplexLibraryConfig = {
     readTrimmingQuality: readTrimmingQualityTable,
     sequencing: {
       title: "CRISPR Sequencing Run Quality",
-      help: "Metrics per sequencing run.",
+      help: "Metrics per sequencing run. Q30 metrics may be unavailable for certain sequencing platforms or data types.",
       entries: featureBarcodingSequencingMetricsTableEntries,
       orderBy: ["fastq_id"],
     },
@@ -748,7 +775,7 @@ const MultiplexLibraryConfig = {
     },
     sequencing: {
       title: "Antigen Sequencing Run Quality",
-      help: "Metrics per sequencing run.",
+      help: "Metrics per sequencing run. Q30 metrics may be unavailable for certain sequencing platforms or data types.",
       entries: featureBarcodingSequencingMetricsTableEntries,
       orderBy: ["fastq_id"],
     },
@@ -849,7 +876,7 @@ const MultiplexLibraryConfig = {
     },
     sequencing: {
       title: "CMO Sequencing Run Quality",
-      help: "Metrics per sequencing run.",
+      help: "Metrics per sequencing run. Q30 metrics may be unavailable for certain sequencing platforms or data types.",
       entries: [
         {
           key: "fastq_id",
@@ -869,7 +896,7 @@ const MultiplexLibraryConfig = {
         },
         {
           key: "q30_umi",
-          help: "Fraction of UMI bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+          help: "Fraction of UMI bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
         },
         {
           key: "q30_read1",
@@ -877,7 +904,7 @@ const MultiplexLibraryConfig = {
         },
         {
           key: "q30_read2",
-          help: "Fraction of RNA Read 2 bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator.",
+          help: "Fraction of RNA Read 2 bases with Q-score >= 30, excluding very low quality/no-call (Q <= 2) bases from the denominator. May be unavailable for certain sequencing platforms or data types.",
         },
       ],
       orderBy: ["fastq_id"],
@@ -972,7 +999,7 @@ const MultiplexLibraryConfig = {
     },
     sequencing: {
       title: "Sequencing Run Quality",
-      help: "Metrics per sequencing run.",
+      help: "Metrics per sequencing run. Q30 metrics may be unavailable for certain sequencing platforms or data types.",
       entries: featureBarcodingSequencingMetricsTableEntries,
       orderBy: ["fastq_id"],
     },

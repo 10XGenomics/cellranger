@@ -1,14 +1,14 @@
-#![expect(missing_docs)]
+use crate::PkgEnv;
 use crate::arc::count::CountMro;
-use crate::env;
 use crate::fastqs::FastqArgs;
 use crate::mrp_args::MrpArgs;
 use crate::utils::{CliPath, validate_id};
 use anyhow::Result;
-use clap::{self, Parser};
+use clap::Parser;
 use cr_types::LibraryType;
 use ordered_float::NotNan;
 use std::path::PathBuf;
+use universal_io::CliUniversalPath;
 
 /// Executes the count pipeline on a tiny dataset that is bundled with the tarball
 #[derive(Parser, Debug, Clone)]
@@ -22,12 +22,14 @@ pub struct TestrunArgs {
     #[clap(long, value_name = "TEXT")]
     description: Option<String>,
 
+    /// Martian parameters.
     #[clap(flatten)]
     pub mrp: MrpArgs,
 }
 
 impl TestrunArgs {
-    pub fn to_mro_args(&self, pkg_env: &env::PkgEnv) -> Result<CountMro> {
+    /// Create the Martian MRO parameters.
+    pub fn to_mro_args(&self, pkg_env: &PkgEnv) -> Result<CountMro> {
         let t = self.clone();
         // determine paths relative to build
         let mut files_path: PathBuf = pkg_env.build_path.clone();
@@ -42,7 +44,7 @@ impl TestrunArgs {
         let mut sample_defs = Vec::new();
         sample_defs.extend(
             FastqArgs {
-                fastqs: vec![CliPath::from(fastq_path.clone())],
+                fastqs: vec![CliUniversalPath::from(fastq_path.clone())],
                 project: None,
                 sample: Some(vec![String::from("tiny_arc_atac")]),
                 lanes: None,
@@ -51,7 +53,7 @@ impl TestrunArgs {
         );
         sample_defs.extend(
             FastqArgs {
-                fastqs: vec![CliPath::from(fastq_path)],
+                fastqs: vec![CliUniversalPath::from(fastq_path)],
                 project: None,
                 sample: Some(vec![String::from("tiny_arc_gex")]),
                 lanes: None,

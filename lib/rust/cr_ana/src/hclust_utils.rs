@@ -1,4 +1,3 @@
-#![deny(missing_docs)]
 use itertools::Itertools;
 use ndarray::{Array2, ShapeBuilder};
 use num_traits::Num;

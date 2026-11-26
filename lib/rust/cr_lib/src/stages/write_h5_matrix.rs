@@ -1,11 +1,12 @@
 //! Martian stage WRITE_H5_MATRIX.
-#![deny(missing_docs)]
 
-use crate::utils::estimate_mem::barcode_mem_gib;
+use crate::utils::barcode_mem_gib;
 use anyhow::Result;
-use cr_h5::count_matrix::write_matrix_h5;
-use cr_types::chemistry::{ChemistryDefs, ChemistryDefsExt};
-use cr_types::{BarcodeIndexOutput, CountShardFile, FeatureReferenceFormat, H5File};
+use cr_h5::write_matrix_h5;
+use cr_types::{
+    BarcodeIndexOutput, ChemistryDefs, ChemistryDefsExt, CountShardFile, FeatureReferenceFormat,
+    H5File,
+};
 use martian::{MartianRover, MartianStage, MartianVoid, Resource, StageDef};
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::FileTypeRead;

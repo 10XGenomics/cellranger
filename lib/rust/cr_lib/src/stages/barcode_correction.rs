@@ -1,37 +1,32 @@
 //! Martian stage BARCODE_CORRECTION
-#![deny(missing_docs)]
 
 use crate::barcode_correction_metrics::{
-    BarcodeCorrectionMetrics, BarcodeCorrectionMetricsFormat, BarcodeDiversityMetrics,
+    BarcodeCorrectionMetrics, BarcodeCorrectionMetricsFormat, build_correction_summary,
 };
 use crate::barcode_sort::BarcodeOrder;
 use crate::stages::make_correction_map::CorrectionMapFormat;
 use crate::types::ReadShardFile;
 use anyhow::Result;
 use barcode::{
-    Barcode, BarcodeConstruct, BarcodeCorrector, BarcodeSegment, BarcodeSegmentState, BcSegQual,
-    SegmentedBarcode, Segments,
+    Barcode, BarcodeConstruct, BarcodeCorrector, BarcodeSegment, BarcodeSegmentState, BcSegSeq,
+    CorrectSubNotIndel, SegmentedBarcode, Whitelist, enumerate_one_edit_candidates,
 };
 use barcode_extensions::select_barcode_corrector;
-use cr_bam::constants::{ALN_BC_DISK_CHUNK_SZ, ALN_BC_ITEM_BUFFER_SZ, ALN_BC_SEND_BUFFER_SZ};
-use cr_types::chemistry::{BarcodeExtraction, ChemistryDefs};
-use cr_types::rna_read::{RnaRead, find_with_one_mismatch};
-use cr_types::types::BcSegmentCountFormat;
+use cr_bam::{ALN_BC_DISK_CHUNK_SZ, ALN_BC_ITEM_BUFFER_SZ, ALN_BC_SEND_BUFFER_SZ};
 use cr_types::{
-    LibraryType, MergeSortedCounts, MetricsFile, PerLibrarySortedBarcodeCounts,
-    SortedBarcodeCountFile, write_sorted_count_file_from_histogram,
+    BarcodeExtraction, BcSegmentCountFormat, ChemistryDefs, LibraryType, MergeSortedCounts,
+    MetricsFile, OffsetCandidates, PerLibrarySortedBarcodeCounts, RnaRead, SortedBarcodeCountFile,
+    SpatialCandidate, SpatialSearch, SpatialShunt, find_with_one_mismatch,
+    write_sorted_counts_from_ordered_histogram,
 };
-use fastq_set::WhichRead;
-use fastq_set::adapters::X12_CAPTURE_SEQ;
-use fastq_set::read_pair::{ReadPair, ReadPart, RpRange};
+use fastq_set::{ReadPair, ReadPart, RpRange, WhichRead, X12_CAPTURE_SEQ};
 use itertools::{Itertools, izip};
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::{FileTypeRead, FileTypeWrite, LazyFileTypeIO, LazyWrite};
-use metric::{Histogram, JsonReport, Metric, OrderedHistogram, TxHashMap};
+use metric::{Histogram, Metric, OrderedHistogram, SimpleHistogram, TxHashMap};
 use serde::{Deserialize, Serialize};
 use shardio::{ShardWriter, UnsortedShardReader};
-use stats::effective_diversity;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
@@ -82,11 +77,22 @@ fn find_suffix_overlap_match(target: &[u8], query: &[u8]) -> Option<usize> {
     })
 }
 
+/// The absolute probe-barcode offset search window: the chemistry's relative
+/// `(min_offset, max_offset)` bounds shifted by the probe segment's default offset.
+pub(crate) fn probe_offset_range(
+    default_offset: i64,
+    min_offset: i64,
+    max_offset: i64,
+) -> RangeInclusive<usize> {
+    usize::try_from(default_offset + min_offset).unwrap()
+        ..=usize::try_from(default_offset + max_offset).unwrap()
+}
+
 /// Return whether the molecule is unusual for Flex chemistry.
 /// Return true if either the capture sequence is found in an unusual position
 /// or the read contains two complete capture sequences
 /// or the read contains a partial capture sequence at its end.
-fn is_unusual_flex_molecule(
+pub(crate) fn is_unusual_flex_molecule(
     r1_seq: &[u8],
     probe_barcode_offset_range: &RangeInclusive<usize>,
 ) -> bool {
@@ -164,9 +170,8 @@ pub fn correct_barcode_in_read(
             // Correct the probe barcode.
             let default_bc_range = rna_read.bc_range().probe();
             let default_bc_range_offset = default_bc_range.offset() as i64;
-            let probe_barcode_offset_range = usize::try_from(default_bc_range_offset + min_offset)
-                .unwrap()
-                ..=usize::try_from(default_bc_range_offset + max_offset).unwrap();
+            let probe_barcode_offset_range =
+                probe_offset_range(default_bc_range_offset, min_offset, max_offset);
 
             if default_bc_range.read() == WhichRead::R1
                 && is_unusual_flex_molecule(
@@ -180,65 +185,20 @@ pub fn correct_barcode_in_read(
             }
 
             // Correct the probe barcode, taking variable position into account.
-            let corrections = probe_barcode_offset_range
-                .filter_map(|offset| {
-                    let (range, corrected_seg, dist) = try_correct(
-                        rna_read.readpair(),
-                        RpRange::new(default_bc_range.read(), offset, default_bc_range.len()),
-                        corrector_probe,
-                    )?;
-                    assert_eq!(dist, 1);
-                    Some((range, corrected_seg))
-                })
-                .coalesce(|x, y| {
-                    // Merge adjacent positions that correct to the same barcode sequence,
-                    // preferring to keep the substitution correction over the indel correction.
-                    if x.1.content != y.1.content {
-                        return Err((x, y));
-                    }
-                    Ok(match (x.1.state, y.1.state) {
-                        (InvalidAmbiguous, InvalidAmbiguous)
-                        | (ValidAfterCorrection, ValidAfterCorrection | InvalidIndel)
-                        | (InvalidIndel, InvalidIndel) => x,
-                        (InvalidIndel, ValidAfterCorrection) => y,
-                        (
-                            NotChecked
-                            | ValidBeforeCorrection
-                            | Invalid
-                            | InvalidAmbiguous
-                            | InvalidStructure,
-                            _,
-                        )
-                        | (
-                            _,
-                            NotChecked
-                            | ValidBeforeCorrection
-                            | Invalid
-                            | InvalidAmbiguous
-                            | InvalidStructure,
-                        ) => {
-                            unreachable!("Unexpected barcode state: {x:?} {y:?}")
-                        }
-                    })
-                });
-
-            let (corrected_range, corrected_seg) = match corrections.at_most_one() {
-                // No matches
-                Ok(None) => return,
-                // One match
-                Ok(Some(correction)) => correction,
-                // Multiple matches
-                Err(mut iter) => {
-                    // Return the position of the first correction, but flag it as ambiguous.
-                    let (corrected_range, corrected_seg) = iter.next().unwrap();
-                    (
-                        corrected_range,
-                        BarcodeSegment {
-                            content: corrected_seg.content,
-                            state: InvalidAmbiguous,
-                        },
-                    )
-                }
+            // Enumeration of the per-offset one-edit candidates is count-free and
+            // separate from the count-based decision, so the same decision can be
+            // taken later on a serialized candidate set without the read.
+            let offset_candidates = enumerate_offsets(
+                rna_read.readpair(),
+                default_bc_range.read(),
+                default_bc_range.len(),
+                probe_barcode_offset_range,
+                corrector_probe.whitelist(),
+            );
+            let Some((corrected_range, corrected_seg)) =
+                decide_offsets(&offset_candidates, corrector_probe.bc_counts())
+            else {
+                return;
             };
 
             // Set the position of the raw barcode, whether or not it's a valid correction.
@@ -247,26 +207,12 @@ pub fn correct_barcode_in_read(
                 corrected_range,
             );
 
-            match corrected_seg.state {
-                // One match with one substitution
-                ValidAfterCorrection => {
-                    *rna_read.segmented_barcode.segments_mut().probe() = corrected_seg;
-                }
-                // One match with one indel or multiple matches
-                InvalidIndel | InvalidAmbiguous => {
-                    let raw_seq = rna_read
-                        .readpair()
-                        .get_range(corrected_range, ReadPart::Seq)
-                        .unwrap();
-                    // Set the barcode sequence to the raw uncorrected sequence at this position.
-                    *rna_read.segmented_barcode.segments_mut().probe() =
-                        BarcodeSegment::with_sequence(raw_seq, corrected_seg.state);
-                }
-                // Invalid state
-                NotChecked | ValidBeforeCorrection | Invalid | InvalidStructure => {
-                    unreachable!("Unexpected barcode state: {:?}", corrected_seg.state)
-                }
-            }
+            // The winning offset's `observed` segment is exactly the read's raw
+            // bytes at `corrected_range`, so `finalize_probe_segment` reproduces the
+            // raw-sequence override for indel/ambiguous corrections without the read
+            // — the same call RESCUE_SHUNTED_READS makes on the serialized offsets.
+            *rna_read.segmented_barcode.segments_mut().probe() =
+                finalize_probe_segment(&offset_candidates, corrected_range, corrected_seg);
         }
 
         Some(BarcodeExtraction::JointBc1Bc2 {
@@ -274,144 +220,357 @@ pub fn correct_barcode_in_read(
             max_offset,
         }) => {
             let valid = rna_read.segmented_barcode.segments_valid().array_vec();
-
-            let corrector_and_length = corrector_and_length_range.segments().array_vec();
-            let bc_range = rna_read.bc_range();
-            let bc_range_vec = bc_range.array_vec();
-            let which_read = bc_range_vec[0].read();
-            let read_len = rna_read.readpair().len(which_read).unwrap();
-
-            const SEARCH_PADDING: usize = 1;
-            let search_range = |length_range: std::ops::Range<usize>| -> std::ops::Range<usize> {
-                length_range.start.saturating_sub(SEARCH_PADDING)
-                    ..(length_range.end + SEARCH_PADDING).min(read_len)
-            };
-
             assert_eq!(valid.len(), 2);
-            match (valid[0], valid[1]) {
-                (true, true) => {}
-                (true, false) => {
-                    // bc1 is valid. Look for bc2 starting from the end of bc1
-                    let bc1_end = bc_range_vec[0].offset() + bc_range_vec[0].len().unwrap();
-                    let (corrector, lengths) = corrector_and_length[1];
-
-                    let length_range = lengths.clone().unwrap();
-
-                    if let Some((range, segment, _)) = search_range(length_range)
-                        .filter_map(|len2| {
-                            // See if we can find a corrected bc2 with this length
-                            try_correct(
-                                rna_read.readpair(),
-                                RpRange::new(which_read, bc1_end, Some(len2)),
-                                corrector,
-                            )
-                        })
-                        // Among the options pick the one with the least correction
-                        .min_by_key(|(_, _, dist)| *dist)
-                    {
-                        *rna_read.bc_range.as_mut_ref().segments().segment2 = range;
-                        *rna_read
-                            .segmented_barcode
-                            .segments_mut()
-                            .segments()
-                            .segment2 = segment;
-                    };
-                }
-                (false, true) => {
-                    // bc2 is valid. Search for bc1 that ends right before the start of bc2.
-                    let bc2_start = bc_range_vec[1].offset();
-                    let (corrector, lengths) = corrector_and_length[0];
-                    let max_bc1_length = lengths.clone().unwrap().end + SEARCH_PADDING - 1;
-
-                    if let Some((range, segment, _)) = (*min_offset..=*max_offset)
-                        .filter_map(|offset| {
-                            try_correct(
-                                rna_read.readpair(),
-                                RpRange::new(
-                                    which_read,
-                                    offset,
-                                    Some((bc2_start - offset).min(max_bc1_length)),
-                                ),
-                                corrector,
-                            )
-                        })
-                        .min_by_key(|(_, _, dist)| *dist)
-                    {
-                        *rna_read.bc_range.as_mut_ref().segments().segment1 = range;
-                        *rna_read
-                            .segmented_barcode
-                            .segments_mut()
-                            .segments()
-                            .segment1 = segment;
-                    }
-                }
-                (false, false) => {
-                    const LARGE_DISTANCE: u16 = 1_000;
-                    let corrector = corrector_and_length_range.map(|(corrector, _range)| corrector);
-                    if let Some(corrected) = (*min_offset..=*max_offset)
-                        .flat_map(|offset| {
-                            // For the given bc1 start position (offset), find the possible ranges for bc1 and bc2
-                            // that could give us an approximate match. To find this, consider all combinations of
-                            // the lengths of both bc1 and bc2 with a padding of 1.
-                            search_range(corrector_and_length[0].1.clone().unwrap())
-                                .cartesian_product(search_range(
-                                    corrector_and_length[1].1.clone().unwrap(),
-                                ))
-                                .filter_map(move |(len1, len2)| {
-                                    // Skip cases where the end of bc2 goes past the end of read
-                                    (offset + len1 + len2 <= read_len).then_some(
-                                        BarcodeConstruct::SpatialSegmented(Segments::from_iter([
-                                            RpRange::new(which_read, offset, Some(len1)),
-                                            RpRange::new(which_read, offset + len1, Some(len2)),
-                                        ])),
-                                    )
-                                })
-                        })
-                        .map(|bc_range| {
-                            bc_range.zip(corrector).map(|(range, segment_corrector)| {
-                                try_correct(rna_read.readpair(), range, segment_corrector)
-                            })
-                        })
-                        .min_by_key(|value| {
-                            value
-                                .iter()
-                                .map(|v| v.as_ref().map_or(LARGE_DISTANCE, |(_, _, dist)| *dist))
-                                .sum::<u16>()
-                        })
-                    {
-                        let bc_range = bc_range
-                            .zip(corrected)
-                            .map(|(default, new)| new.map_or(default, |x| x.0));
-                        let barcode = SegmentedBarcode::new(
-                            rna_read.segmented_barcode.gem_group(),
-                            rna_read
-                                .segmented_barcode
-                                .segments()
-                                .zip(corrected)
-                                .map(|(default, new)| new.map_or(default, |x| x.1)),
-                        );
-                        rna_read.bc_range = bc_range;
-                        rna_read.segmented_barcode = barcode;
-                    }
-                }
+            // Both segments already valid — nothing to correct.
+            if valid[0] && valid[1] {
+                return;
             }
+            let length_ranges =
+                corrector_and_length_range
+                    .segments()
+                    .map(|(_corrector, length)| {
+                        length
+                            .clone()
+                            .expect("JointBc1Bc2 corrector has a whitelist length range")
+                    });
+            let correctors = corrector_and_length_range
+                .segments()
+                .map(|(corrector, _length)| corrector);
+            let shunt = enumerate_joint_bc1_bc2(
+                rna_read.readpair(),
+                rna_read.bc_range(),
+                (valid[0], valid[1]),
+                length_ranges,
+                *min_offset,
+                *max_offset,
+                rna_read.segmented_barcode.segments(),
+            );
+            let (barcode, bc_range) =
+                decide_joint_bc1_bc2(rna_read.segmented_barcode.gem_group(), &shunt, correctors);
+            rna_read.segmented_barcode = barcode;
+            rna_read.bc_range = BarcodeConstruct::SpatialSegmented(bc_range);
         }
     }
 }
 
-fn try_correct(
+/// Count-free enumeration of the `JointBc1Bc2` (Visium HD) correction search
+/// candidates. The searched sub-ranges depend only on the read length, the offset
+/// window, and the per-segment whitelist length ranges — not on the count prior — so
+/// the winning correction is decided later against the count-built corrector via
+/// [`decide_joint_bc1_bc2`], whether inline or (read-free) in `RESCUE_SHUNTED_READS`.
+///
+/// `length_ranges` and `default_segments` are `segment1` = col, `segment2` = row.
+/// `valid` is `(segment1_valid, segment2_valid)`; the both-valid case is not searched
+/// (nothing to correct).
+pub fn enumerate_joint_bc1_bc2(
     read: &ReadPair,
-    range: RpRange,
+    bc_range: BarcodeConstruct<RpRange>,
+    valid: (bool, bool),
+    length_ranges: [std::ops::Range<usize>; 2],
+    min_offset: usize,
+    max_offset: usize,
+    default_segments: BarcodeConstruct<BarcodeSegment>,
+) -> SpatialShunt {
+    let default_segments = default_segments.segments();
+    let default_ranges = bc_range.segments();
+    let range_vec = default_ranges;
+    let which_read = range_vec[0].read();
+    let read_len = read.len(which_read).unwrap();
+
+    const SEARCH_PADDING: usize = 1;
+    let search_range = |length_range: std::ops::Range<usize>| -> std::ops::Range<usize> {
+        length_range.start.saturating_sub(SEARCH_PADDING)
+            ..(length_range.end + SEARCH_PADDING).min(read_len)
+    };
+    let extract = |range: RpRange| -> Option<SpatialCandidate> {
+        read.get_range(range, ReadPart::Seq)
+            .map(|seq| SpatialCandidate {
+                range,
+                observed: BcSegSeq::from_bytes(seq),
+            })
+    };
+    let lengths = length_ranges;
+
+    let search = match valid {
+        (true, false) => {
+            // segment1 (col) valid; search segment2 (row) from the end of segment1.
+            let bc1_end = range_vec[0].offset() + range_vec[0].len().unwrap();
+            let candidates = search_range(lengths[1].clone())
+                .filter_map(|len2| extract(RpRange::new(which_read, bc1_end, Some(len2))))
+                .collect();
+            SpatialSearch::Segment2 { candidates }
+        }
+        (false, true) => {
+            // segment2 (row) valid; search segment1 (col) ending right before it.
+            let bc2_start = range_vec[1].offset();
+            let max_bc1_length = lengths[0].end + SEARCH_PADDING - 1;
+            let candidates = (min_offset..=max_offset)
+                .filter_map(|offset| {
+                    extract(RpRange::new(
+                        which_read,
+                        offset,
+                        Some((bc2_start - offset).min(max_bc1_length)),
+                    ))
+                })
+                .collect();
+            SpatialSearch::Segment1 { candidates }
+        }
+        (false, false) => {
+            // Joint search over (offset, len1, len2), padding both lengths by 1. Every
+            // candidate whose combined span fits the read is readable, so `extract`
+            // succeeds; the count-based decision scores each against the corrector.
+            let len1_range = lengths[0].clone();
+            let len2_range = lengths[1].clone();
+            let candidates = (min_offset..=max_offset)
+                .flat_map(|offset| {
+                    search_range(len1_range.clone())
+                        .cartesian_product(search_range(len2_range.clone()))
+                        .filter(move |&(len1, len2)| offset + len1 + len2 <= read_len)
+                        .map(move |(len1, len2)| {
+                            (
+                                RpRange::new(which_read, offset, Some(len1)),
+                                RpRange::new(which_read, offset + len1, Some(len2)),
+                            )
+                        })
+                })
+                .map(|(r1, r2)| {
+                    (
+                        extract(r1).expect("joint bc1 range within read is readable"),
+                        extract(r2).expect("joint bc2 range within read is readable"),
+                    )
+                })
+                .collect();
+            SpatialSearch::Both { candidates }
+        }
+        (true, true) => SpatialSearch::Both {
+            candidates: Vec::new(),
+        },
+    };
+
+    SpatialShunt {
+        default_ranges,
+        default_segments,
+        search,
+    }
+}
+
+/// Reproduce the count-based `JointBc1Bc2` (Visium HD) correction on the enumerated
+/// candidates, using the count-built per-segment correctors (`segment1` = col,
+/// `segment2` = row). Returns the corrected segments and their ranges; a segment with
+/// no correcting candidate keeps its extracted default (leaving the barcode invalid).
+pub fn decide_joint_bc1_bc2(
+    gem_group: u16,
+    shunt: &SpatialShunt,
+    correctors: [&BarcodeCorrector; 2],
+) -> (SegmentedBarcode, [RpRange; 2]) {
+    const LARGE_DISTANCE: u16 = 1_000;
+    let corr = correctors;
+    let mut segments = shunt.default_segments;
+    let mut ranges = shunt.default_ranges;
+    match &shunt.search {
+        SpatialSearch::Segment2 { candidates } => {
+            if let Some((range, segment, _)) = candidates
+                .iter()
+                .filter_map(|c| try_correct_observed(c, corr[1]))
+                .min_by_key(|(_, _, dist)| *dist)
+            {
+                ranges[1] = range;
+                segments[1] = segment;
+            }
+        }
+        SpatialSearch::Segment1 { candidates } => {
+            if let Some((range, segment, _)) = candidates
+                .iter()
+                .filter_map(|c| try_correct_observed(c, corr[0]))
+                .min_by_key(|(_, _, dist)| *dist)
+            {
+                ranges[0] = range;
+                segments[0] = segment;
+            }
+        }
+        SpatialSearch::Both { candidates } => {
+            if let Some((r1, r2)) = candidates
+                .iter()
+                .map(|(c1, c2)| {
+                    (
+                        try_correct_observed(c1, corr[0]),
+                        try_correct_observed(c2, corr[1]),
+                    )
+                })
+                .min_by_key(|(o1, o2)| {
+                    o1.as_ref().map_or(LARGE_DISTANCE, |(_, _, d)| *d)
+                        + o2.as_ref().map_or(LARGE_DISTANCE, |(_, _, d)| *d)
+                })
+            {
+                if let Some((range, segment, _)) = r1 {
+                    ranges[0] = range;
+                    segments[0] = segment;
+                }
+                if let Some((range, segment, _)) = r2 {
+                    ranges[1] = range;
+                    segments[1] = segment;
+                }
+            }
+        }
+    }
+    (
+        SegmentedBarcode::new(gem_group, BarcodeConstruct::SpatialSegmented(segments)),
+        ranges,
+    )
+}
+
+/// Correct one observed spatial segment against the count-built corrector
+/// (`CorrectionMap`), mirroring the inline read-driven correction without the read.
+/// Quality is ignored by the spatial corrector, so `None` is passed.
+fn try_correct_observed(
+    candidate: &SpatialCandidate,
     corrector: &BarcodeCorrector,
 ) -> Option<(RpRange, BarcodeSegment, u16)> {
-    read.get_range(range, ReadPart::Seq).and_then(|seq| {
-        let bc_qual =
-            BcSegQual::from_bytes_unchecked(read.get_range(range, ReadPart::Qual).unwrap());
-        let mut bc = BarcodeSegment::with_sequence(seq, BarcodeSegmentState::Invalid);
-        corrector
-            .correct_barcode(&mut bc, Some(bc_qual))
-            .map(|dist| (range, bc, dist))
-    })
+    let mut bc =
+        BarcodeSegment::with_sequence(candidate.observed.seq(), BarcodeSegmentState::Invalid);
+    corrector
+        .correct_barcode(&mut bc, None)
+        .map(|dist| (candidate.range, bc, dist))
+}
+
+/// Enumerate, count-free, the probe-barcode one-edit candidates at every offset
+/// in the VMB search window.
+///
+/// An offset whose sub-range cannot be read is skipped; every readable offset
+/// carries its raw candidate list (possibly empty) for [`decide_offsets`] to
+/// weigh. The probe corrector is [`CorrectSubNotIndel`], whose count-based
+/// decision is exactly [`enumerate_one_edit_candidates`] followed by
+/// [`CorrectSubNotIndel::decide`]. The [`OffsetCandidates`] output is a read-free
+/// value, serialized onto the shunt record for `RESCUE_SHUNTED_READS`.
+pub(crate) fn enumerate_offsets(
+    read: &ReadPair,
+    which_read: WhichRead,
+    len: Option<usize>,
+    offset_range: RangeInclusive<usize>,
+    whitelist: &Whitelist,
+) -> Vec<OffsetCandidates> {
+    offset_range
+        .filter_map(|offset| {
+            let range = RpRange::new(which_read, offset, len);
+            let seq = read.get_range(range, ReadPart::Seq)?;
+            let observed = BarcodeSegment::with_sequence(seq, BarcodeSegmentState::Invalid);
+            let candidates = enumerate_one_edit_candidates(whitelist, observed.sequence());
+            Some(OffsetCandidates {
+                range,
+                observed,
+                candidates,
+            })
+        })
+        .collect()
+}
+
+/// Apply the count prior to a [`enumerate_offsets`] candidate set and select the
+/// corrected probe segment — the *decide* half of the VMB probe correction.
+///
+/// Decides each offset via [`CorrectSubNotIndel::decide`] (dropping offsets with
+/// no whitelist neighbour), coalesces consecutive surviving corrections that
+/// resolve to the same sequence (preferring the substitution over the indel
+/// correction), and takes at most one — flagging the first as `InvalidAmbiguous`
+/// when several survive. Returns `None` when no offset corrects.
+pub(crate) fn decide_offsets(
+    offsets: &[OffsetCandidates],
+    bc_counts: &SimpleHistogram<BcSegSeq>,
+) -> Option<(RpRange, BarcodeSegment)> {
+    #[allow(clippy::enum_glob_use)]
+    use BarcodeSegmentState::*;
+
+    let corrections = offsets
+        .iter()
+        .filter_map(|oc| {
+            let (segment, dist) =
+                CorrectSubNotIndel::decide(oc.observed, &oc.candidates, bc_counts)?;
+            assert_eq!(dist, 1);
+            Some((oc.range, segment))
+        })
+        .coalesce(|x, y| {
+            // Merge consecutive surviving corrections that resolve to the same
+            // barcode sequence, preferring the substitution over the indel correction.
+            if x.1.content != y.1.content {
+                return Err((x, y));
+            }
+            Ok(match (x.1.state, y.1.state) {
+                (InvalidAmbiguous, InvalidAmbiguous)
+                | (ValidAfterCorrection, ValidAfterCorrection | InvalidIndel)
+                | (InvalidIndel, InvalidIndel) => x,
+                (InvalidIndel, ValidAfterCorrection) => y,
+                (
+                    NotChecked
+                    | ValidBeforeCorrection
+                    | Invalid
+                    | InvalidAmbiguous
+                    | InvalidStructure,
+                    _,
+                )
+                | (
+                    _,
+                    NotChecked
+                    | ValidBeforeCorrection
+                    | Invalid
+                    | InvalidAmbiguous
+                    | InvalidStructure,
+                ) => {
+                    unreachable!("Unexpected barcode state: {x:?} {y:?}")
+                }
+            })
+        });
+
+    match corrections.at_most_one() {
+        // No matches
+        Ok(None) => None,
+        // One match
+        Ok(Some(correction)) => Some(correction),
+        // Multiple matches: return the position of the first, but flag ambiguous.
+        Err(mut iter) => {
+            let (corrected_range, corrected_seg) = iter.next().unwrap();
+            Some((
+                corrected_range,
+                BarcodeSegment {
+                    content: corrected_seg.content,
+                    state: InvalidAmbiguous,
+                },
+            ))
+        }
+    }
+}
+
+/// Produce the final probe segment from a [`decide_offsets`] result.
+///
+/// A `ValidAfterCorrection` correction carries the corrected whitelist sequence
+/// verbatim. An `InvalidIndel`/`InvalidAmbiguous` correction keeps the raw
+/// observed sequence at the winning offset — recovered from that offset's
+/// `observed` segment, which is exactly the read's bytes at `range`. So the inline
+/// path (which has the read) and `RESCUE_SHUNTED_READS` (which has only the
+/// serialized offsets) produce an identical segment.
+pub(crate) fn finalize_probe_segment(
+    offsets: &[OffsetCandidates],
+    range: RpRange,
+    seg: BarcodeSegment,
+) -> BarcodeSegment {
+    #[allow(clippy::enum_glob_use)]
+    use BarcodeSegmentState::*;
+    match seg.state {
+        ValidAfterCorrection => seg,
+        InvalidIndel | InvalidAmbiguous => {
+            let content = offsets
+                .iter()
+                .find(|oc| oc.range == range)
+                .expect("winning offset is one of the enumerated offsets")
+                .observed
+                .content;
+            BarcodeSegment {
+                content,
+                state: seg.state,
+            }
+        }
+        NotChecked | ValidBeforeCorrection | Invalid | InvalidStructure => {
+            unreachable!("Unexpected barcode state: {:?}", seg.state)
+        }
+    }
 }
 
 #[make_mro(volatile = strict)]
@@ -545,7 +704,7 @@ impl MartianStage for BarcodeCorrection {
                 rover.make_path(format!("{lib_type}_sorted_barcode_counts"))
             })?;
 
-        let invalid_barcode_counts = write_sorted_count_file_from_histogram(
+        let invalid_barcode_counts = write_sorted_counts_from_ordered_histogram(
             &bc_counts_invalid,
             &rover.make_path::<PathBuf>("invalid_barcode_counts"),
         )?;
@@ -580,56 +739,7 @@ impl MartianStage for BarcodeCorrection {
             metrics.merge(chunk_out.chunk_summary.read()?);
         }
 
-        // VDJ prefix is lowercase for these metrics.
-        let metrics: TxHashMap<_, _> = metrics
-            .0
-            .into_iter()
-            .map(|(lib_type, v)| {
-                if lib_type.is_vdj() {
-                    (Some("vdj"), v)
-                } else {
-                    (lib_type.as_metric_prefix_static(), v)
-                }
-            })
-            .collect();
-
-        // FIXME: streaming this collection from disk twice isn't ideal, but its
-        // awkward to try to avoid.
-        let barcode_diversity_metrics: TxHashMap<_, _> = corrected_barcode_counts
-            .iter_each_lib()?
-            .into_iter()
-            .map(|(lib_type, bc_counts)| {
-                let mut barcodes_detected: usize = 0;
-
-                // Count the number of elements in the iterator while computing
-                // effective diversity.
-                let effective_barcode_diversity = bc_counts.process_results(|iter| {
-                    effective_diversity(iter.map(|(_bc, count)| {
-                        barcodes_detected += 1;
-                        count as f64
-                    }))
-                })?;
-
-                let key = if lib_type.is_vdj() {
-                    None
-                } else {
-                    lib_type.as_metric_prefix_static()
-                };
-                anyhow::Ok((
-                    key,
-                    BarcodeDiversityMetrics {
-                        barcodes_detected,
-                        effective_barcode_diversity,
-                    },
-                ))
-            })
-            .try_collect()?;
-
-        let summary = MetricsFile::from_reporter(
-            &rover,
-            "summary",
-            &(metrics.to_json_reporter() + barcode_diversity_metrics.to_json_reporter()),
-        )?;
+        let summary = build_correction_summary(&rover, metrics, &corrected_barcode_counts)?;
 
         let invalid_barcode_counts = merge_invalid_barcode_counts(&chunk_outs, &rover)?;
 
@@ -670,4 +780,211 @@ fn merge_invalid_barcode_counts(
     }
     writer.finish()?;
     Ok(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use barcode::EditType;
+    use fastq::Record;
+    use fastq_set::{ReadHeader, ReadPair};
+    use metric::TxHashSet;
+
+    fn plain_whitelist(seqs: &[&[u8]]) -> Whitelist {
+        let mut wl = TxHashSet::default();
+        for s in seqs {
+            wl.insert(BcSegSeq::from_bytes(s));
+        }
+        Whitelist::Plain(wl)
+    }
+
+    /// Build a single-end `ReadPair` whose R1 carries `r1`.
+    fn read_with_r1(r1: &[u8]) -> ReadPair {
+        struct Rec<'a> {
+            seq: &'a [u8],
+        }
+        impl Record for Rec<'_> {
+            fn seq(&self) -> &[u8] {
+                self.seq
+            }
+            fn head(&self) -> &[u8] {
+                &b"h"[..]
+            }
+            fn qual(&self) -> &[u8] {
+                // Uniform high quality; enumerate_offsets reads only the sequence.
+                self.seq
+            }
+            fn write<W: std::io::Write>(&self, _: &mut W) -> std::io::Result<usize> {
+                unimplemented!()
+            }
+        }
+        ReadPair::new(
+            [Some(Rec { seq: r1 }), None, None, None],
+            ReadHeader::KeepId,
+        )
+    }
+
+    fn seg(seq: &[u8], state: BarcodeSegmentState) -> BarcodeSegment {
+        BarcodeSegment::with_sequence(seq, state)
+    }
+
+    /// enumerate_offsets + decide_offsets compose to the count-based correction:
+    /// a probe one substitution off a whitelist entry corrects to it, and offsets
+    /// whose window runs off the read are skipped.
+    #[test]
+    fn enumerate_then_decide_corrects_single_offset() {
+        let wl = plain_whitelist(&[b"ACGTACGT"]);
+        // R1: "ACGTACGA" (last base A instead of T) → one substitution off.
+        let read = read_with_r1(b"ACGTACGA");
+        let counts = SimpleHistogram::default();
+
+        // Window [0, 1]: offset 0 is readable (len 8), offset 1 overruns → skipped.
+        let offsets = enumerate_offsets(&read, WhichRead::R1, Some(8), 0..=1, &wl);
+        assert_eq!(offsets.len(), 1, "offset 1 (len 8) overruns the read");
+        assert!(
+            offsets[0]
+                .candidates
+                .iter()
+                .any(|&(seq, edit)| seq == BcSegSeq::from_bytes(b"ACGTACGT")
+                    && edit == EditType::Substitution),
+            "the whitelist neighbour must be enumerated as a substitution",
+        );
+
+        let (range, segment) = decide_offsets(&offsets, &counts).expect("a correction");
+        assert_eq!(range, RpRange::new(WhichRead::R1, 0, Some(8)));
+        assert_eq!(segment.state, BarcodeSegmentState::ValidAfterCorrection);
+        assert_eq!(segment.sequence(), &BcSegSeq::from_bytes(b"ACGTACGT"));
+    }
+
+    /// Consecutive corrections resolving to the *same* sequence coalesce into
+    /// one, keeping the substitution correction over the indel correction.
+    #[test]
+    fn decide_offsets_coalesces_substitution_over_indel() {
+        let counts = SimpleHistogram::default();
+        let x = BcSegSeq::from_bytes(b"ACGTACGT");
+        let observed = seg(b"ACGTACGA", BarcodeSegmentState::Invalid);
+        let offsets = vec![
+            OffsetCandidates {
+                range: RpRange::new(WhichRead::R1, 0, Some(8)),
+                observed,
+                candidates: vec![(x, EditType::Substitution)],
+            },
+            OffsetCandidates {
+                range: RpRange::new(WhichRead::R1, 1, Some(8)),
+                observed,
+                candidates: vec![(x, EditType::Deletion)],
+            },
+        ];
+        let (range, segment) = decide_offsets(&offsets, &counts).expect("a correction");
+        // The substitution offset (0) wins the coalesce.
+        assert_eq!(range, RpRange::new(WhichRead::R1, 0, Some(8)));
+        assert_eq!(segment.state, BarcodeSegmentState::ValidAfterCorrection);
+        assert_eq!(segment.sequence(), &BcSegSeq::from_bytes(b"ACGTACGT"));
+    }
+
+    /// The substitution-over-indel preference is order-independent: when the
+    /// indel correction comes first, the later substitution still wins the
+    /// coalesce (the non-symmetric `(InvalidIndel, ValidAfterCorrection) => y`
+    /// arm), and the result carries the substitution offset's range.
+    #[test]
+    fn decide_offsets_coalesce_prefers_substitution_when_indel_comes_first() {
+        let counts = SimpleHistogram::default();
+        let x = BcSegSeq::from_bytes(b"ACGTACGT");
+        let observed = seg(b"ACGTACGA", BarcodeSegmentState::Invalid);
+        let offsets = vec![
+            OffsetCandidates {
+                range: RpRange::new(WhichRead::R1, 0, Some(8)),
+                observed,
+                candidates: vec![(x, EditType::Deletion)],
+            },
+            OffsetCandidates {
+                range: RpRange::new(WhichRead::R1, 1, Some(8)),
+                observed,
+                candidates: vec![(x, EditType::Substitution)],
+            },
+        ];
+        let (range, segment) = decide_offsets(&offsets, &counts).expect("a correction");
+        // The substitution offset (1) wins even though the indel offset (0) is first.
+        assert_eq!(range, RpRange::new(WhichRead::R1, 1, Some(8)));
+        assert_eq!(segment.state, BarcodeSegmentState::ValidAfterCorrection);
+        assert_eq!(segment.sequence(), &BcSegSeq::from_bytes(b"ACGTACGT"));
+    }
+
+    /// When distinct-sequence corrections survive at more than one offset, the
+    /// result is flagged `InvalidAmbiguous` at the first offset's position.
+    #[test]
+    fn decide_offsets_flags_ambiguous_when_multiple_survive() {
+        let counts = SimpleHistogram::default();
+        let observed = seg(b"ACGTACGA", BarcodeSegmentState::Invalid);
+        let offsets = vec![
+            OffsetCandidates {
+                range: RpRange::new(WhichRead::R1, 0, Some(8)),
+                observed,
+                candidates: vec![(BcSegSeq::from_bytes(b"ACGTACGT"), EditType::Substitution)],
+            },
+            OffsetCandidates {
+                range: RpRange::new(WhichRead::R1, 1, Some(8)),
+                observed,
+                candidates: vec![(BcSegSeq::from_bytes(b"TTTTTTTT"), EditType::Substitution)],
+            },
+        ];
+        let (range, segment) = decide_offsets(&offsets, &counts).expect("an ambiguous correction");
+        assert_eq!(range, RpRange::new(WhichRead::R1, 0, Some(8)));
+        assert_eq!(segment.state, BarcodeSegmentState::InvalidAmbiguous);
+    }
+
+    /// No whitelist neighbour at any offset ⇒ no correction.
+    #[test]
+    fn decide_offsets_returns_none_without_candidates() {
+        let counts = SimpleHistogram::default();
+        let offsets = vec![OffsetCandidates {
+            range: RpRange::new(WhichRead::R1, 0, Some(8)),
+            observed: seg(b"ACGTACGA", BarcodeSegmentState::Invalid),
+            candidates: vec![],
+        }];
+        assert!(decide_offsets(&offsets, &counts).is_none());
+    }
+
+    /// `finalize_probe_segment` passes a substitution correction through verbatim,
+    /// and rebuilds an indel/ambiguous correction from the winning offset's raw
+    /// observed sequence — so RESCUE_SHUNTED_READS (which has only the serialized
+    /// offsets) reconstructs the exact segment the inline path (which has the read)
+    /// produces.
+    #[test]
+    fn finalize_probe_segment_overrides_indel_ambiguous_with_raw_observed() {
+        let x = BcSegSeq::from_bytes(b"ACGTACGT");
+        let raw0 = seg(b"ACGTACGA", BarcodeSegmentState::Invalid);
+        let raw1 = seg(b"ACGTACGC", BarcodeSegmentState::Invalid);
+        let offsets = vec![
+            OffsetCandidates {
+                range: RpRange::new(WhichRead::R1, 0, Some(8)),
+                observed: raw0,
+                candidates: vec![(x, EditType::Substitution)],
+            },
+            OffsetCandidates {
+                range: RpRange::new(WhichRead::R1, 1, Some(8)),
+                observed: raw1,
+                candidates: vec![(x, EditType::Deletion)],
+            },
+        ];
+
+        // ValidAfterCorrection carries the corrected whitelist sequence verbatim.
+        let valid = seg(b"ACGTACGT", BarcodeSegmentState::ValidAfterCorrection);
+        assert_eq!(
+            finalize_probe_segment(&offsets, RpRange::new(WhichRead::R1, 0, Some(8)), valid),
+            valid,
+        );
+
+        // An indel correction keeps the raw observed sequence at the winning offset.
+        let indel = seg(b"ACGTACGT", BarcodeSegmentState::InvalidIndel);
+        let out = finalize_probe_segment(&offsets, RpRange::new(WhichRead::R1, 1, Some(8)), indel);
+        assert_eq!(out.state, BarcodeSegmentState::InvalidIndel);
+        assert_eq!(out.sequence(), &BcSegSeq::from_bytes(b"ACGTACGC"));
+
+        // An ambiguous correction is overridden the same way, from its offset.
+        let amb = seg(b"ACGTACGT", BarcodeSegmentState::InvalidAmbiguous);
+        let out = finalize_probe_segment(&offsets, RpRange::new(WhichRead::R1, 0, Some(8)), amb);
+        assert_eq!(out.state, BarcodeSegmentState::InvalidAmbiguous);
+        assert_eq!(out.sequence(), &BcSegSeq::from_bytes(b"ACGTACGA"));
+    }
 }

@@ -1,5 +1,4 @@
 //! Martian stage EXPECT_SINGLE_BARCODE_WHITELIST
-#![deny(missing_docs)]
 
 use anyhow::{Result, ensure};
 use martian::prelude::*;

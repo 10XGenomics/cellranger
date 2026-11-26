@@ -1,13 +1,12 @@
 // Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 use super::align_to_vdj_ref::align_to_vdj_ref;
 use super::defs::{ExactClonotype, Junction};
 use super::opt_d::{jflank, opt_d};
 use bio::alignment::AlignmentOperation::{Del, Ins, Subst};
-use enclone_proto::types::DonorReferenceItem;
+use enclone_proto::DonorReferenceItem;
 use rayon::prelude::*;
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 
 // This is largely copied from align_n.
 
@@ -63,11 +62,6 @@ pub(crate) fn heavy_complexity(
                     refdata,
                     dref,
                     &mut ds,
-                    JSCORE_MATCH,
-                    JSCORE_MISMATCH,
-                    JSCORE_GAP_OPEN,
-                    JSCORE_GAP_EXTEND,
-                    JSCORE_BITS_MULTIPLIER,
                     ex.share[r].v_ref_id_donor,
                 );
                 let mut opt = Vec::new();
@@ -106,20 +100,8 @@ pub(crate) fn heavy_complexity(
                 }
                 let seq = &seq[seq_start as usize..seq_end];
                 let jref = &jref[..jend];
-                let (ops, _score) = align_to_vdj_ref(
-                    seq,
-                    vref,
-                    &drefx,
-                    &d2ref,
-                    jref,
-                    &drefname,
-                    true,
-                    JSCORE_MATCH,
-                    JSCORE_MISMATCH,
-                    JSCORE_GAP_OPEN,
-                    JSCORE_GAP_EXTEND,
-                    JSCORE_BITS_MULTIPLIER,
-                );
+                let (ops, _score) =
+                    align_to_vdj_ref(seq, vref, &drefx, &d2ref, jref, &drefname, true);
                 let mut hcomp = 0;
                 for i in 0..ops.len() {
                     if (ops[i] == Subst)
@@ -135,9 +117,3 @@ pub(crate) fn heavy_complexity(
     });
     results.into_iter().map(|ri| ri.1).collect()
 }
-
-const JSCORE_MATCH: i32 = 20;
-const JSCORE_MISMATCH: i32 = -20;
-const JSCORE_BITS_MULTIPLIER: f64 = 2.2;
-const JSCORE_GAP_OPEN: i32 = -120;
-const JSCORE_GAP_EXTEND: i32 = -20;

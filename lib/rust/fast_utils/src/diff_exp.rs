@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use anyhow::{Context, Result};
 use diff_exp::diff_exp::{DiffExpResult, SSeqParams, sseq_de_from_sums, sseq_params_from_moments};
 use diff_exp::stat::Statistics;
@@ -63,7 +61,11 @@ fn extract_pyarray<'a, T: Element + 'a>(
     py: &Bound<'a, PyAny>,
     attr: &'static str,
 ) -> Result<PyReadonlyArray1<'a, T>> {
-    py.getattr(attr).expect(attr).extract().context(attr)
+    let obj = py.getattr(attr).expect(attr);
+    Ok(obj
+        .cast()
+        .map(PyArrayMethods::readonly)
+        .map_err(PyErr::from)?)
 }
 
 /// Transmute a &[i32] to a &[u32] and validate that all elements are positive.
@@ -137,7 +139,7 @@ pub(super) fn sseq_differential_expression_o3<'a>(
     let converted_matrix = convert_matrix(py, matrix);
     // converting _bool doesn't seem to work automatically,
     let use_g = sseq_params.get_item("use_g")?.expect("No use_g found.");
-    let new_use_g: Vec<bool> = use_g.downcast::<PyArray1<bool>>()?.to_vec()?;
+    let new_use_g: Vec<bool> = use_g.cast::<PyArray1<bool>>()?.to_vec()?;
     let params = SSeqParams {
         num_cells: sseq_params
             .get_item("N")
@@ -528,7 +530,7 @@ fn group_stats_from_arrays(
     pert_count_totals,
     zeta_quintile, big_count=None, threads=1
 ))]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(super) fn nb_de_from_stats_o3<'a>(
     py: Python<'a>,
     n_genes: usize,
@@ -681,10 +683,7 @@ mod batch_tests {
         let n_cells = 200usize;
         let mat = build_mat(n_genes, n_cells);
         let control: Vec<usize> = (0..120).collect();
-        let perturbations = vec![
-            (120..160).collect::<Vec<usize>>(),
-            (160..200).collect::<Vec<usize>>(),
-        ];
+        let perturbations = vec![(120..160).collect(), (160..200).collect()];
         let count_total = compute_count_total(&mat, &control, &perturbations);
 
         let pack = |gs: &GroupStats| -> GroupStats {

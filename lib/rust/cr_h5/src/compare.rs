@@ -1,4 +1,3 @@
-#![deny(missing_docs)]
 #![expect(dead_code)]
 
 use anyhow::{Context, Result};

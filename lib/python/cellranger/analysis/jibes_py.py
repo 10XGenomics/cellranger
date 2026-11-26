@@ -5,6 +5,7 @@
 before these classes were migrated to PyO3.  They are kept around to enable easier
 prototyping of model changes and because they are occasionally passed as pickles.
 """
+
 from __future__ import annotations
 
 import numpy as np
@@ -25,15 +26,14 @@ _MAX_K_LETS_TO_CONSIDER = 3
 class JibesModelPy:
     """A class that stores parameters and can simulate from a JIBES model."""
 
-    # pylint: disable=too-few-public-methods
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
         backgrounds: list[float],
-        foregrounds,
-        std_devs,
-        frequencies=None,
-        blank_prob=DEFAULT_BLANK_PROB,
-        n_gems=cellranger.feature.throughputs.N_G,
+        foregrounds,  # noqa: ANN001
+        std_devs,  # noqa: ANN001
+        frequencies=None,  # noqa: ANN001
+        blank_prob=DEFAULT_BLANK_PROB,  # noqa: ANN001
+        n_gems=cellranger.feature.throughputs.N_G,  # noqa: ANN001
     ):
         num_tags = len(backgrounds)
         assert len(backgrounds) == num_tags
@@ -52,11 +52,11 @@ class JibesModelPy:
         self.std_devs: np.ndarray[int, np.dtype[np.float64]] = np.array(std_devs)
         self.n_gems = n_gems
         if np.sum(np.isnan(self.B)) != 0:
-            raise ValueError("NaN Detected in Coefficient Matrix")
+            raise ValueError("NaN Detected in Coefficient Matrix")  # noqa: TRY003
         if np.sum(np.isnan(self.std_devs)):
-            raise ValueError("NaN Detected in Std. Devs.")
+            raise ValueError("NaN Detected in Std. Devs.")  # noqa: TRY003
 
-    def simulate(self, N):
+    def simulate(self, N):  # noqa: ANN001, ANN201
         """Simulate a set of observations given an input number of "observed" cells.
 
         :param N: How many cells would be recovered across all k-lets?
@@ -87,7 +87,7 @@ class JibesModelPy:
         data = JibesData(Y, list(alphabet[: self.num_tags]), None)
         return (data, x)
 
-    def foreground_as_vector(self):
+    def foreground_as_vector(self):  # noqa: ANN201
         """Return the diagonal matrix as a vector of the diagnoals instead."""
         return np.diag(self.foreground)
 
@@ -95,13 +95,13 @@ class JibesModelPy:
 class JibesEMPy:  # pylint: disable=too-many-instance-attributes
     """Class to perform EM fitting of JIBES model."""
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
         data: JibesData,
         model: JibesModelPy,
-        optimize_pop_freqs=False,
-        max_k_lets=_MAX_K_LETS_TO_CONSIDER,
-        n_gems=cellranger.feature.throughputs.N_G,
+        optimize_pop_freqs=False,  # noqa: ANN001
+        max_k_lets=_MAX_K_LETS_TO_CONSIDER,  # noqa: ANN001
+        n_gems=cellranger.feature.throughputs.N_G,  # noqa: ANN001
     ):
         """Fit a Joint Inference by Exploiting Stoichiometry.
 
@@ -147,7 +147,7 @@ class JibesEMPy:  # pylint: disable=too-many-instance-attributes
         self.model = model
         ones = np.ones((self.z, 1))
         self.X = np.hstack((ones, self.latent_states))
-        # pylint: disable=invalid-name
+
         self.data_full, self.X_full = self._reshape_for_regression()
         self.posterior = None
         self.LL = -np.inf
@@ -155,26 +155,26 @@ class JibesEMPy:  # pylint: disable=too-many-instance-attributes
         self.iterations = 0
 
     @property
-    def col_names(self):
+    def col_names(self):  # noqa: ANN201
         """Returns the names of the vector."""
         return self.data.column_names
 
     @property
-    def n(self):
+    def n(self):  # noqa: ANN201
         """Number of observed barcodes."""
         return self.data.counts.shape[0]
 
     @property
-    def z(self):
+    def z(self):  # noqa: ANN201
         """Number of latent states in the model."""
         return self.latent_states.shape[0]
 
     @property
-    def k(self):
+    def k(self):  # noqa: ANN201
         """Number of observations per data point."""
         return self.model.num_tags
 
-    def _calculate_latent_state_weights(self):
+    def _calculate_latent_state_weights(self):  # noqa: ANN202
         """Calculate the probabilities for each type of singlet or multiplet.
 
         Based on our poisson expectation.
@@ -197,17 +197,17 @@ class JibesEMPy:  # pylint: disable=too-many-instance-attributes
         comb_probs = np.zeros(z)
         comb_probs[0] = np.log(self.model.blank_freq)
         log_not_blank = np.log(1.0 - self.model.blank_freq)
-        for zi in range(1, z):  # pylint: disable=invalid-name
+        for zi in range(1, z):
             relevant_ps = np.nonzero(x[zi, :])
             cnts = x[zi, relevant_ps].flatten()
-            ps = pis[relevant_ps]  # pylint: disable=invalid-name
+            ps = pis[relevant_ps]
             p = np.sum(cnts * ps)
             # TODO: Investigate precision issues when multiplier is large
             multiplier = float(multinomial_comb(cnts))
             comb_probs[zi] = p + np.log(multiplier) + state[zi - 1] + log_not_blank
         return comb_probs
 
-    def _calculate_posterior_by_state(self):
+    def _calculate_posterior_by_state(self):  # noqa: ANN202
         # Critical bit for the E step
         mu = np.matmul(self.X, self.model.B)
         z_prior = self._calculate_latent_state_weights()
@@ -224,7 +224,7 @@ class JibesEMPy:  # pylint: disable=too-many-instance-attributes
         self.posterior = posterior / marginal
         self.LL = np.log(marginal).sum() + ll_max.sum()
 
-    def _maximize_parameters(self):
+    def _maximize_parameters(self):  # noqa: ANN202
         """Maximize the parameters by weighted regression."""
         # The M-step
         W = self.posterior.flatten()
@@ -233,7 +233,6 @@ class JibesEMPy:  # pylint: disable=too-many-instance-attributes
         new_backgrounds = np.zeros(self.k)
         for k in range(self.k):
             res_wls = sm.WLS(self.data_full[:, k], self.X_full[:, [0, k + 1]], weights=W).fit()
-            # pylint: disable=no-member
             residuals = res_wls.fittedvalues - np.squeeze(np.asarray(self.data_full[:, k]))
             # TODO: Ensure this is never 0
             var = np.sum(W * np.power(residuals, 2.0))
@@ -256,17 +255,15 @@ class JibesEMPy:  # pylint: disable=too-many-instance-attributes
             n_gems=self.n_gems,
         )
 
-    def _reshape_for_regression(self):
+    def _reshape_for_regression(self):  # noqa: ANN202
         # Make a new data matrix by replicating each row K times
-        to_cat = []
-        for i in range(self.n):
-            to_cat.append(np.repeat(i, self.z))
+        to_cat = [np.repeat(i, self.z) for i in range(self.n)]
         replicated_indices = np.concatenate(to_cat)
         data_new = self.data.counts[replicated_indices, :]
-        X_full = np.tile(self.X, (self.n, 1))  # pylint: disable=invalid-name
+        X_full = np.tile(self.X, (self.n, 1))  # noqa: N806
         return (data_new, X_full)
 
-    def one_EM_step(self):  # pylint: disable=invalid-name
+    def one_EM_step(self):  # noqa: ANN201, N802
         """Perform one step of the EM algorithm.
 
         :returns The current LL of the model.
@@ -281,8 +278,11 @@ class JibesEMPy:  # pylint: disable=too-many-instance-attributes
         return self.LL
 
     # Note these default parameters are mirrored in rust code and should be updated at the same time
-    def perform_EM(  # pylint: disable=invalid-name
-        self, max_reps=50000, abs_tol=1e-2, rel_tol=1e-7
+    def perform_EM(  # noqa: ANN201, N802
+        self,
+        max_reps=50000,  # noqa: ANN001
+        abs_tol=1e-2,  # noqa: ANN001
+        rel_tol=1e-7,  # noqa: ANN001
     ):
         """Run the EM algorithm.
 
@@ -310,13 +310,17 @@ class JibesEMPy:  # pylint: disable=too-many-instance-attributes
             last_ll = self.LL
         return self.LL
 
-    def get_snr_dictionary(self):
+    def get_snr_dictionary(self):  # noqa: ANN201
         """Get a dictionary of "snr_TAG_NAME": snr_value.
 
         Returns:
             dict: Dictionary intended for json output
         """
         if not self.converged:
-            raise ArithmeticError("Model must converge before SNRs can be reported.")
+            raise ArithmeticError(  # noqa: TRY003
+                "Model must converge before SNRs can be reported."
+            )
         snrs = self.model.foreground / self.model.std_devs
-        return {"snr_" + ensure_str(x): y for x, y in zip(self.data.column_names, snrs)}
+        return {
+            "snr_" + ensure_str(x): y for x, y in zip(self.data.column_names, snrs, strict=False)
+        }

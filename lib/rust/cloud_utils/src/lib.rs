@@ -1,7 +1,7 @@
 //! Module for supporting pipeline - 10x Cloud Analysis interaction.
 #![deny(missing_docs)]
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use std::env;
 use std::path::Path;
 
@@ -25,8 +25,9 @@ pub fn default_token_path() -> Result<String> {
     let homedir = env::var("HOME")?;
     let credentials_path = format!("{homedir}/.config/txg/credentials");
     let credentials_path_obj = Path::new(credentials_path.as_str());
-    if !credentials_path_obj.exists() {
-        return Err(anyhow::anyhow!("Default credentials file not found."));
-    }
+    ensure!(
+        credentials_path_obj.exists(),
+        "Default credentials file not found."
+    );
     Ok(credentials_path)
 }

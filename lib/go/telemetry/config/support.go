@@ -78,14 +78,24 @@ func (sm SortedMetricMap) MarshalJSON() ([]byte, error) {
 	return marshalSorted(sm)
 }
 
+// Key returns the key under which the metric is stored in a
+// SortedMetricMap: its name, qualified by its object if it has one.
+func (m *Metric) Key() string {
+	if m.Object == "" {
+		return m.Name
+	}
+	return m.Object + "/" + m.Name
+}
+
 // Add adds a metric to the map.  It returns true
 // if the metric was added, or false if a metric
-// with that name was already present.
+// with that name (within the same object) was already present.
 func (sm SortedMetricMap) Add(m *Metric) bool {
-	if om := sm[m.Name]; om != nil {
+	key := m.Key()
+	if om := sm[key]; om != nil {
 		return false
 	}
-	sm[m.Name] = m
+	sm[key] = m
 	return true
 }
 

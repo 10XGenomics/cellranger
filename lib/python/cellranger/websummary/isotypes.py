@@ -1,8 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2023 10X Genomics, Inc. All rights reserved.
 #
 """Code to produce isotype control plots for the websummary."""
+
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -237,7 +236,7 @@ def get_ab_ab_correlation_matrix(
     return raw_cross_corr, filtered_cross_corr, order_list
 
 
-def gex_fbc_correlation_matrix(matrix: cr_matrix.CountMatrix):
+def gex_fbc_correlation_matrix(matrix: cr_matrix.CountMatrix):  # noqa: ANN201
     """Compute the correlation matrix between gene expression and FBC features from SingleGenomeAnalysis data.
 
     Parameters:
@@ -298,7 +297,7 @@ def gex_fbc_correlation_matrix(matrix: cr_matrix.CountMatrix):
     return cross_corr
 
 
-def fbc_isotype_correlation(
+def fbc_isotype_correlation(  # noqa: ANN201
     matrix: cr_matrix.CountMatrix, filtered_barcodes: list, log_transform: bool
 ):
     """Calculates the correlation between counts of barcodes expressing isotype controls non-isotype controls.
@@ -356,7 +355,7 @@ def fbc_isotype_correlation(
     return isotype_antibody_counts_df
 
 
-def make_gex_fbc_correlation_heatmap(matrix: cr_matrix.CountMatrix):
+def make_gex_fbc_correlation_heatmap(matrix: cr_matrix.CountMatrix):  # noqa: ANN201
     """Create a heatmap showing the Pearson correlation counts from gene expression features and antibody features.
 
     Parameters:
@@ -392,7 +391,7 @@ def make_gex_fbc_correlation_heatmap(matrix: cr_matrix.CountMatrix):
     return corr_plot_data
 
 
-def make_ab_ab_correlation_heatmap(
+def make_ab_ab_correlation_heatmap(  # noqa: ANN201
     raw_matrix: cr_matrix.CountMatrix,
     filtered_matrix: cr_matrix.CountMatrix,
 ):
@@ -409,7 +408,7 @@ def make_ab_ab_correlation_heatmap(
     raw_corr_mat, filtered_corr_mat, order_list = get_ab_ab_correlation_matrix(
         raw_matrix, filtered_matrix
     )
-    merged_corr = pd.merge(
+    merged_corr = pd.merge(  # noqa: PD015
         raw_corr_mat,
         filtered_corr_mat,
         how="inner",
@@ -470,7 +469,7 @@ def make_ab_ab_correlation_heatmap(
 
 
 # need to use the raw matrix
-def make_fbc_isotype_correlation_scatter(
+def make_fbc_isotype_correlation_scatter(  # noqa: ANN201
     raw_matrix: cr_matrix.CountMatrix,
     filtered_barcodes: list,
     log_transform: bool = False,

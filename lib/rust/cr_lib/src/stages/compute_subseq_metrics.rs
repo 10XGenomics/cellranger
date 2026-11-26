@@ -1,13 +1,14 @@
 //! Martian stage COMPUTE_SUBSEQ_METRICS
 //!
 //! Compute distinct-subsequence metrics over cell-associated gel-bead barcodes.
-#![deny(missing_docs)]
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, ensure};
 use barcode::{BcSegSeq, WhitelistSpec};
-use cr_types::LibraryType;
-use cr_types::chemistry::{BarcodeReadComponent, ChemistryDef, ChemistryDefs, ChemistryDefsExt};
-use cr_types::filtered_barcodes::{FilteredBarcodesCsv, read_filtered_barcodes_set};
+use cr_types::{
+    BarcodeReadComponent, ChemistryDef, ChemistryDefs, ChemistryDefsExt, FilteredBarcodesCsv,
+    LibraryType, read_filtered_barcodes_set,
+};
+use itertools::Itertools;
 use martian::{MartianMain, MartianRover};
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::FileTypeWrite;
@@ -20,6 +21,7 @@ use std::ops::Range;
 struct SubseqRegion {
     /// Region index (0 or 1) used in metric names
     index: usize,
+
     /// Half-open byte range within the gel-bead barcode sequence.
     range: Range<usize>,
 }
@@ -96,7 +98,7 @@ pub struct SubseqMetrics {
 /// Martian stage COMPUTE_SUBSEQ_METRICS.
 pub struct ComputeSubseqMetrics;
 
-#[make_mro(mem_gb = 2, volatile = strict)]
+#[make_mro(volatile = strict)]
 impl MartianMain for ComputeSubseqMetrics {
     type StageInputs = ComputeSubseqMetricsStageInputs;
     type StageOutputs = ComputeSubseqMetricsStageOutputs;
@@ -108,13 +110,19 @@ impl MartianMain for ComputeSubseqMetrics {
             // If Chemistry lacks a gel-bead barcode, set `SubseqMetrics` values to zeroes.
             None => SubseqMetrics::zeros(),
             Some(gel_bead) => {
-                let ocm_id_rel_range =
-                    ocm_id_relative_range(gel_bead, args.chemistry_defs.overhang_read_barcode());
+                let ocm_barcode_range = args.chemistry_defs.is_ocm().then(|| {
+                    args.chemistry_defs
+                        .values()
+                        .map(ChemistryDef::sample_barcode_range)
+                        .dedup()
+                        .exactly_one()
+                        .unwrap()
+                });
                 let regions = subseq_regions(gel_bead);
                 validate_regions(&regions, gel_bead.length())?;
                 let stats = compute_metrics(
                     gel_bead,
-                    ocm_id_rel_range.as_ref(),
+                    ocm_barcode_range.as_ref(),
                     &regions,
                     &args.filtered_barcodes,
                 )?;
@@ -165,105 +173,101 @@ fn select_chemistry_def(defs: &ChemistryDefs) -> Result<&ChemistryDef> {
     if let Some(gex) = defs.get(&LibraryType::Gex) {
         return Ok(gex);
     }
+    use barcode::BarcodeConstruct;
     let mut reference_whitelist = None;
     for chem in defs.values() {
-        let Some(gel_bead) = chem.barcode_construct().option_gel_bead() else {
-            bail!("COMPUTE_SUBSEQ_METRICS: all chemistry definitions must have gel-bead barcodes");
-        };
+        if matches!(
+            chem.barcode_construct(),
+            BarcodeConstruct::SegmentedGelBeadAndSample(_)
+        ) {
+            continue;
+        }
+        let gel_bead = chem
+            .barcode_construct()
+            .option_gel_bead()
+            .context("all chemistry definitions must have gel-bead barcodes")?;
         let wl = gel_bead.whitelist();
         match &reference_whitelist {
             None => reference_whitelist = Some(wl.clone()),
             Some(ref_wl) => {
-                if wl != ref_wl {
-                    bail!(
-                        "COMPUTE_SUBSEQ_METRICS: chemistry definitions have \
-                         inconsistent gel-bead whitelists"
-                    );
-                }
+                ensure!(
+                    wl == ref_wl,
+                    "chemistry definitions have inconsistent gel-bead whitelists"
+                );
             }
         }
     }
     defs.values()
         .next()
-        .ok_or_else(|| anyhow::anyhow!("COMPUTE_SUBSEQ_METRICS: no chemistry definitions provided"))
+        .context("no chemistry definitions provided")
 }
 
 /// Return the gel-bead barcode component for a chemistry that exposes one, else None.
+/// Returns None for chemistries with multiple segmented gel-bead components (e.g.
+/// CombinatorialMultiplexingV1), which have no single unique gel-bead barcode to analyze.
 fn gel_bead_component(chem: &ChemistryDef) -> Option<&BarcodeReadComponent> {
-    chem.barcode_construct().option_gel_bead()
-}
-
-/// If the OCM-ID barcode is within the gel-bead barcode, return its
-/// position relative to the start of the gel-bead sequence (else `None`).
-fn ocm_id_relative_range(
-    gel_bead: &BarcodeReadComponent,
-    ocm_id: Option<&BarcodeReadComponent>,
-) -> Option<Range<usize>> {
-    let ocm_id = ocm_id?;
-    if ocm_id.rprange().read() != gel_bead.rprange().read() {
-        return None;
+    use barcode::BarcodeConstruct;
+    match chem.barcode_construct() {
+        BarcodeConstruct::SegmentedGelBeadAndSample(_) => None,
+        _ => chem.barcode_construct().option_gel_bead(),
     }
-    let gb_start = gel_bead.offset();
-    let gb_end = gb_start + gel_bead.length();
-    let ocm_start = ocm_id.offset();
-    let ocm_end = ocm_start + ocm_id.length();
-    if ocm_start < gb_start || ocm_end > gb_end {
-        return None;
-    }
-    Some((ocm_start - gb_start)..(ocm_end - gb_start))
 }
 
 /// Validate that the configured regions have unique 0/1 indices, are
 /// inside the gel-bead barcode, are pairwise non-overlapping, and
 /// jointly span the full-length gel-bead barcode without gaps.
 fn validate_regions(regions: &[SubseqRegion], gel_bead_len: usize) -> Result<()> {
-    if regions.is_empty() {
-        bail!("no subseq regions configured for gel-bead length {gel_bead_len}");
-    }
+    ensure!(
+        !regions.is_empty(),
+        "no subseq regions configured for gel-bead length {gel_bead_len}"
+    );
+
     let mut seen = TxHashSet::default();
     for r in regions {
-        if r.range.end > gel_bead_len || r.range.start >= r.range.end {
-            bail!(
-                "subseq region {} ({:?}) does not fit gel-bead length {}",
-                r.index,
-                r.range,
-                gel_bead_len
-            );
-        }
-        if r.index > 1 {
-            bail!(
-                "subseq region index {} not supported (must be 0 or 1)",
-                r.index,
-            );
-        }
-        if !seen.insert(r.index) {
-            bail!("duplicate subseq region index {}", r.index);
-        }
+        ensure!(
+            r.range.end <= gel_bead_len && r.range.start < r.range.end,
+            "subseq region {} ({:?}) does not fit gel-bead length {}",
+            r.index,
+            r.range,
+            gel_bead_len
+        );
+        ensure!(
+            r.index <= 1,
+            "subseq region index {} not supported (must be 0 or 1)",
+            r.index,
+        );
+        ensure!(
+            seen.insert(r.index),
+            "duplicate subseq region index {}",
+            r.index
+        );
     }
+
     let mut sorted: Vec<_> = regions.iter().collect();
     sorted.sort_by_key(|r| r.range.start);
-    if sorted[0].range.start != 0 {
-        bail!(
-            "subseq regions do not start at 0 (first start: {})",
-            sorted[0].range.start
+    ensure!(
+        sorted[0].range.start == 0,
+        "subseq regions do not start at 0 (first start: {})",
+        sorted[0].range.start
+    );
+    ensure!(
+        sorted.last().unwrap().range.end == gel_bead_len,
+        "subseq regions do not span gel-bead length {} (last end: {})",
+        gel_bead_len,
+        sorted.last().unwrap().range.end
+    );
+
+    for &[
+        SubseqRegion { range: left, .. },
+        SubseqRegion { range: right, .. },
+    ] in sorted.array_windows()
+    {
+        ensure!(
+            left.end == right.start,
+            "subseq regions are not contiguous: {left:?} -> {right:?}",
         );
     }
-    if sorted.last().unwrap().range.end != gel_bead_len {
-        bail!(
-            "subseq regions do not span gel-bead length {} (last end: {})",
-            gel_bead_len,
-            sorted.last().unwrap().range.end
-        );
-    }
-    for pair in sorted.windows(2) {
-        if pair[0].range.end != pair[1].range.start {
-            bail!(
-                "subseq regions are not contiguous: {:?} -> {:?}",
-                pair[0].range,
-                pair[1].range
-            );
-        }
-    }
+
     Ok(())
 }
 
@@ -336,7 +340,7 @@ const LOGP_FLOOR: f64 = -300.0;
 /// then compute the per-region metrics.
 fn compute_metrics(
     gel_bead: &BarcodeReadComponent,
-    ocm_id_rel_range: Option<&Range<usize>>,
+    ocm_barcode_range: Option<&Range<usize>>,
     regions: &[SubseqRegion],
     filtered_barcodes: &FilteredBarcodesCsv,
 ) -> Result<StageStats> {
@@ -358,24 +362,20 @@ fn compute_metrics(
     for entry in wl_source.iter()? {
         let (seq, trans, _id) = entry?;
         let canonical = if use_translation {
-            trans.ok_or_else(|| {
-                anyhow::anyhow!(
-                    "translation whitelist entry is missing the translated sequence column"
-                )
-            })?
+            trans
+                .context("translation whitelist entry is missing the translated sequence column")?
         } else {
             seq
         };
         let bytes = canonical.seq();
-        if bytes.len() != gel_bead.length() {
-            bail!(
-                "whitelist row has unexpected length {}, expected gel-bead \
-                 length {} (whitelist + chemistry def out of sync)",
-                bytes.len(),
-                gel_bead.length(),
-            );
-        }
-        let ocm_id = ocm_id_key(bytes, ocm_id_rel_range);
+        ensure!(
+            bytes.len() == gel_bead.length(),
+            "whitelist row has unexpected length {}, expected gel-bead \
+             length {} (whitelist + chemistry def out of sync)",
+            bytes.len(),
+            gel_bead.length(),
+        );
+        let ocm_id = ocm_id_key(bytes, ocm_barcode_range);
         *wl_total.entry(ocm_id).or_default() += 1;
         for (region, counts) in regions.iter().zip(wl_counts.iter_mut()) {
             let slice = BcSegSeq::from_bytes(&bytes[region.range.clone()]);
@@ -392,18 +392,16 @@ fn compute_metrics(
 
     for bc in &cells {
         let bytes = bc.sequence_bytes();
-        if bytes.len() < gel_bead.length() {
-            bail!(
-                "cell barcode {} has unexpected length {}, expected at least \
-                 gel-bead length {} (filtered barcodes + chemistry def out of sync)",
-                bc,
-                bytes.len(),
-                gel_bead.length(),
-            );
-        }
+        ensure!(
+            bytes.len() >= gel_bead.length(),
+            "cell barcode {bc} has unexpected length {}, expected at least \
+             gel-bead length {} (filtered barcodes + chemistry def out of sync)",
+            bytes.len(),
+            gel_bead.length(),
+        );
         // Truncate to gel-bead portion of full barcode sequence
         let bytes = &bytes[..gel_bead.length()];
-        let ocm_id = ocm_id_key(bytes, ocm_id_rel_range);
+        let ocm_id = ocm_id_key(bytes, ocm_barcode_range);
         *cells_per_ocm_id.entry(ocm_id).or_default() += 1;
         for (region, per_ocm) in regions.iter().zip(observed.iter_mut()) {
             let slice = BcSegSeq::from_bytes(&bytes[region.range.clone()]);
@@ -479,8 +477,8 @@ fn compute_metrics(
 
 /// Extract the OCM-ID key (a slice of the gel-bead barcode) or the empty key
 /// when the chemistry has no OCM-ID inside the gel-bead.
-fn ocm_id_key(bytes: &[u8], ocm_id_rel_range: Option<&Range<usize>>) -> OcmIdKey {
-    match ocm_id_rel_range {
+fn ocm_id_key(bytes: &[u8], ocm_barcode_range: Option<&Range<usize>>) -> OcmIdKey {
+    match ocm_barcode_range {
         Some(r) => BcSegSeq::from_bytes(&bytes[r.clone()]),
         None => BcSegSeq::default(),
     }

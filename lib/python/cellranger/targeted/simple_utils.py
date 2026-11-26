@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from six import ensure_binary, ensure_str
 
 import cellranger.csv_utils as cr_csv_utils
+import cellranger.universal_io as universal_io
 from cellranger.targeted.targeted_constants import (
     OLIGO_NAME,
     TARGETING_METHOD_FILE_FORMAT_REGEX,
@@ -31,13 +32,13 @@ if TYPE_CHECKING:
     from cellranger.reference import GeneIndex, NewGeneIndex
 
 
-def parse_bool(astring: str):
+def parse_bool(astring: str):  # noqa: ANN201
     """Return True when string is "true" (case insensitive) and False when "false" and None otherwise."""
     abool = astring.casefold()
     return abool == "true" or (False if abool == "false" else None)
 
 
-def parse_target_csv(
+def parse_target_csv(  # pylint: disable=too-many-locals
     filename: Path | str | bytes,
     ref_gene_index: GeneIndex | NewGeneIndex | None = None,
     gene_name_to_id: dict[bytes, bytes] | None = None,
@@ -68,7 +69,7 @@ def parse_target_csv(
     descriptive_name = method_info.descriptive_name
     targeting_method = method_info.method
     if expected_targeting_method is not None and targeting_method != expected_targeting_method:
-        raise cr_csv_utils.CSVParseException(
+        raise cr_csv_utils.CSVParseException(  # noqa: TRY003
             f"The supplied file {filename} is a {descriptive_name}, but we were expecting a {expected_descriptive_name}."
         )
 
@@ -100,7 +101,7 @@ def parse_target_csv(
     if (ref_gene_index is None and gene_name_to_id is not None) or (
         gene_name_to_id is None and ref_gene_index is not None
     ):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY003
             "ref_gene_index and gene_name_to_id must either both be unspecified "
             "or both be specified, not just one of the two."
         )
@@ -132,9 +133,11 @@ def parse_target_csv(
                 TARGETING_METHOD_TL_FILE_FORMAT not in metadata_fields
                 and ref_gene_index.gene_id_to_int(gene_id) is None
             ):
-                raise ValueError(f"Gene {ensure_str(gene_id)} not seen in reference")
-        elif not ref_gene_index is None or not gene_name_to_id is None:
-            raise ValueError(
+                raise ValueError(  # noqa: TRY003
+                    f"Gene {ensure_str(gene_id)} not seen in reference"
+                )
+        elif ref_gene_index is not None or gene_name_to_id is not None:
+            raise ValueError(  # noqa: TRY003
                 "ref_gene_index and gene_name_to_id must either both be unspecified or both be specified, not just one of the two."
             )
 
@@ -142,20 +145,20 @@ def parse_target_csv(
 
         probe_region = entry.get("region")
         if probe_region is not None and probe_region not in TARGETING_METHOD_TL_ALLOWED_REGIONS:
-            raise ValueError(
+            raise ValueError(  # noqa: TRY003
                 f"Line {row_num + offset} has a region that is not accepted. Allowed regions are: {','.join(TARGETING_METHOD_TL_ALLOWED_REGIONS)}"
             )
 
         included_string = entry.get("included", "true")
         included = parse_bool(included_string)
         if included is None:
-            raise ValueError(
+            raise ValueError(  # noqa: TRY003
                 f'The column "included" must be "true" or "false" and saw "{ensure_str(included_string)}"'
             )
         gene_included[gene_id] = gene_included.get(gene_id, True) and included
 
         bait_id = entry.get("bait_id", None) or entry.get("probe_id", None)
-        if not bait_id is None:
+        if bait_id is not None:
             bait_id: bytes = ensure_binary(bait_id)
             if bait_id not in bait_ids:
                 bait_ids.add(bait_id)
@@ -193,8 +196,8 @@ def parse_target_csv(
             (entry.get("bait_seq") or entry.get("probe_seq", DUMMY_FASTA_SEQUENCE)).upper()
         )
         if not all(bait_seq[i : i + 1] in valid_bases for i in range(len(bait_seq))):
-            raise cr_csv_utils.CSVParseException(
-                f'Invalid {OLIGO_NAME.get(targeting_method, "oligo")} sequence '
+            raise cr_csv_utils.CSVParseException(  # noqa: TRY003
+                f"Invalid {OLIGO_NAME.get(targeting_method, 'oligo')} sequence "
                 f"found in {ensure_str(descriptive_name)} file: "
                 f'"{bait_seq.decode()}" on row {row_num + offset}. '
                 f'May only contain "{", ".join(chr(x) for x in sorted(valid_bases))}".'
@@ -217,7 +220,7 @@ def parse_target_csv(
     if filter_probes:
         gene_ids = {gene_id for gene_id, included in gene_included.items() if included}
         if gene_included and not gene_ids:
-            raise cr_csv_utils.CSVParseException(
+            raise cr_csv_utils.CSVParseException(  # noqa: TRY003
                 'All probes in the probe set file are set to false for "included" field. At least 10 probes need to have true values for included.'
             )
     else:
@@ -230,7 +233,10 @@ def parse_target_csv(
     )
 
 
-def get_target_panel_or_probe_set_file_format_spec(targeting_method, file_version):
+def get_target_panel_or_probe_set_file_format_spec(  # noqa: ANN201
+    targeting_method,  # noqa: ANN001
+    file_version,  # noqa: ANN001
+):
     """Returns valid and required columns and metadata (header) fields for probe set or target panel files.
 
     Args:
@@ -283,25 +289,29 @@ def load_target_csv_metadata(filename: str, descriptive_name: str) -> dict[str, 
         dict (str, str): dictionary mapping metadata keys to values
     """
     metadata = {}
-    for row in open(filename):
-        row = row.strip()
-        if row.startswith("#"):
-            k_v_pair = row.removeprefix("#").rstrip(" ,").split("=", 1)
-            if len(k_v_pair) != 2:
-                raise cr_csv_utils.CSVParseException(
-                    f'Invalid metadata format detected in {descriptive_name} file: "{row}". Must follow "#field=value" format.'
-                )
-            k, v = k_v_pair
-            k, v = k.strip(), v.strip()
-            metadata[k] = v
-        else:
-            break
+    with universal_io.open(filename, mode="r") as f:
+        for row_raw in f:
+            row = row_raw.strip()
+            if row.startswith("#"):
+                k_v_pair = row.removeprefix("#").rstrip(" ,").split("=", 1)
+                if len(k_v_pair) != 2:
+                    raise cr_csv_utils.CSVParseException(  # noqa: TRY003
+                        f'Invalid metadata format detected in {descriptive_name} file: "{row}". Must follow "#field=value" format.'
+                    )
+                k, v = k_v_pair
+                k, v = k.strip(), v.strip()
+                metadata[k] = v
+            else:
+                break
 
     return metadata
 
 
 def check_target_csv_metadata(
-    filename, descriptive_name, required_metadata, conflicting_metadata
+    filename,  # noqa: ANN001
+    descriptive_name,  # noqa: ANN001
+    required_metadata,  # noqa: ANN001
+    conflicting_metadata,  # noqa: ANN001
 ) -> float:
     """[summary].
 
@@ -328,7 +338,7 @@ def check_target_csv_metadata(
     if "panel_name" in required_metadata:
         panel_name = metadata_fields["panel_name"]
         if "/" in panel_name:
-            raise cr_csv_utils.CSVParseException(
+            raise cr_csv_utils.CSVParseException(  # noqa: TRY003
                 f'The character "/" cannot appear in the target panel or probe set CSV panel name: {panel_name}'
             )
 
@@ -336,19 +346,20 @@ def check_target_csv_metadata(
 
     for field1, field2 in conflicting_metadata.items():
         if field1 in metadata_fields and field2 in metadata_fields:
-            raise cr_csv_utils.CSVParseException(
+            raise cr_csv_utils.CSVParseException(  # noqa: TRY003
                 f'The "{field1}" metadata field in the {descriptive_name} CSV file header conflicts with the "{field2}" metadata field. Please check the {descriptive_name} csv file.'
             )
 
     if float(method_info.file_version) > 3.0:
-        raise cr_csv_utils.CSVParseException(
+        raise cr_csv_utils.CSVParseException(  # noqa: TRY003
             f'The {descriptive_name} file {filename} contains an unknown {method_info.file_format_tag}: "{method_info.file_version}". Must be 3.0 or less.'
         )
     return float(method_info.file_version)
 
 
-def determine_targeting_method_info_from_metadata(
-    target_set_metadata, expected_targeting_method=None
+def determine_targeting_method_info_from_metadata(  # noqa: ANN201
+    target_set_metadata,  # noqa: ANN001
+    expected_targeting_method=None,  # noqa: ANN001
 ):
     """Determines the targeting type (either TL or HC) and the version from metadata read from load_target_csv_metadata()."""
     method_info = TargetingMethod.get_targeting_method_from_metadata(target_set_metadata)
@@ -357,19 +368,22 @@ def determine_targeting_method_info_from_metadata(
         expected_file_name = TargetingMethod.get_file_name(expected_targeting_method)
         expected_file_format = TargetingMethod.get_file_format(expected_targeting_method)
 
-        raise cr_csv_utils.CSVParseException(
+        raise cr_csv_utils.CSVParseException(  # noqa: TRY003
             f"The provided {expected_file_name} does not include the required {expected_file_format} metadata."
         )
 
     if re.match(TARGETING_METHOD_FILE_FORMAT_REGEX, method_info.file_version) is None:
-        raise cr_csv_utils.CSVParseException(
+        raise cr_csv_utils.CSVParseException(  # noqa: TRY003
             f'The {method_info.descriptive_name} file contains an invalid value for {method_info.file_format_tag}: "{method_info.file_version}". {method_info.file_format_tag} must conform to X.Y formatting (e.g. 1.0)'
         )
 
     return method_info
 
 
-def determine_targeting_method_info_from_csv(filename, expected_targeting_method):
+def determine_targeting_method_info_from_csv(  # noqa: ANN201
+    filename,  # noqa: ANN001
+    expected_targeting_method,  # noqa: ANN001
+):
     """Reads the target panel csv metadata to determine the targeting type and returns the format version."""
     expected_descriptive_name = TARGETING_METHOD_FILE_NAMES.get(
         expected_targeting_method, "target panel or probe set"
@@ -381,7 +395,7 @@ def determine_targeting_method_info_from_csv(filename, expected_targeting_method
     )
 
 
-def determine_targeting_type_from_csv(filename):
+def determine_targeting_type_from_csv(filename):  # noqa: ANN001, ANN201
     """Reads the target panel csv metadata to determine the targeting type."""
     method_info = determine_targeting_method_info_from_csv(filename, "target panel or probe set")
 
@@ -414,7 +428,7 @@ def sanitize_gene_entry(
         possible_gene_ids: list[bytes | None] = [
             raw_entry,
             raw_entry.split(b".")[0],
-            gene_name_to_id.get(raw_entry, None),
+            gene_name_to_id.get(raw_entry),
         ]
 
         for gene_id in possible_gene_ids:
@@ -429,7 +443,7 @@ def sanitize_gene_entry(
 ######################################################################
 
 
-def write_bait_fasta(filename, bait_sequences):
+def write_bait_fasta(filename, bait_sequences):  # noqa: ANN001, ANN201
     """Write a fasta with bait sequences from (gene_id, bait_seq) tuples.
 
     Args:
@@ -437,5 +451,6 @@ def write_bait_fasta(filename, bait_sequences):
         bait_sequences (list[tuple[str,str]]): list of tuples containing (gene_id, bait_sequence)
     """
     with open(filename, "w") as output:
-        for i, (gene_id, bait_seq) in enumerate(bait_sequences):
-            output.write(f">{gene_id}|{i}\n{bait_seq}\n")
+        output.writelines(
+            f">{gene_id}|{i}\n{bait_seq}\n" for i, (gene_id, bait_seq) in enumerate(bait_sequences)
+        )

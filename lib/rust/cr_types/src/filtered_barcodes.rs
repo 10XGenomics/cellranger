@@ -1,4 +1,3 @@
-#![expect(missing_docs)]
 use crate::types::GenomeName;
 use anyhow::Result;
 use barcode::{Barcode, barcode_string};
@@ -14,7 +13,9 @@ pub type FilteredBarcodesCsv = CsvFileNoHeader<FilteredBarcodesCsvRow>;
 /// Filtered barcodes CSV row
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct FilteredBarcodesCsvRow {
+    /// The genome name for this barcode.
     pub genome: GenomeName,
+    /// The barcode sequence.
     #[serde(with = "barcode_string")]
     pub barcode: Barcode,
 }

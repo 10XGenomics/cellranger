@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
+"""Stage SUMMARIZE_VDJ_REPORTS: build the VDJ websummary."""
 
 from __future__ import annotations
 
@@ -31,22 +30,23 @@ stage SUMMARIZE_VDJ_REPORTS(
     out html         web_summary,
     out json         web_summary_data,
     src py           "stages/vdj/summarize_reports",
-) split (
+) using (
+    mem_gb = 2,
 )
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """SUMMARIZE_VDJ_REPORTS stage inputs."""
 
     metrics_summary_json: mro_filetypes.json
     vdj_chemistry_def: mro_structs.ChemistryDef
-    cell_barcodes: None | mro_filetypes.json
-    all_contig_annotations_csv: None | mro_filetypes.csv
-    clonotype_summary: None | mro_filetypes.csv
+    cell_barcodes: mro_filetypes.json | None
+    all_contig_annotations_csv: mro_filetypes.csv | None
+    clonotype_summary: mro_filetypes.csv | None
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """SUMMARIZE_VDJ_REPORTS stage outputs."""
 
     metrics_summary_csv: mro_filetypes.csv
@@ -54,34 +54,7 @@ class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
     web_summary_data: mro_filetypes.json
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
-    """SUMMARIZE_VDJ_REPORTS chunk inputs."""
-
-
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
-    """SUMMARIZE_VDJ_REPORTS chunk outputs."""
-
-
-def split(args: StageInputs):
-    return {
-        "chunks": [{}],
-        "join": {
-            "__mem_gb": 2,
-        },
-    }
-
-
-def main(_args: ChunkInputs, _outs: ChunkOutputs):
-    pass
-
-
-def join(
-    args: StageInputs,
-    outs: StageOutputs,
-    _chunk_defs: list[ChunkInputs],
-    _chunk_outs: list[ChunkOutputs],
-):
-
+def main(args: StageInputs, outs: StageOutputs) -> None:
     sample_data_paths = SampleDataPaths(
         summary_path=args.metrics_summary_json,
         vdj_clonotype_summary_path=args.clonotype_summary,

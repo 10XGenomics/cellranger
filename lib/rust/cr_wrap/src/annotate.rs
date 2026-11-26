@@ -2,6 +2,7 @@
 
 use crate::utils::CliPath;
 use serde::Serialize;
+use universal_io::UniversalPath;
 
 #[derive(Serialize)]
 /// The MRO arguments for the annotate CS pipeline.
@@ -11,7 +12,7 @@ pub struct AnnotateMro {
     /// Sample description
     pub sample_desc: String,
     /// Path to the 10x Cloud token
-    pub tenx_cloud_token_path: Option<String>,
+    pub tenx_cloud_token_path: Option<UniversalPath>,
     /// Path to the cell annotation model. Needed to run 10x Cloud annotation,
     /// but not for local annotation
     pub cell_annotation_model: Option<String>,

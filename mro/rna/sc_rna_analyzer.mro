@@ -11,6 +11,7 @@
 
 pipeline SC_RNA_ANALYZER(
     in  csv                aggregate_barcodes,
+    in  bool               write_cloupe_matrix,
     in  AnalyzerInputs     analyzer_inputs,
     out AnalyzerOutputs    common_analyzer,
     out _ANTIBODY_ANALYZER antibody_analyzer,
@@ -37,6 +38,7 @@ pipeline SC_RNA_ANALYZER(
         get_peak_matrix        = false,
         enable_tsne            = self.analyzer_inputs.enable_tsne,
         is_standalone_pca_ppln = false,
+        write_cloupe_matrix    = self.write_cloupe_matrix,
         *                      = ANALYZER_PREFLIGHT,
     ) using (
         volatile = true,
@@ -44,7 +46,6 @@ pipeline SC_RNA_ANALYZER(
 
     call RUN_MULTIGENOME_ANALYSIS(
         filtered_matrices_h5 = self.analyzer_inputs.filtered_matrices_h5,
-        is_multi_genome      = PREPROCESS_MATRIX.is_multi_genome,
     ) using (
         disabled = PREPROCESS_MATRIX.skip_multigenome_analysis,
         volatile = true,
@@ -193,7 +194,6 @@ pipeline SC_RNA_ANALYZER(
         multi_genome_summary          = RUN_MULTIGENOME_ANALYSIS.multi_genome_summary,
         multi_genome_csv              = RUN_MULTIGENOME_ANALYSIS.multi_genome_csv,
         multi_genome_json             = RUN_MULTIGENOME_ANALYSIS.multi_genome_json,
-        is_multi_genome               = PREPROCESS_MATRIX.is_multi_genome,
         chemistry_batch_correction    = self.analyzer_inputs.chemistry_batch_correction,
         batch_score_before_correction = CORRECT_CHEMISTRY_BATCH.batch_score_before_correction,
         batch_score_after_correction  = CORRECT_CHEMISTRY_BATCH.batch_score_after_correction,
@@ -264,6 +264,7 @@ pipeline GET_PCA_EMBEDDINGS(
         skip_multigenome_analysis = true,
         enable_tsne               = false,
         is_standalone_pca_ppln    = true,
+        write_cloupe_matrix       = false,
     ) using (
         volatile = true,
     )
@@ -295,7 +296,6 @@ pipeline GET_PCA_EMBEDDINGS(
         multi_genome_summary          = null,
         multi_genome_csv              = null,
         multi_genome_json             = null,
-        is_multi_genome               = PREPROCESS_MATRIX.is_multi_genome,
         chemistry_batch_correction    = null,
         batch_score_before_correction = null,
         batch_score_after_correction  = null,

@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2015 10X Genomics, Inc. All rights reserved.
 #
+"""Preflight checks specific to the VDJ pipeline."""
 
 from __future__ import annotations
 
@@ -51,9 +50,12 @@ VDJ_MOUSE_INNER_PRIMERS = VDJ_MOUSE_TCR_INNER_PRIMERS + VDJ_MOUSE_IG_INNER_PRIME
 VDJ_KNOWN_INNER_PRIMERS = VDJ_HUMAN_INNER_PRIMERS + VDJ_MOUSE_INNER_PRIMERS
 
 
-def check_refdata(reference_path, denovo):
+def check_refdata(reference_path, denovo):  # noqa: ANN001, ANN201
+    """Validate that a VDJ reference directory is present and complete, unless running denovo."""
     if reference_path is None and not denovo:
-        raise PreflightException("Must specify --reference unless --denovo is specified.")
+        raise PreflightException(  # noqa: TRY003
+            "Must specify --reference unless --denovo is specified."
+        )
 
     if reference_path is None:
         return
@@ -67,18 +69,18 @@ def check_refdata(reference_path, denovo):
         p = os.path.join(reference_path, filename)
 
         if not os.path.isfile(p):
-            raise PreflightException(
+            raise PreflightException(  # noqa: TRY003
                 f"Your reference does not contain the expected files, including {p}, or they are not readable. Please check your reference folder on {hostname}."
             )
 
 
-def check_inner_enrichment_primers(primers_file, reference_path):
+def check_inner_enrichment_primers(primers_file, reference_path):  # noqa: ANN001, ANN201
     """Check that the path is valid, contains only expected characters (ACGT) and targets C-regions."""
     # 1. Need not specify inner enrichment primers for standard human and mouse VDJ
-    if primers_file is None:
+    if primers_file is None:  # pylint: disable=too-many-nested-blocks
         if reference_path is None:
             # If no reference is specified (in denovo mode), make sure primers are specified
-            raise PreflightException(
+            raise PreflightException(  # noqa: TRY003
                 "You need to specify inner enrichment primers (using --inner-enrichment-primers flag) when a reference is not specified."
             )
         else:
@@ -92,7 +94,7 @@ def check_inner_enrichment_primers(primers_file, reference_path):
                         if primer_rc in feat.sequence:
                             return
 
-        raise PreflightException(
+        raise PreflightException(  # noqa: TRY003
             f"Inner enrichment primers are required for species other than human or mouse for which primers are not provided by 10x Genomics. None of the constant regions in the reference ({reference_path}) is targeted by the known primers."
         )
 
@@ -101,7 +103,7 @@ def check_inner_enrichment_primers(primers_file, reference_path):
 
     # 2. If specified, make sure that the path exists
     if not os.path.isfile(primers_file):
-        raise PreflightException(
+        raise PreflightException(  # noqa: TRY003
             f"The file specifying inner enrichment primers ({primers_file}), does not exists or is not readable. Please check your path on {hostname}."
         )
 
@@ -111,18 +113,18 @@ def check_inner_enrichment_primers(primers_file, reference_path):
         for i, line in enumerate(f.readlines()):
             seq = line.strip()
             if len(seq) == 0:
-                raise PreflightException(
+                raise PreflightException(  # noqa: TRY003
                     f"Line number {i + 1} in the inner enrichment primers file ({primers_file}) is empty. You should specify a newline separated list of primers."
                 )
             for j, base in enumerate(seq):
                 if base not in {"A", "C", "G", "T"}:
-                    raise PreflightException(
+                    raise PreflightException(  # noqa: TRY003
                         f"Inner enrichment primers file ({primers_file}) contain non ACGT characters, which are not supported (Found {base} in line {i + 1}, character {j + 1}). You should specify a newline separated list of primers."
                     )
             inner_primers.append(ensure_binary(seq))
 
     if not inner_primers:  # Empty file
-        raise PreflightException(
+        raise PreflightException(  # noqa: TRY003
             f"Inner enrichment primers file ({primers_file}) contains zero entries. You should specify at least one primer"
         )
 
@@ -134,23 +136,25 @@ def check_inner_enrichment_primers(primers_file, reference_path):
             primer_rc = get_rev_comp(primer)
             found = False
             for feat in vdj_ref.get_vdj_feature_iter(reference_path):
-                if feat.region_type == b"C-REGION":
-                    if primer_rc in feat.sequence:
-                        found = True
-                        break
+                if feat.region_type == b"C-REGION" and primer_rc in feat.sequence:
+                    found = True
+                    break
             if not found:
                 invalid.append(primer)
 
         if invalid:
             invalid_str = b", ".join(invalid)
-            raise PreflightException(
+            raise PreflightException(  # noqa: TRY003
                 f"None of the C-REGIONs in the reference {reference_path} is targeted by the following inner enrichment primer(s): {ensure_str(invalid_str)}."
             )
 
 
-def check_chain(chain):
+def check_chain(chain):  # noqa: ANN001, ANN201
+    """Raise PreflightException if `chain` is Gamma/Delta TCR or not a recognized chain type."""
     if ensure_binary(chain) == b"TR_GD" or ensure_binary(chain) == b"TR-GD":
-        raise PreflightException("Please use Cellranger multi to run Gamma/Delta TCR datasets.")
+        raise PreflightException(  # noqa: TRY003
+            "Please use `cellranger count --config` to run Gamma/Delta TCR datasets."
+        )
     if ensure_binary(chain) not in chain_types.CHAIN_TYPE_SPECS:
         raise PreflightException(
             "Must specify --chain as one of: {}.".format(

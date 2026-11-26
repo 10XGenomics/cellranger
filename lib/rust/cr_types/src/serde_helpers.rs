@@ -1,4 +1,3 @@
-#![deny(missing_docs)]
 use anyhow::Result;
 use serde::de::Visitor;
 use serde::{Deserialize, Deserializer, de};

@@ -1,7 +1,4 @@
-// Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
-#![expect(missing_docs)]
-
-// Code that analyzes transcripts.
+//! Analyze transcripts.
 
 use crate::annotate::{Annotation, get_cdr3_using_ann};
 use crate::refx::RefData;
@@ -10,7 +7,7 @@ use debruijn::dna_string::DnaString;
 use debruijn::kmer::Kmer20;
 use debruijn::{Mer, Vmer};
 use hyperbase::Hyper;
-use itertools::iproduct;
+use itertools::{Itertools, iproduct};
 use kmer_lookup::make_kmer_lookup_20_single;
 use serde::{Deserialize, Serialize};
 use std::cmp::max;
@@ -27,38 +24,43 @@ const MAX_DELTA: i32 = 35;
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default)]
+/// Productivity and annotation checks recorded for a contig.
 pub struct ContigStatus {
+    /// Whether the contig spans the expected full length.
     pub full_length: Option<bool>,
+    /// Whether a V-region start codon is present.
     pub has_v_start: Option<bool>,
+    /// Whether the contig sequence is in frame.
     pub in_frame: Option<bool>,
+    /// Whether the contig has no premature stop codon.
     pub no_premature_stop: Option<bool>,
+    /// Whether a CDR3 region was identified.
     pub has_cdr3: Option<bool>,
+    /// Whether the contig has the expected size.
     pub has_expected_size: Option<bool>,
+    /// Whether annotations occur in the expected order.
     pub correct_ann_order: Option<bool>,
 }
 
 impl ContigStatus {
-    fn is_productive(&self) -> bool {
-        match (
-            self.full_length,
-            self.has_v_start,
-            self.in_frame,
-            self.no_premature_stop,
-            self.has_cdr3,
-            self.has_expected_size,
-            self.correct_ann_order,
-        ) {
-            (
-                Some(true),
-                Some(true),
-                Some(true),
-                Some(true),
-                Some(true),
-                Some(true),
-                Some(true),
-            ) => true,
-            (_, _, _, _, _, _, _) => false,
-        }
+    /// Return true if the contig is productive.
+    ///
+    /// A productive contig has an in-frame CDR3 of the expected size with no premature
+    /// stop codon and the annotations in the expected order. Unless `allow_partial_v`
+    /// is set, it must also be full length and have the V start.
+    fn is_productive(&self, allow_partial_v: bool) -> bool {
+        let has_v_start = self.full_length == Some(true) && self.has_v_start == Some(true);
+        (allow_partial_v || has_v_start)
+            && matches!(
+                (
+                    self.in_frame,
+                    self.no_premature_stop,
+                    self.has_cdr3,
+                    self.has_expected_size,
+                    self.correct_ann_order,
+                ),
+                (Some(true), Some(true), Some(true), Some(true), Some(true))
+            )
     }
 
     fn order_by(&self) -> u16 {
@@ -95,7 +97,13 @@ impl ContigStatus {
 #[derive(Clone, Copy)]
 pub struct Vstart {
     ref_id: usize,
-    tig_start: usize,
+    /// Position on the contig of the first base of the V reference.
+    ///
+    /// Negative when the V reference starts upstream of the contig.
+    tig_start: i32,
+    /// Position on the contig of the first codon of the V reference that lies within
+    /// the V alignment.
+    first_codon: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -106,7 +114,7 @@ pub struct Jstop {
 
 fn find_inframe_vdj_pair(vstarts: Vec<Vstart>, jstops: Vec<Jstop>) -> Option<(Vstart, Jstop)> {
     let mut vj_combinations: Vec<(Vstart, Jstop, i32)> = iproduct!(vstarts, jstops)
-        .map(|(v, j)| (v, j, j.tig_stop as i32 - v.tig_start as i32))
+        .map(|(v, j)| (v, j, j.tig_stop as i32 - v.tig_start))
         .filter(|(_, _, n)| n > &0)
         .filter(|(_, _, n)| n % 3 == 1)
         .collect();
@@ -114,11 +122,46 @@ fn find_inframe_vdj_pair(vstarts: Vec<Vstart>, jstops: Vec<Jstop>) -> Option<(Vs
     vj_combinations.last().map(|(v, j, _)| (*v, *j))
 }
 
+/// Return the V starts implied by V alignments that do not begin at the start of the V reference.
+///
+/// The start of each V reference is extrapolated from its leftmost alignment,
+/// so the start position may precede the contig. A V reference begins with a start codon,
+/// so the extrapolated start gives the reading frame of the V region. References that
+/// do not begin with a start codon are skipped, since their frame is unknown.
+fn extrapolate_vstarts(ann: &[Annotation], reference: &RefData, valid_v_type: &str) -> Vec<Vstart> {
+    ann.iter()
+        .filter(|a| {
+            let ref_id = a.ref_id as usize;
+            reference.is_v(ref_id)
+                && reference.rheaders[ref_id].contains(valid_v_type)
+                && have_start(&reference.refs[ref_id], 0)
+        })
+        .into_grouping_map_by(|a| a.ref_id)
+        .min_by_key(|_, a| a.ref_start)
+        .into_values()
+        .sorted_by_key(|a| a.ref_id)
+        .map(|a| {
+            let tig_start = a.tig_start - a.ref_start;
+            Vstart {
+                ref_id: a.ref_id as usize,
+                tig_start,
+                first_codon: (tig_start + 3 * ((a.ref_start + 2) / 3)) as usize,
+            }
+        })
+        .collect()
+}
+
+/// Evaluate the productivity criteria of a contig for one chain type.
+///
+/// When `allow_partial_v` is set and no V alignment begins at the start of its
+/// reference, the V start is extrapolated from the leftmost V alignment. The
+/// resulting status records `full_length` and `has_v_start` as false.
 fn evaluate_contig_status(
     vdj_chain: VdjChain,
     ann: &[Annotation],
     reference: &RefData,
     contig: &DnaString,
+    allow_partial_v: bool,
 ) -> Option<ContigStatus> {
     let valid_v_type = format!("{vdj_chain}V");
     let valid_j_type = format!("{vdj_chain}J");
@@ -131,10 +174,15 @@ fn evaluate_contig_status(
         .filter(|a| a.ref_start == 0)
         .map(|a| Vstart {
             ref_id: a.ref_id as usize,
-            tig_start: a.tig_start as usize,
+            tig_start: a.tig_start,
+            first_codon: a.tig_start as usize,
         })
         .collect();
-    let jstops: Vec<Jstop> = ann
+    let v_start_observed = !vstarts.is_empty() || !allow_partial_v;
+    if !v_start_observed {
+        vstarts = extrapolate_vstarts(ann, reference, &valid_v_type);
+    }
+    let mut jstops: Vec<Jstop> = ann
         .iter()
         .filter(|a| reference.is_j(a.ref_id as usize))
         .filter(|a| rheaders[a.ref_id as usize].contains(&valid_j_type))
@@ -145,41 +193,47 @@ fn evaluate_contig_status(
         })
         .collect();
 
+    if !v_start_observed {
+        // A productive contig must have room for a junction sequence before the end of J.
+        jstops.retain(|j| j.tig_stop >= JUNCTION_LEN as usize);
+    }
+
     if vstarts.is_empty() && jstops.is_empty() {
         return None;
     }
 
     let mut contig_status = ContigStatus {
-        full_length: Some(!vstarts.is_empty() && !jstops.is_empty()),
+        full_length: Some(v_start_observed && !vstarts.is_empty() && !jstops.is_empty()),
         ..Default::default()
     };
 
     // filter vstarts to require START codon
-    vstarts.retain(|v| have_start(contig, v.tig_start));
+    if v_start_observed {
+        vstarts.retain(|v| have_start(contig, v.tig_start as usize));
+    }
     contig_status.has_v_start = match (contig_status.full_length, vstarts.is_empty()) {
         (Some(true), false) => Some(true),
         (_, _) => Some(false),
     };
 
-    let inframe_pair = find_inframe_vdj_pair(vstarts, jstops);
-    contig_status.in_frame = Some(inframe_pair.is_some());
-
-    if let Some((vstart, jstop)) = inframe_pair {
+    let vj_pair = find_inframe_vdj_pair(vstarts, jstops);
+    contig_status.in_frame = Some(vj_pair.is_some());
+    if let Some((vstart, jstop)) = vj_pair {
         contig_status.no_premature_stop = Some(
-            !(vstart.tig_start..jstop.tig_stop - 3)
+            !(vstart.first_codon..jstop.tig_stop - 3)
                 .step_by(3)
                 .any(|j| have_stop(contig, j)),
         );
-    };
+    }
 
     let found_cdr3s = get_cdr3_using_ann(contig, reference, ann);
     contig_status.has_cdr3 = Some(!found_cdr3s.is_empty());
 
-    if let (Some((vstart, jstop)), Some(cdr3)) = (inframe_pair, found_cdr3s.first()) {
+    if let (Some((vstart, jstop)), Some(cdr3)) = (vj_pair, found_cdr3s.first()) {
         let expected_len = (refs[vstart.ref_id].len() + refs[jstop.ref_id].len()) as i32
             + (3 * cdr3.aa_seq.len() as i32)
             - 20;
-        let observed_len = jstop.tig_stop as i32 - vstart.tig_start as i32;
+        let observed_len = jstop.tig_stop as i32 - vstart.tig_start;
         let delta = expected_len - observed_len;
         let min_delta = if vdj_chain == VdjChain::IGH {
             MIN_DELTA_IGH
@@ -212,39 +266,60 @@ fn evaluate_contig_status(
     Some(contig_status)
 }
 
+/// Determines whether a contig is productive and returns its status.
+///
+/// A productive contig has the V start, an open reading frame from the V start to the end of J, a
+/// CDR3, and the expected V-J size and annotation order.
+///
+/// When `allow_partial_v` is set, a contig whose V alignment does not begin at the start of the V
+/// reference is also productive when the V start extrapolated from the leftmost V alignment is in
+/// frame with the end of J, no codon in that frame between the V alignment start and the end of J
+/// is a stop codon, the CDR3 is found, and the extrapolated V start gives the expected V-J size.
+/// The returned status records such a contig as not full length and without a V start.
+/// Contigs that include the V start are evaluated as they are when the V start is required.
 pub fn is_productive_contig(
     b: &DnaString,
     refdata: &RefData,
     ann: &[Annotation],
+    allow_partial_v: bool,
 ) -> (bool, ContigStatus) {
-    let contig_status = VDJ_CHAINS
+    let statuses = VDJ_CHAINS
         .iter()
         .map(|chain| VdjChain::from_str(chain).unwrap())
-        .filter_map(|chain| evaluate_contig_status(chain, ann, refdata, b))
-        .min_by_key(ContigStatus::order_by);
-    if let Some(cs) = contig_status {
-        return (cs.is_productive(), cs.clone());
+        .filter_map(|chain| evaluate_contig_status(chain, ann, refdata, b, allow_partial_v));
+    match best_contig_status(statuses, allow_partial_v) {
+        Some(cs) => (cs.is_productive(allow_partial_v), cs),
+        None => (false, ContigStatus::default()),
     }
-    (false, ContigStatus::default())
+}
+
+/// Return the status that best describes a contig: a productive one if any chain is
+/// productive, otherwise the one that passes the most criteria.
+fn best_contig_status(
+    statuses: impl Iterator<Item = ContigStatus>,
+    allow_partial_v: bool,
+) -> Option<ContigStatus> {
+    statuses.min_by_key(|cs| (!cs.is_productive(allow_partial_v), cs.order_by()))
 }
 
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 // JUNCTION REGION CODE
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
-// Given a valid contig, find the junction sequence, which we define to be the 100
-// bases ending where the right end of a J region aligns to the contig.
+/// Length of the junction sequence, which ends where the right end of a J region aligns to the contig.
+pub const JUNCTION_LEN: i32 = 100;
 
+/// Given a valid contig, find the junction sequence, which we define to be the 100
+/// bases ending where the right end of a J region aligns to the contig.
 pub fn junction_seq(tig: &DnaString, refdata: &RefData, ann: &[Annotation], jseq: &mut DnaString) {
     let refs = &refdata.refs;
     let segtype = &refdata.segtype;
-    const TAG: i32 = 100;
     let jstop = ann
         .iter()
         .filter_map(|a| {
             if segtype[a.ref_id as usize] == b'J'
                 && (a.ref_start + a.match_len) as usize == refs[a.ref_id as usize].len()
-                && a.tig_start + a.match_len >= TAG
+                && a.tig_start + a.match_len >= JUNCTION_LEN
             {
                 Some(a.tig_start + a.match_len)
             } else {
@@ -253,27 +328,30 @@ pub fn junction_seq(tig: &DnaString, refdata: &RefData, ann: &[Annotation], jseq
         })
         .min()
         .unwrap_or_else(|| panic!("Could not find jstop for a valid contig!"));
-    let jstart = jstop - TAG;
+    let jstart = jstop - JUNCTION_LEN;
     *jseq = tig.slice(jstart as usize, jstop as usize).to_owned();
 }
 
-// Given a valid contig, find the read support for the junction sequence.  Return a
-// pair (UMIs, nreads), consisting of the number of UMIs that cover the junction
-// sequence, and the total number of reads on those UMIs that cover the junction
-// sequence.
-//
-// This is a very restrictive definition of junction support!
-//
-// Note that it is possible to find zero UMIs, because each UMI individually may
-// not cover the junction.
-
+/// Given a valid contig, find the read support for the junction sequence.  Return a
+/// pair (UMIs, nreads), consisting of the number of UMIs that cover the junction
+/// sequence, and the total number of reads on those UMIs that cover the junction
+/// sequence.
+///
+/// This is a very restrictive definition of junction support!
+///
+/// Note that it is possible to find zero UMIs, because each UMI individually may
+/// not cover the junction.
 #[derive(Default, Clone)]
 pub struct JunctionSupportCore {
+    /// Total number of reads on supporting UMIs.
     pub reads: i32,
+    /// Number of UMIs that cover the junction sequence.
     pub umis: i32,
+    /// Identifiers of UMIs that cover the junction sequence.
     pub umi_ids: Vec<i32>,
 }
 
+/// Computes read and UMI support for a junction sequence in a valid contig.
 pub fn junction_supp_core(
     reads: &[DnaString],
     x: &Hyper,
@@ -353,4 +431,38 @@ pub fn junction_supp_core(
         idi = idj;
     }
     jsupp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(full_length: bool, has_v_start: bool, has_cdr3: bool) -> ContigStatus {
+        ContigStatus {
+            full_length: Some(full_length),
+            has_v_start: Some(has_v_start),
+            in_frame: Some(true),
+            no_premature_stop: Some(true),
+            has_cdr3: Some(has_cdr3),
+            has_expected_size: Some(true),
+            correct_ann_order: Some(true),
+        }
+    }
+
+    #[test]
+    fn best_contig_status_prefers_a_productive_partial_v_chain() {
+        let failed = status(true, true, false);
+        let partial = status(false, false, true);
+        let statuses = || [failed.clone(), partial.clone()].into_iter();
+        assert_eq!(best_contig_status(statuses(), true), Some(partial.clone()));
+        assert_eq!(best_contig_status(statuses(), false), Some(failed.clone()));
+    }
+
+    #[test]
+    fn best_contig_status_prefers_a_full_length_productive_chain() {
+        let full = status(true, true, true);
+        let partial = status(false, false, true);
+        let statuses = [partial, full.clone()].into_iter();
+        assert_eq!(best_contig_status(statuses, true), Some(full));
+    }
 }

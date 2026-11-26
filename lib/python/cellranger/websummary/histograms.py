@@ -1,9 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
 #
 """Code to produce plotly histogram plots in the form of bar-plots."""
-
 
 from __future__ import annotations
 
@@ -18,8 +15,6 @@ from cellranger.rna.library import ANTIBODY_LIBRARY_TYPE
 from cellranger.webshim.jibes_plotting import make_color_map
 from cellranger.websummary.isotypes import LINK_HELP_TEXT
 from cellranger.websummary.plotly_tools import MODE_BAR_BUTTONS, PLOT_CONFIG
-
-# pylint: disable=invalid-name
 
 DEFAULT_MAX_HISTOGRAMS = 120
 MHC_ALLELE = "mhc_allele"
@@ -45,7 +40,7 @@ class BinningSummary(NamedTuple):
     total: float
 
 
-def _get_bin_range(data: HistogramData, min_bin_width=0.05):
+def _get_bin_range(data: HistogramData, min_bin_width=0.05):  # noqa: ANN001, ANN202
     assert min_bin_width > 0.0, "Must have positive bin width"
     min_val = np.amin(data.data)
     max_val = np.amax(data.data)
@@ -62,12 +57,12 @@ def _get_bin_range(data: HistogramData, min_bin_width=0.05):
     return BinningSummary(min_val, max_val, bin_width, total)
 
 
-def _round_to_1(x):
+def _round_to_1(x):  # noqa: ANN001, ANN202
     """Returns the number rounded to one significant digit."""
     return round(x, -floor(log10(abs(x))))
 
 
-def make_histogram_help(is_antibody, is_spatial):
+def make_histogram_help(is_antibody, is_spatial):  # noqa: ANN001, ANN201
     """Returns help for antibody/antigen umi count histogram."""
     barcode_or_cell = "barcodes" if is_spatial else "cells"
     link_text = LINK_HELP_TEXT if is_spatial else ""
@@ -85,12 +80,12 @@ def make_histogram_help(is_antibody, is_spatial):
         }
 
 
-def make_histogram_as_bar_plot(
+def make_histogram_as_bar_plot(  # noqa: ANN201
     counts: list[HistogramData],
-    color_map,
+    color_map,  # noqa: ANN001
     x_axis_title: str,
     y_axis_title: str,
-    max_histograms=DEFAULT_MAX_HISTOGRAMS,
+    max_histograms=DEFAULT_MAX_HISTOGRAMS,  # noqa: ANN001
 ):
     """Create a "Histogram" in the form of a bar plot.
 
@@ -123,7 +118,7 @@ def make_histogram_as_bar_plot(
             old_counts = counts
             counts = []
             bin_info = []
-            for i, (cnts, bininfo) in enumerate(zip(old_counts, old_bin)):
+            for i, (cnts, bininfo) in enumerate(zip(old_counts, old_bin, strict=False)):
                 if i in indices_over_cutoff:
                     counts.append(cnts)
                     bin_info.append(bininfo)
@@ -170,7 +165,7 @@ def make_histogram_as_bar_plot(
     return plot
 
 
-def make_antibody_histograms(ab_matrix, is_spatial, hashtags=None):
+def make_antibody_histograms(ab_matrix, is_spatial, hashtags=None):  # noqa: ANN001, ANN201
     """Take an antibody or antigen barcode matrix and generate json for web summary histograms.
 
     This is also used to define whether the antibody tab should be inserted into the websummary.
@@ -202,7 +197,7 @@ def make_antibody_histograms(ab_matrix, is_spatial, hashtags=None):
         ]
     else:
         control_suffix = [""] * ab_matrix.features_dim
-    vector_names = [ensure_str(x) for x in ab_matrix.feature_ids_map.keys()]
+    vector_names = [ensure_str(x) for x in ab_matrix.feature_ids_map]
 
     # Specify which features are hashtags.
     hashtags = hashtags or []
@@ -213,7 +208,6 @@ def make_antibody_histograms(ab_matrix, is_spatial, hashtags=None):
         feature_id,
         index,
     ) in ab_matrix.feature_ids_map.items():
-
         row_data = ab_matrix.m[index, :].toarray().ravel()
         cnts = np.log10(row_data + 1.0)
 

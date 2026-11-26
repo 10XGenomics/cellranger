@@ -28,7 +28,7 @@ MAX_LINE_LEN = 160
 STRING_TYPES = (str, bytes)
 
 
-def _copy_start(data, dest):
+def _copy_start(data, dest):  # noqa: ANN001, ANN202
     """Reads the first BEGIN_LINES from data.
 
     It has safety checks to prevent loading more than MAX_LOAD_SIZE bytes.
@@ -70,7 +70,7 @@ def _copy_start(data, dest):
     return False
 
 
-def truncate_text(data, dest):
+def truncate_text(data, dest):  # noqa: ANN001, ANN201
     """Take the first BEGIN_LINES and last END_LINES lines from a file.
 
     Note the number of elided lines.
@@ -84,7 +84,7 @@ def truncate_text(data, dest):
         if len(buf) >= END_LINES:
             elided += 1
         if len(line) > MAX_LINE_LEN:
-            line = line[: MAX_LINE_LEN - 4] + b"...\n"
+            line = line[: MAX_LINE_LEN - 4] + b"...\n"  # noqa: PLW2901
         buf.append(line)
     if elided:
         dest.write(f"... {elided} lines elided ...\n".encode())
@@ -96,7 +96,7 @@ MAX_STR_LEN = 16
 MAX_LIST_LEN = 16
 
 
-def _truncate_object(obj):
+def _truncate_object(obj):  # noqa: ANN001, ANN202
     """Remove elements from a json object to reduce its size.
 
     Notes the original size in such a way as to not break expected types
@@ -129,7 +129,7 @@ def _truncate_object(obj):
     return obj
 
 
-def _truncate_report(obj, size):
+def _truncate_report(obj, size):  # noqa: ANN001, ANN202
     """Returns the integer size wrapped to be the same type as obj.
 
     - "str" -> "<size>"
@@ -149,16 +149,16 @@ def _truncate_report(obj, size):
     return size
 
 
-def truncate_json(obj, dest):
+def truncate_json(obj, dest):  # noqa: ANN001, ANN201
     """Json-serialize a truncated version of obj to dest."""
     try:
         obj = _truncate_object(obj)
-    except:
+    except Exception:  # noqa: BLE001
         obj = {"truncated": True}
     json.dump(obj, dest)
 
 
-def truncate_file(filename):
+def truncate_file(filename):  # noqa: ANN001, ANN201
     """Open the given named file and print a truncated version to stdout."""
     with open(filename, "rb") as data_binary:
         is_json = False
@@ -170,7 +170,7 @@ def truncate_file(filename):
             try:
                 data = os.fdopen(data_binary.fileno())
                 obj = json.load(data)
-            except:
+            except ValueError:
                 data_binary.seek(0)
                 is_json = False
         if is_json:
@@ -184,7 +184,7 @@ def truncate_file(filename):
                 try:
                     truncate_text(data_binary, stdout_binary)
                 except UnicodeDecodeError:
-                    stdout_binary.write("[binary data]\n".encode())  # noqa UP012
+                    stdout_binary.write("[binary data]\n".encode())  # noqa: UP012
 
 
 if __name__ == "__main__":

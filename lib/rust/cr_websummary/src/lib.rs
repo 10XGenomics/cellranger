@@ -1,14 +1,9 @@
 //! cr_websummary
-#![expect(missing_docs)]
-mod alert;
-pub mod multi;
-mod value;
-
-pub use alert::{AlertContext, AlertLevel, AlertSpec};
+#![deny(missing_docs)]
 
 extern crate self as cr_websummary;
 
-use alert::Alert;
+use self::alert::Alert;
 use anyhow::Result;
 use metric::{PercentMetric, TxHashMap};
 use plotly::Layout;
@@ -22,10 +17,20 @@ use std::fmt::{Display, Formatter};
 use std::str::FromStr;
 use thousands::Separable;
 
+mod alert;
+mod multi;
+mod value;
+
+pub use self::alert::{AlertContext, AlertLevel, AlertSpec};
+pub use self::multi::{antigen, metrics, plots, websummary, websummary_vdj};
+
+/// Web summary command type.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub enum WsCommand {
+    /// Cell Ranger command.
     #[serde(rename = "Cell Ranger")]
     Cellranger,
+    /// Space Ranger command.
     #[serde(rename = "Space Ranger")]
     Spaceranger,
 }
@@ -39,11 +44,15 @@ impl Display for WsCommand {
     }
 }
 
+/// Web summary subcommand type.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "lowercase")]
 pub enum WsSubCommand {
+    /// Count subcommand.
     Count,
+    /// Aggr subcommand.
     Aggr,
+    /// Multi subcommand.
     Multi,
 }
 
@@ -57,15 +66,21 @@ impl Display for WsSubCommand {
     }
 }
 
+/// Web summary sample information.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct WsSample {
+    /// The subcommand.
     pub subcommand: WsSubCommand,
+    /// The command.
     pub command: WsCommand,
+    /// The sample ID.
     pub id: String,
+    /// The sample description.
     pub description: String,
 }
 
 impl WsSample {
+    /// Create a new aggr sample.
     pub fn aggr(id: String, description: String) -> Self {
         WsSample {
             subcommand: WsSubCommand::Aggr,
@@ -74,6 +89,8 @@ impl WsSample {
             description,
         }
     }
+
+    /// Create a new multi sample.
     pub fn multi(id: String, description: String) -> Self {
         WsSample {
             subcommand: WsSubCommand::Multi,
@@ -84,13 +101,16 @@ impl WsSample {
     }
 }
 
+/// A tab in the web summary.
 #[derive(Debug, Clone, Serialize)]
 pub struct Tab<C: Alert> {
+    /// The tab content.
     pub content: C,
     alerts: Vec<AlertSpec>,
 }
 
 impl<C: Alert> Tab<C> {
+    /// Create a new tab with the given content and context.
     pub fn new(content: C, context: &AlertContext) -> Self {
         let mut alerts = content.alerts(context);
         // All tabs should have an alert if preflight was skipped.
@@ -106,16 +126,21 @@ impl<C: Alert> Tab<C> {
     }
 }
 
+/// Threshold status.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Threshold {
+    /// Threshold passed.
     Pass,
 }
 
+/// A percent value.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum Percent {
+    /// Percent metric.
     Metric(PercentMetric),
+    /// Float value.
     Float(f64),
 }
 
@@ -149,34 +174,62 @@ impl From<Percent> for f64 {
     }
 }
 
+/// A formatted metric for display.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PrettyMetric(pub String);
+pub struct PrettyMetric(Box<str>);
+
 impl Display for PrettyMetric {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.0)
     }
 }
+
+impl From<String> for PrettyMetric {
+    fn from(value: String) -> Self {
+        PrettyMetric(Box::from(value))
+    }
+}
+
+impl PartialEq<str> for PrettyMetric {
+    fn eq(&self, other: &str) -> bool {
+        self.0.as_ref() == other
+    }
+}
+
 impl PrettyMetric {
+    /// Convert this `PrettyMetric` into a `String`.
+    pub fn into_string(self) -> String {
+        self.0.into_string()
+    }
+
+    /// Format an integer with comma separators.
     pub fn integer(src: i64) -> Self {
-        PrettyMetric(src.separate_with_commas())
+        PrettyMetric::from(src.separate_with_commas())
     }
+
+    /// Format a fraction as a percentage.
     pub fn percent(m: f64) -> Self {
-        PrettyMetric(format!("{:.1}%", 100.0 * m))
+        PrettyMetric::from(format!("{:.1}%", 100.0 * m))
     }
+
+    /// Format a count with percentage in parentheses.
     pub fn count_and_percent(m: PercentMetric) -> Self {
-        match m.fraction() {
-            Some(f) => PrettyMetric(format!(
+        PrettyMetric::from(if let Some(f) = m.fraction() {
+            format!(
                 "{} ({})",
                 m.numerator.count().separate_with_commas(),
                 PrettyMetric::percent(f)
-            )),
-            None => PrettyMetric(format!("{} (---%)", m.numerator.count())),
-        }
+            )
+        } else {
+            format!("{} (---%)", m.numerator.count())
+        })
     }
+
+    /// Format a decimal with comma separators.
     pub fn decimal(m: f64) -> Self {
         let without_comma = format!("{m:.2}");
         let parts: Vec<_> = without_comma.split('.').collect();
-        PrettyMetric(format!(
+        PrettyMetric::from(format!(
             "{}.{}",
             PrettyMetric::integer(parts[0].parse::<i64>().unwrap()),
             parts[1]
@@ -184,41 +237,53 @@ impl PrettyMetric {
     }
 }
 
+/// A hero metric displayed prominently.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HeroMetric {
+    /// The threshold status.
     pub threshold: Threshold,
+    /// The metric name.
     pub name: String,
+    /// The formatted metric value.
     pub metric: PrettyMetric,
 }
 
 /// Usually used to attach heading to a card with a help snippet
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TitleWithHelp {
+    /// The help text.
     #[serde(rename = "helpText")]
     pub help: String,
+    /// The title.
     pub title: String,
 }
 
-/// Description of a specific term or metric under the collapsible help
-/// First element of the tuple is the term and the second element is the description
+/// Description of a specific term or metric under the collapsible help.
+/// First element of the tuple is the term and the second element is the description.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TermDesc(pub String, pub Vec<String>);
 impl TermDesc {
+    /// Create a term description with a single description.
     pub fn with_one_desc(term: impl ToString, desc: impl ToString) -> Self {
         TermDesc(term.to_string(), vec![desc.to_string()])
     }
 }
 
+/// A title with term descriptions.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TitleWithTermDesc {
+    /// The title.
     pub title: String,
+    /// The term descriptions.
     pub data: Vec<TermDesc>,
 }
 
+/// A row in a table.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TableRow(pub Vec<String>);
 
 impl TableRow {
+    /// Create a two-column row.
     pub fn two_col(c1: impl ToString, c2: impl ToString) -> Self {
         TableRow(vec![c1.to_string(), c2.to_string()])
     }
@@ -230,30 +295,41 @@ impl From<Vec<String>> for TableRow {
     }
 }
 
+/// A grouping header for a table.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GroupingHeader {
     header: String,
     optional: bool,
 }
 
+/// A generic table with optional header and grouping.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GenericTable {
+    /// The header row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub header: Option<Vec<String>>,
+    /// The data rows.
     pub rows: Vec<TableRow>,
+    /// The grouping header.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grouping_header: Option<GroupingHeader>,
 }
 
+/// A named table.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NamedTable {
+    /// The table name.
     pub name: String,
+    /// The table data.
     pub table: GenericTable,
 }
 
+/// A card with a table and help.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CardWithTable {
+    /// The table.
     pub table: GenericTable,
+    /// The help text.
     pub help: TitleWithHelp,
 }
 
@@ -270,37 +346,47 @@ const DEFAULT_PLOTLY_CONFIG: &str = r#"{
     ]
 }"#;
 
+/// Return the default Plotly config.
 pub fn default_plotly_config() -> Value {
     serde_json::from_str::<Value>(DEFAULT_PLOTLY_CONFIG).unwrap()
 }
 
+/// A chart with help text.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChartWithHelp {
+    /// The Plotly chart.
     pub plot: PlotlyChart,
+    /// The help text.
     pub help: TitleWithHelp,
 }
 
 impl Alert for ChartWithHelp {}
 
-// a titled plot where the plot can have
-// whatever data structure we want
-// this is useful for e.g. the JIBES biplot
+/// A titled plot where the plot can have any data structure.
+/// This is useful for e.g. the JIBES biplot.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RawChartWithHelp {
+    /// The raw plot data.
     pub plot: Box<RawValue>,
+    /// The help text.
     pub help: TitleWithHelp,
 }
 
 impl Alert for RawChartWithHelp {}
 
+/// A Plotly chart.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PlotlyChart {
+    /// The Plotly config.
     pub config: Value,
+    /// The chart data.
     pub data: Vec<Value>,
+    /// The chart layout.
     pub layout: Value,
 }
 
 impl PlotlyChart {
+    /// Create a chart with the given layout and data.
     pub fn with_layout_and_data<D: Serialize>(layout: Layout, data: Vec<D>) -> Self {
         PlotlyChart {
             config: default_plotly_config(),
@@ -312,6 +398,7 @@ impl PlotlyChart {
         }
     }
 
+    /// Create a new line plot.
     pub fn new_line_plot(
         x_data: Vec<f64>,
         y_data: Vec<f64>,
@@ -338,12 +425,17 @@ impl PlotlyChart {
     }
 }
 
+/// A count and percent metric.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct CountAndPercent(pub PercentMetric);
 
+/// Trait for making values pretty for display.
 pub trait MakePretty {
+    /// Format the value for display.
     fn make_pretty(&self) -> String;
+    /// Format the value for CSV output.
     fn to_string_for_csv(&self) -> String;
+    /// Convert to f64.
     fn as_f64(&self) -> f64;
 }
 
@@ -377,7 +469,7 @@ impl MakePretty for String {
 
 impl MakePretty for usize {
     fn make_pretty(&self) -> String {
-        PrettyMetric::integer(*self as i64).0
+        PrettyMetric::integer(*self as i64).into_string()
     }
 
     fn to_string_for_csv(&self) -> String {
@@ -393,10 +485,10 @@ impl MakePretty for Percent {
     fn make_pretty(&self) -> String {
         match &self {
             Percent::Metric(m) => match m.fraction() {
-                Some(f) => PrettyMetric::percent(f).0,
+                Some(f) => PrettyMetric::percent(f).into_string(),
                 None => "---%".to_string(),
             },
-            Percent::Float(f) => PrettyMetric::percent(*f).0,
+            Percent::Float(f) => PrettyMetric::percent(*f).into_string(),
         }
     }
 
@@ -414,7 +506,7 @@ impl MakePretty for Percent {
 
 impl MakePretty for CountAndPercent {
     fn make_pretty(&self) -> String {
-        PrettyMetric::count_and_percent(self.0).0
+        PrettyMetric::count_and_percent(self.0).into_string()
     }
 
     fn to_string_for_csv(&self) -> String {
@@ -428,7 +520,7 @@ impl MakePretty for CountAndPercent {
 
 impl MakePretty for f64 {
     fn make_pretty(&self) -> String {
-        PrettyMetric::decimal(*self).0
+        PrettyMetric::decimal(*self).into_string()
     }
 
     fn to_string_for_csv(&self) -> String {
@@ -440,6 +532,7 @@ impl MakePretty for f64 {
     }
 }
 
+/// A float value that formats as an integer.
 #[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct FloatAsInt(pub f64);
 
@@ -457,7 +550,6 @@ impl MakePretty for FloatAsInt {
     }
 }
 
-///
 /// The macro below allows us to declare a new card with a web summary table inside
 /// in terms of a Table struct and a Row struct
 /// The table serializes to JSON in the correct format for the web summary.
@@ -486,7 +578,6 @@ impl MakePretty for FloatAsInt {
 /// Therefore things like the Row struct definition, the header formatting, and the Row printing
 /// must be done with a "muncher" pattern where the desired things are built up recursively in the
 /// macro inputs and then turned into the desired struct or vec all at once.
-///
 #[macro_export]
 macro_rules! card_with_table {
     (
@@ -498,15 +589,10 @@ macro_rules! card_with_table {
             $($col_id:ident : $col_ty:ty : $col_header:literal,)*
         }
     ) => {
+        #[expect(missing_docs)]
         #[derive(Debug, Clone, Serialize, PartialEq)]
         #[serde(into = "CardWithTable")]
         pub struct $table_name(pub Vec<$row_name>);
-
-        /*impl Default for $table_name {
-            let mut v = Vec::new();
-            v.push($row_name::default());
-            fn default() -> $table_name{0: v}
-        }*/
 
         impl From<$table_name> for CardWithTable {
             fn from(src: $table_name) -> CardWithTable {
@@ -524,11 +610,14 @@ macro_rules! card_with_table {
             }
         }
 
-        // One row within the table
+        /// One row within `$table_name`
         #[derive(Debug, Clone, Serialize, PartialEq, Default)]
         #[serde(into = "TableRow")]
         pub struct $row_name {
-            $(pub $col_id: $col_ty,)*
+            $(
+                /// A column
+                pub $col_id: $col_ty,
+            )*
         }
 
         impl From<$row_name> for TableRow {

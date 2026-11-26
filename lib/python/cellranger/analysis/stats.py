@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 
 def normalize_by_umi(matrix: CountMatrix) -> csc_matrix | csr_matrix:
+    """Scale each barcode's counts so its total matches the median total count."""
     counts_per_bc = matrix.get_counts_per_bc()
     median_counts_per_bc = max(1.0, np.median(counts_per_bc))
     scaling_factors = median_counts_per_bc / counts_per_bc
@@ -86,14 +87,14 @@ def get_normalized_dispersion(
         return mat_disp
 
     # calc median dispersion per bin
-    (disp_meds, _, disp_bins) = scipy.stats.binned_statistic(
+    disp_meds, _, disp_bins = scipy.stats.binned_statistic(
         mat_mean, mat_disp, statistic="median", bins=quantiles
     )
 
     # calc median absolute deviation of dispersion per bin
     disp_meds_arr = disp_meds[disp_bins - 1]  # 0th bin is empty since our quantiles start from 0
     disp_abs_dev = abs(mat_disp - disp_meds_arr)
-    (disp_mads, _, disp_bins) = scipy.stats.binned_statistic(
+    disp_mads, _, disp_bins = scipy.stats.binned_statistic(
         mat_mean, disp_abs_dev, statistic="median", bins=quantiles
     )
 

@@ -1,6 +1,5 @@
 //! This module implements the `Metric` and `JsonReport` trait
 //! for common collections (`Vec`, `HashMap`)
-#![deny(missing_docs)]
 
 use crate::{JsonReport, JsonReporter, Metric, ToMetricPrefix, join_metric_name};
 use itertools::zip_eq;
@@ -124,7 +123,8 @@ mod tests {
         let mut m2: BTreeMap<String, CountMetric> = BTreeMap::new();
         m2.insert("Hello".into(), CountMetric::from(20));
         m2.insert("Blah".into(), CountMetric::from(40));
-        m1.merge(m2);
+        // Metric::merge conflicts with BTreeMap::merge. https://github.com/rust-lang/rust/issues/152152
+        Metric::merge(&mut m1, m2);
 
         let mut m: BTreeMap<String, CountMetric> = BTreeMap::new();
         m.insert("Hello".into(), CountMetric::from(30));

@@ -1,5 +1,4 @@
 [dependencies]
-crossbeam-channel = '0.5'
 crossbeam-utils = '0.8'
 
 [dependencies.anyhow]
@@ -7,6 +6,9 @@ workspace = true
 
 [dependencies.cr_types]
 path = '../cr_types'
+
+[dependencies.crossbeam-channel]
+workspace = true
 
 [dependencies.itertools]
 workspace = true

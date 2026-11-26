@@ -20,7 +20,7 @@ stage GET_CLOUPE_CELL_TYPES(
 """
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.cell_types:
         outs.cloupe_cas_types = None
         return

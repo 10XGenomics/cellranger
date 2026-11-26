@@ -1,12 +1,8 @@
-// Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
-
-use self::annotate::Annotation;
-use self::refx::RefData;
 use crate::core::barcode_fate::BarcodeFate;
 use crate::core::defs::{BarcodeContigs, Contig, EncloneControl};
 use crate::core::enclone_structs::BarcodeFates;
 use crate::enclone::misc3::sort_tig_bc;
+use anyhow::{Result, anyhow, ensure};
 use debruijn::dna_string::DnaString;
 use martian_filetypes::LazyFileTypeIO;
 use martian_filetypes::json_file::JsonFile;
@@ -14,8 +10,7 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fmt::Write;
 use string_utils::TextUtils;
-use vdj_ann::annotate::{ContigAnnotation, get_cdr3_using_ann};
-use vdj_ann::{annotate, refx};
+use vdj_ann::{Annotation, ContigAnnotation, RefData, get_cdr3_using_ann};
 use vdj_types::{VdjChain, VdjReceptor, VdjRegion};
 use vector_utils::{bin_position, unique_sort};
 
@@ -30,9 +25,8 @@ fn json_error(json: Option<&str>, msg: &str) -> anyhow::Error {
     } else {
         msgx += ".";
     }
-    msgx += "\n\n";
-    msgx += msg;
-    msgx += "\n\nHere is what you should do:\n\n\
+    write!(msgx, "\n\n{msg}\n\n").unwrap();
+    msgx += "Here is what you should do:\n\n\
         1. If you used cellranger version ≥ 4.0, the problem is very likely\n\
         that the directory outs/vdj_reference was not retained, so enclone\n\
         didn't see it, and had to guess what the reference sequence was.\n\
@@ -49,8 +43,7 @@ fn json_error(json: Option<&str>, msg: &str) -> anyhow::Error {
         Note that one way to get the error is to specify TCR when you meant BCR, or the\n\
         other way.\n\n\
         If you're stuck, please write to us at enclone@10xgenomics.com.\n";
-
-    anyhow::format_err!("{msgx}")
+    anyhow!("{msgx}")
 }
 
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
@@ -63,7 +56,6 @@ struct JsonParseResult {
     tig: Option<Contig>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn process_json_annotation(
     ann: ContigAnnotation,
     json_fpath: &str,
@@ -72,7 +64,7 @@ fn process_json_annotation(
     refdata: &RefData,
     to_ref_index: &HashMap<usize, usize>,
     donor_list: &[String],
-) -> anyhow::Result<JsonParseResult> {
+) -> Result<JsonParseResult> {
     let mut res: JsonParseResult = JsonParseResult::default();
 
     // Get cell status.  Sometime after CR 4.0 was released, and before 4.1 was released,
@@ -147,28 +139,27 @@ fn process_json_annotation(
                 v_stop_ref = a.annotation_match_end;
             }
             let gene_name = a.feature.gene_name;
-            if refdata.name[feature_idx] != gene_name {
-                return Err(anyhow::format_err!(
-                    "\nThere is an inconsistency between the reference \
-                     file used to create the Cell Ranger output files in\n{}\nand the \
-                     reference that enclone is using.\n\nFor example, the feature \
-                     numbered {} is\nthe gene {} in one and the gene {} in the other.\n\n\
-                     As far as we know, this type of error can only occur with Cell Ranger \
-                     versions before 4.0.\n\n\
-                     If this is mouse data, please use the argument MOUSE, and that may \
-                     solve the problem.\n\n\
-                     If this is human or mouse data, and you are OK with using the current \
-                     built-in reference that\nenclone has, \
-                     you can instead add the argument BUILT_IN to the command line.  This \
-                     forces\nrecomputation of annotations and may be somewhat slower.\n\n\
-                     A solution that should always work is to supply\n\
-                     REF=vdj_reference_fasta_filename as an argument to enclone.\n",
-                    json_fpath.rev_before("/"),
-                    feature_id,
-                    gene_name,
-                    refdata.name[feature_idx]
-                ));
-            }
+            ensure!(
+                refdata.name[feature_idx] == gene_name,
+                "\nThere is an inconsistency between the reference \
+                 file used to create the Cell Ranger output files in\n{}\nand the \
+                 reference that enclone is using.\n\nFor example, the feature \
+                 numbered {} is\nthe gene {} in one and the gene {} in the other.\n\n\
+                 As far as we know, this type of error can only occur with Cell Ranger \
+                 versions before 4.0.\n\n\
+                 If this is mouse data, please use the argument MOUSE, and that may \
+                 solve the problem.\n\n\
+                 If this is human or mouse data, and you are OK with using the current \
+                 built-in reference that\nenclone has, \
+                 you can instead add the argument BUILT_IN to the command line.  This \
+                 forces\nrecomputation of annotations and may be somewhat slower.\n\n\
+                 A solution that should always work is to supply\n\
+                 REF=vdj_reference_fasta_filename as an argument to enclone.\n",
+                json_fpath.rev_before("/"),
+                feature_id,
+                gene_name,
+                refdata.name[feature_idx]
+            );
             if region_type == VdjRegion::V && ref_start == 0 {
                 let chain = a.feature.chain;
                 chain_type = chain.to_string();
@@ -421,7 +412,7 @@ fn read_json(
     json: &JsonFile<Vec<ContigAnnotation>>,
     refdata: &RefData,
     to_ref_index: &HashMap<usize, usize>,
-) -> anyhow::Result<ReadJsonResult> {
+) -> Result<ReadJsonResult> {
     let mut tigs = Vec::new();
     let mut vdj_cells = Vec::new();
     let mut gex_cells = Vec::new();
@@ -499,7 +490,7 @@ pub(crate) struct Annotations {
 pub(crate) fn parse_json_annotations_files(
     ctl: &EncloneControl,
     refdata: &RefData,
-) -> anyhow::Result<Annotations> {
+) -> Result<Annotations> {
     // Note: only tracking truncated seq and quals initially
     let to_ref_index = refdata
         .id
@@ -508,12 +499,12 @@ pub(crate) fn parse_json_annotations_files(
         .enumerate()
         .map(|(i, &id)| (id as usize, i))
         .collect();
-    let results = ctl
+    let results: Vec<(usize, ReadJsonResult)> = ctl
         .origin_info
         .par_iter()
         .enumerate()
         .map(|(li, ds)| read_json(ctl, li, &ds.file, refdata, &to_ref_index).map(|r| (li, r)))
-        .collect::<anyhow::Result<Vec<_>>>()?;
+        .collect::<Result<_>>()?;
 
     let mut ann = Annotations {
         tig_bc: Vec::default(),
@@ -533,7 +524,7 @@ pub(crate) fn parse_json_annotations_files(
             }
         }
 
-        ann.tig_bc.extend(result.contig_data_by_barcode.into_iter());
+        ann.tig_bc.extend(result.contig_data_by_barcode);
         ann.gex_cells.push(result.gex_cells);
         ann.gex_cells_specified.push(result.gex_cells_specified);
     }

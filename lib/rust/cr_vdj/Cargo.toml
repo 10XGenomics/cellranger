@@ -42,6 +42,9 @@ workspace = true
 [dependencies.metric]
 path = '../metric'
 
+[dependencies.ndarray]
+workspace = true
+
 [dependencies.plotly]
 workspace = true
 
@@ -58,6 +61,7 @@ workspace = true
 workspace = true
 
 [dependencies.statrs]
+features = ['std']
 workspace = true
 
 [dependencies.strum]

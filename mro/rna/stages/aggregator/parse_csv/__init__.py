@@ -1,7 +1,7 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2017 10x Genomics, Inc. All rights reserved.
 #
+
+"""Parse and validate the aggregation CSV, resolving referenced file paths for each sample."""
 
 # TODO(Spatial team): This stage is no longer used by Count AGGR/Reanalyze at all, and
 # parse_aggr_csv.rs is used instead.
@@ -43,7 +43,7 @@ stage PARSE_CSV(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """PARSE_CSV stage inputs."""
 
     pipestance_root: mro_filetypes.path
@@ -53,7 +53,7 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     product_type: str
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """PARSE_CSV stage outputs."""
 
     aggregation_csv: mro_filetypes.csv
@@ -64,12 +64,12 @@ ChunkInputs = StageInputs
 ChunkOutputs = StageOutputs
 
 
-class agg_fields(NamedTuple):
+class agg_fields(NamedTuple):  # noqa: N801
     type: str
     required: bool
 
 
-class agg_folder_fields(NamedTuple):
+class agg_folder_fields(NamedTuple):  # noqa: N801
     """Aggr folder fields.
 
     Structured namedtuple for aggr fields
@@ -113,7 +113,7 @@ META_PARSE_CSV_FILES = {
 }
 
 
-def main(args: StageInputs, outs: StageOutputs):
+def main(args: StageInputs, outs: StageOutputs):  # noqa: ANN201
     """PARSE_CSV checks the header of the csv file, existance of provided paths/files for aggregation."""
     if args.reanalyze and not args.aggregation_csv:
         return  # CSV not required for reanalyze
@@ -144,7 +144,7 @@ def main(args: StageInputs, outs: StageOutputs):
     copy_csv(args.aggregation_csv, outs.aggregation_csv)
 
 
-def _replace_with_underscore(ex: UnicodeDecodeError):
+def _replace_with_underscore(ex: UnicodeDecodeError):  # noqa: ANN202
     return ("_", ex.end)
 
 
@@ -173,13 +173,13 @@ def _text_cleanup(text: str) -> str:
     )
 
 
-def copy_csv(in_csv, out_csv):
+def copy_csv(in_csv, out_csv):  # noqa: ANN001, ANN201
     """Copy CSV, fixing formatting as needed."""
     with open(in_csv) as reader, open(out_csv, "w") as writer:
         writer.write(reader.read().replace("\r", "\n"))
 
 
-def check_multiple_paths(
+def check_multiple_paths(  # noqa: RET503
     paths: list[str],
     piperoot: str,
     aggr_csv_path: str,
@@ -210,7 +210,7 @@ def check_multiple_paths(
 
     acceptable_paths = []
     if not isinstance(paths, list):
-        raise TypeError(f"Paths input must be a list of strings, not {type(paths)}")
+        raise TypeError(f"Paths input must be a list of strings, not {type(paths)}")  # noqa: TRY003
     for file_path in paths:
         test_path = Path(subfolder, file_path)
         # If absolute path, we assume that the user has provided the best possible path.
@@ -244,12 +244,12 @@ def check_multiple_paths(
         )
 
 
-def expand(path):
+def expand(path):  # noqa: ANN001, ANN201
     """Returns the full path."""
     return os.path.expandvars(os.path.expanduser(path))
 
 
-def _check_rows(reader_obj: csv.DictReader[str]):
+def _check_rows(reader_obj: csv.DictReader[str]):  # noqa: ANN202
     """Iterates through rows, exiting if any fields are blank.
 
     Args:
@@ -265,8 +265,11 @@ def _check_rows(reader_obj: csv.DictReader[str]):
         yield i, row
 
 
-def parse_sample_sheet(
-    piperoot, aggr_csv_path, field_validation, aggr_files
+def parse_sample_sheet(  # noqa: PLR0912, pylint: disable=too-many-locals
+    piperoot,  # noqa: ANN001
+    aggr_csv_path,  # noqa: ANN001
+    field_validation,  # noqa: ANN001
+    aggr_files,  # noqa: ANN001
 ) -> list[dict[str, str]]:
     """Checks that the csv carries the needed fields and that the file need files are present.
 
@@ -294,11 +297,9 @@ def parse_sample_sheet(
             if not field or field.isspace():
                 martian.exit("Your CSV header has an unnamed column, please name all columns.")
 
-        required_fields = [
-            field for field in field_validation.keys() if field_validation[field].required
-        ]
+        required_fields = [field for field in field_validation if field_validation[field].required]
         optional_fields = [
-            field for field in field_validation.keys() if not field_validation[field].required
+            field for field in field_validation if not field_validation[field].required
         ]
 
         found_fields = [field.lower() for field in fields]
@@ -309,9 +310,7 @@ def parse_sample_sheet(
         # If we find optional fields, we now consider those as required
         # NOTE: we rely below on an optional field (the 'spatial' folder with tissue positions)
         #       coming after the required fields (specifically the aggr h5)
-        for field in optional_fields:
-            if field in found_fields:
-                required_fields.append(field)
+        required_fields.extend(field for field in optional_fields if field in found_fields)
         check_unique = {}
         for field in required_fields:
             check_unique[field] = set()
@@ -371,7 +370,7 @@ def parse_sample_sheet(
                         is_visium_hd = mol_info.get_visium_hd_slide_name() is not None
                     if is_visium_hd:
                         martian.exit(
-                            f"Visium HD runs, such as in row {i+1} of your CSV, are not currently supported by spaceranger aggr."
+                            f"Visium HD runs, such as in row {i + 1} of your CSV, are not currently supported by spaceranger aggr."
                         )
             if AGG_SAMPLE_ID_FIELD in row:
                 row[cr_constants.AGG_ID_FIELD] = row.pop(AGG_SAMPLE_ID_FIELD)

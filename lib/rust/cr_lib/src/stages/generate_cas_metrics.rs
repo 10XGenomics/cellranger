@@ -1,6 +1,6 @@
 //! Martian stage GENERATE_CAS_METRICS
 //! Generate cell annotation metrics json
-#![deny(missing_docs)]
+
 use crate::cell_annotation_ws_parameters::{CellAnnotationMetrics, CellTypeInfo, MetadataStruct};
 use anyhow::{Ok, Result};
 use martian::prelude::*;

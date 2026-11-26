@@ -1,24 +1,28 @@
-// Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
-//
-// This set of functions writes a protobuf data structure that
-// Loupe uses to access clonotype data.
+//! Write a protobuf data structure that Loupe uses to access clonotype data.
 
-use self::refx::RefData;
 use crate::core::defs::{AltRef, ColInfo, EncloneControl, ExactClonotype};
 use crate::core::join_one::{REF_J_TRIM, REF_V_TRIM};
 use amino::codon_to_aa;
 use anyhow::{Context, Result};
 use bio::alignment::pairwise::Aligner;
-use enclone_proto::PROTO_VERSION;
-use enclone_proto::proto_io::write_proto;
-use enclone_proto::types::{
+use enclone_proto::{
     Alignment, Clonotype, ClonotypeChain, DonorReference, DonorReferenceItem, EncloneOutputs,
     ExactSubClonotype, ExactSubClonotypeChain, ExactSubClonotypeChainInfo,
-    InvariantTCellAnnotation, Metadata, Region, UniversalReference, UniversalReferenceItem,
+    InvariantTCellAnnotation, Metadata, PROTO_VERSION, Region, UniversalReference,
+    UniversalReferenceItem, write_proto,
 };
 use std::fmt::Write;
-use vdj_ann::refx;
+use std::path::Path;
+use vdj_ann::RefData;
+
+/// Semiglobal alignment of `x` against `y` using the standard loupe scoring.
+///
+/// `x` is fully aligned; `y` may have free end gaps.
+fn loupe_semiglobal_align(x: &[u8], y: &[u8]) -> bio::alignment::Alignment {
+    let score = |a: u8, b: u8| if a == b { 1i32 } else { -1i32 };
+    let mut aligner = Aligner::new(-7, -1, &score);
+    aligner.semiglobal(x, y)
+}
 
 // Export donor reference/inferred alt allele sequences
 pub(crate) fn make_donor_refs(alt_refs: &[AltRef], refdata: &RefData) -> Vec<DonorReferenceItem> {
@@ -78,7 +82,12 @@ pub(crate) fn make_donor_refs(alt_refs: &[AltRef], refdata: &RefData) -> Vec<Don
 }
 
 fn amino_acid(seq: &[u8], start: usize) -> Vec<u8> {
-    seq[start..].chunks_exact(3).map(codon_to_aa).collect()
+    seq[start..]
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|v| codon_to_aa(v))
+        .collect()
 }
 
 pub(crate) fn make_loupe_clonotype(
@@ -147,14 +156,12 @@ pub(crate) fn make_loupe_clonotype(
 
         let donor_v_idx = rsi.vpids[cx];
         let donor_j_idx = None;
-        let score = |a: u8, b: u8| if a == b { 1i32 } else { -1i32 };
         let universal_reference = concatu[cx].clone();
         let donor_reference = concatd[cx].clone();
-        let mut aligner = Aligner::new(-6, -1, &score);
-        let al = aligner.semiglobal(&nt_sequence, &universal_reference);
-        let universal_reference_aln = Alignment::from(&al);
-        let al = aligner.semiglobal(&nt_sequence, &donor_reference);
-        let donor_reference_aln = Alignment::from(&al);
+        let universal_reference_aln =
+            Alignment::from(&loupe_semiglobal_align(&nt_sequence, &universal_reference));
+        let donor_reference_aln =
+            Alignment::from(&loupe_semiglobal_align(&nt_sequence, &donor_reference));
 
         let aa_sequence = amino_acid(&nt_sequence, ex.share[m0].v_start);
         let aa_sequence_universal = amino_acid(&universal_reference, vstartu[cx]);
@@ -270,14 +277,14 @@ pub(crate) fn make_loupe_clonotype(
             // Build alignments.  Don't know that these are sensible
             // alignment parameters.
 
-            let score = |a: u8, b: u8| if a == b { 1i32 } else { -1i32 };
-            let mut aligner = Aligner::new(-6, -1, &score);
-            let al = aligner.semiglobal(&nt_sequence, &xchains[cx].nt_sequence);
-            let clonotype_consensus_aln = Alignment::from(&al);
-            let al = aligner.semiglobal(&nt_sequence, &concatu[cx]);
-            let universal_reference_aln = Alignment::from(&al);
-            let al = aligner.semiglobal(&nt_sequence, &concatd[cx]);
-            let donor_reference_aln = Alignment::from(&al);
+            let clonotype_consensus_aln = Alignment::from(&loupe_semiglobal_align(
+                &nt_sequence,
+                &xchains[cx].nt_sequence,
+            ));
+            let universal_reference_aln =
+                Alignment::from(&loupe_semiglobal_align(&nt_sequence, &concatu[cx]));
+            let donor_reference_aln =
+                Alignment::from(&loupe_semiglobal_align(&nt_sequence, &concatd[cx]));
 
             // Compute nucleotide percent identity.
 
@@ -464,6 +471,30 @@ pub(crate) fn loupe_out(
         },
     };
 
-    write_proto(enclone_outputs, &ctl.cr_opt.proto)?;
+    write_proto(enclone_outputs, Path::new(&ctl.cr_opt.proto))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_loupe_semiglobal_align_gap_penalty() {
+        // bio 4.0 changed gap cost to gap_open + gap_extend*(n-1) for a gap of length n.
+        // gap_open was adjusted from -6 to -7 so the total cost is unchanged.
+        //
+        // x = A^9 + T^9, y = A^9 + C^10 + T^9: optimal semiglobal alignment skips the 10 C's.
+        // Expected score = 9 matches + gap(10) + 9 matches = 18 + (-7 + -1*9) = 2.
+        // With wrong gap_open=-6 the score would be 3.
+        let x: Vec<u8> = b"A".repeat(9).into_iter().chain(b"T".repeat(9)).collect();
+        let y: Vec<u8> = b"A"
+            .repeat(9)
+            .into_iter()
+            .chain(b"C".repeat(10))
+            .chain(b"T".repeat(9))
+            .collect();
+        let al = loupe_semiglobal_align(&x, &y);
+        assert_eq!(al.score, 2);
+    }
 }

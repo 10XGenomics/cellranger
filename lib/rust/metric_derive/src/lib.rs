@@ -68,11 +68,11 @@ pub fn derive_metric_trait(input: TokenStream) -> TokenStream {
     let expanded = match input.data {
         Data::Struct(ref data) => match data.fields {
             Fields::Named(ref fields) => {
-                let fnames = fields
+                let fnames: Vec<_> = fields
                     .named
                     .iter()
                     .map(|f| f.ident.as_ref().unwrap())
-                    .collect::<Vec<_>>();
+                    .collect();
                 let fnames_copy1 = fnames.clone();
                 let fnames_copy2 = fnames.clone();
 
@@ -80,6 +80,8 @@ pub fn derive_metric_trait(input: TokenStream) -> TokenStream {
                     // The generated impl
                     #[automatically_derived]
                     impl #impl_generics Metric for #name #ty_generics #where_clause {
+                        // Metric::merge conflicts with BTreeMap::merge. https://github.com/rust-lang/rust/issues/152152
+                        #[expect(unstable_name_collisions)]
                         fn merge(&mut self, other: Self) {
                             #(
                                 self.#fnames_copy1.merge(other.#fnames_copy2);
@@ -112,7 +114,7 @@ pub fn derive_metric_trait(input: TokenStream) -> TokenStream {
                 }
             }
             Fields::Unnamed(ref fields) => {
-                let indices = fields
+                let indices: Vec<_> = fields
                     .unnamed
                     .iter()
                     .enumerate()
@@ -120,7 +122,7 @@ pub fn derive_metric_trait(input: TokenStream) -> TokenStream {
                         index: i as u32,
                         span: f.span(),
                     })
-                    .collect::<Vec<_>>();
+                    .collect();
                 let indices_copy = indices.clone();
                 quote! {
                     // The generated impl

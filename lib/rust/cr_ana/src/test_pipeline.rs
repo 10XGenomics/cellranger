@@ -1,9 +1,7 @@
 //! Secondary analysis pipeline for testing
-#![deny(missing_docs)]
 
 use crate::stage_testing::run_stage;
-use crate::stages::pca::{PcaStage, PcaStageInputs};
-use crate::stages::umap::{UmapStage, UmapStageInputs};
+use crate::stages::{PcaStage, PcaStageInputs, UmapStage, UmapStageInputs};
 use crate::types::{H5File, ReductionType};
 use anyhow::Result;
 use martian::prelude::*;
@@ -27,7 +25,7 @@ struct SecondaryTestOutputs {
 
 struct SecondaryTest;
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for SecondaryTest {
     type StageInputs = SecondaryTestInputs;
     type StageOutputs = SecondaryTestOutputs;

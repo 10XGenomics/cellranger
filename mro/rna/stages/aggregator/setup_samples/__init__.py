@@ -1,8 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10x Genomics, Inc. All rights reserved.
 #
-
+"""Validate and set up per-sample inputs for the aggregation pipeline."""
 
 from __future__ import annotations
 
@@ -35,13 +33,13 @@ stage SETUP_SAMPLES(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """SETUP_SAMPLES stage inputs."""
 
-    sample_defs: None | list[dict]  # TODO: be more specific with the type here
+    sample_defs: list[dict] | None  # TODO: be more specific with the type here
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """SETUP_SAMPLES stage outputs."""
 
     gem_group_index: dict  # TODO: be more specific with the type here
@@ -55,7 +53,7 @@ ChunkInputs = StageInputs
 ChunkOutputs = StageOutputs
 
 
-def main(args: StageInputs, outs: StageOutputs):
+def main(args: StageInputs, outs: StageOutputs):  # pylint: disable=too-many-locals  # noqa: ANN201
     new_gg = 0
     gg_index = {}
     libraries = []
@@ -70,7 +68,7 @@ def main(args: StageInputs, outs: StageOutputs):
 
     sample_defs = [] if args.sample_defs is None else args.sample_defs
     new_library_ids = OrderedDict()
-    disable_crispr = True
+    disable_crispr_secondary_analysis = True
     for sample_def in sample_defs:
         seen_ggs = set()
 
@@ -90,7 +88,7 @@ def main(args: StageInputs, outs: StageOutputs):
         for lib_idx, old_lib in enumerate(old_libraries):
             # Check for presence of crispr libraries
             if old_lib["library_type"] == rna_library.CRISPR_LIBRARY_TYPE:
-                disable_crispr = False
+                disable_crispr_secondary_analysis = False
             # Remap gem groups
             old_gg = int(old_lib["gem_group"])
 
@@ -130,7 +128,7 @@ def main(args: StageInputs, outs: StageOutputs):
     outs.chemistry_batch_correction = chemistry_batch_correction
 
     outs.target_gene_ids_csv = None  # FIXME: This out does not exist
-    outs.disable_crispr_aggr = disable_crispr
+    outs.disable_crispr_aggr = disable_crispr_secondary_analysis
 
     # Write the "gem group index" (a legacy structure) for Loupe
     with open(outs.gem_group_index_json, "w") as outfile:

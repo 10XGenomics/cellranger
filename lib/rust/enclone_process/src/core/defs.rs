@@ -1,5 +1,4 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![expect(missing_docs)]
 
 use debruijn::dna_string::DnaString;
 use itertools::Itertools;
@@ -7,7 +6,7 @@ use martian_derive::MartianStruct;
 use martian_filetypes::json_file::JsonFile;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use vdj_ann::annotate::{Annotation, ContigAnnotation};
+use vdj_ann::{Annotation, ContigAnnotation};
 use vdj_types::VdjReceptor;
 
 /// Metadata for a single clonotyping dataset.
@@ -21,9 +20,12 @@ pub struct Dataset {
     pub origin_id: String,
 }
 
+/// Clonotyping input specification.
 #[derive(Debug, Default)]
 pub struct InputSpec {
+    /// VDJ receptor type (TCR/BCR).
     pub receptor: VdjReceptor,
+    /// List of origin datasets.
     pub origin_info: Vec<Dataset>,
 }
 
@@ -58,6 +60,7 @@ pub struct ClonotypingConfig {
     pub split_max_chains: usize,
 }
 
+/// Configuration for clonotype filtering.
 #[derive(Debug, PartialEq)]
 pub struct ClonotypingFilterConfig {
     /// heavy -> weak chain graph filtering

@@ -3,12 +3,14 @@ name = 'cellranger'
 test = false
 
 [dependencies]
-dirs = '6'
+dirs = '7'
 shell-escape = '0.1.5'
 terminal_size = '0.4'
-url = '2.5.8'
 
 [dependencies.anyhow]
+workspace = true
+
+[dependencies.base64]
 workspace = true
 
 [dependencies.clap]
@@ -67,8 +69,11 @@ workspace = true
 [dependencies.tiff]
 workspace = true
 
-[dependencies.vdj_reference]
-path = '../vdj_reference'
+[dependencies.universal_io]
+path = '../universal_io'
+
+[dependencies.url]
+workspace = true
 
 [lib]
 test = false

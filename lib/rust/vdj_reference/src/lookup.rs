@@ -1,6 +1,5 @@
-#![expect(missing_docs)]
 use crate::{VdjHierarchy, VdjReference};
-use ahash::HashMapExt;
+use byteseq::revcomp;
 use metric::TxHashMap;
 
 const DEFAULT_KMER_LENGTH: usize = 20;
@@ -17,7 +16,9 @@ const DEFAULT_KMER_LENGTH: usize = 20;
 ///   one kmer in the read maps to `choice` and no kmers in the read maps to other choices.
 #[derive(Debug, Copy, Clone)]
 pub enum KmerClassifyStrategy {
+    /// Return the `choice` corresponding to the first kmer match in the read
     Lazy,
+    /// Return a `choice` only if at least one kmer maps to it and no kmers map to other choices
     Strict,
 }
 
@@ -34,8 +35,7 @@ pub enum KmerClassifyStrategy {
 /// `KmerClassifyStrategy`.
 #[derive(Debug)]
 pub struct KmerClassify<'a, T> {
-    kmer_len: usize,
-    kmer_hash: TxHashMap<&'a [u8], T>,
+    kmer_hash: TxHashMap<&'a [u8; DEFAULT_KMER_LENGTH], T>,
     strategy: KmerClassifyStrategy,
 }
 
@@ -43,37 +43,18 @@ impl<'a, T> KmerClassify<'a, T>
 where
     T: VdjHierarchy,
 {
-    /// Create a new `KmerClassify` object with a kmer length of 20 and `Lazy` strategy.
+    /// Create a new `KmerClassify` object with the `Lazy` strategy.
     pub fn new(reference: &'a VdjReference) -> Self {
-        KmerClassify::with_kmer_len_and_strategy(
-            reference,
-            DEFAULT_KMER_LENGTH,
-            KmerClassifyStrategy::Lazy,
-        )
+        KmerClassify::with_strategy(reference, KmerClassifyStrategy::Lazy)
     }
 
-    /// Create a new `KmerClassify` object with the given kmer length and `Lazy` strategy.
-    pub fn with_kmer_len(reference: &'a VdjReference, kmer_len: usize) -> Self {
-        KmerClassify::with_kmer_len_and_strategy(reference, kmer_len, KmerClassifyStrategy::Lazy)
-    }
-
-    /// Create a new `KmerClassify` object with a kmer length of 20 and the given strategy.
+    /// Create a new `KmerClassify` object with a strategy.
     pub fn with_strategy(reference: &'a VdjReference, strategy: KmerClassifyStrategy) -> Self {
-        KmerClassify::with_kmer_len_and_strategy(reference, DEFAULT_KMER_LENGTH, strategy)
-    }
-
-    /// Create a new `KmerClassify` object with the given kmer length and strategy.
-    pub fn with_kmer_len_and_strategy(
-        reference: &'a VdjReference,
-        kmer_len: usize,
-        strategy: KmerClassifyStrategy,
-    ) -> Self {
         // Hashmap from kmer to Option<T>. The value will be none if more than one value of `T` maps to that kmer.
         let mut kmer_hash_build = TxHashMap::default();
         for ref_entry in reference {
-            let seq = ref_entry.seq();
             let choice = Some(T::from_entry(ref_entry));
-            for kmer in seq.windows(kmer_len) {
+            for kmer in ref_entry.seq().array_windows() {
                 kmer_hash_build
                     .entry(kmer)
                     .and_modify(|val| {
@@ -85,15 +66,12 @@ where
                     .or_insert(choice);
             }
         }
-        let mut kmer_hash = TxHashMap::with_capacity(kmer_hash_build.len());
-        for (k, v) in kmer_hash_build {
-            if let Some(val) = v {
-                kmer_hash.insert(k, val);
-            }
-        }
+        let kmer_hash = kmer_hash_build
+            .into_iter()
+            .filter_map(|(k, v)| v.map(|v| (k, v)))
+            .collect();
         KmerClassify {
             kmer_hash,
-            kmer_len,
             strategy,
         }
     }
@@ -118,7 +96,7 @@ where
     pub fn classify(&self, read: &[u8]) -> Option<T> {
         use KmerClassifyStrategy::{Lazy, Strict};
         let mut choice = None;
-        for kmer in read.windows(self.kmer_len) {
+        for kmer in read.array_windows() {
             if let Some(&val) = self.kmer_hash.get(&kmer) {
                 match self.strategy {
                     Lazy => return Some(val), // Return the first matching choice
@@ -143,7 +121,7 @@ where
     /// read prior to kmer search. Computing the reverse complement triggers an allocation
     /// of a new vector with the same length as the read
     pub fn classify_rc(&self, read: &[u8]) -> Option<T> {
-        let read_rc = byteseq::revcomp(read);
+        let read_rc: Vec<u8> = revcomp(read).collect();
         self.classify(&read_rc)
     }
 

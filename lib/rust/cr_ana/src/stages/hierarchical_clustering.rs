@@ -1,12 +1,10 @@
 //! Martian stage RUN_HIERARCHICAL_CLUSTERING
-#![expect(missing_docs)]
 
 use crate::hclust_utils::get_cluster_representatives;
 use crate::io::{csv, h5};
 use crate::types::{ClusteringResult, ClusteringType, H5File};
 use anyhow::Result;
-use cr_types::FeatureBarcodeType;
-use cr_types::reference::feature_reference::FeatureType;
+use cr_types::{FeatureBarcodeType, FeatureType};
 use hclust::{ClusterDirection, DistanceMetric, HierarchicalCluster, LinkageMethod};
 use hdf5_io::matrix::read_adaptive_csr_matrix;
 use martian::{MartianRover, MartianStage, Resource, StageDef};
@@ -40,9 +38,10 @@ pub struct HierarchicalClusteringChunkInputs {
     feature_type: FeatureType,
 }
 
+/// Martian stage for hierarchical clustering.
 pub struct HierarchicalClusteringStage;
 
-#[make_mro(stage_name = RUN_HIERARCHICAL_CLUSTERING, mem_gb = 4, threads = 1)]
+#[make_mro(stage_name = RUN_HIERARCHICAL_CLUSTERING, threads = 1, volatile = strict)]
 impl MartianStage for HierarchicalClusteringStage {
     type StageInputs = HierarchicalClusteringStageInputs;
     type StageOutputs = HierarchicalClusteringStageOutputs;

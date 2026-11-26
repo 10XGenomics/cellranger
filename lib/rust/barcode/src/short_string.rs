@@ -1,7 +1,7 @@
 //! A stack-allocated immutable string.
-#![deny(missing_docs)]
 
 use anyhow::{Result, bail};
+use martian::{AsMartianPrimaryType, MartianPrimaryType};
 use metric::AsMetricPrefix;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -160,6 +160,12 @@ impl<'de, const N: usize> Deserialize<'de> for ShortString<N> {
         D: Deserializer<'de>,
     {
         deserializer.deserialize_str(ShortStringVisitor)
+    }
+}
+
+impl<const N: usize> AsMartianPrimaryType for ShortString<N> {
+    fn as_martian_primary_type() -> MartianPrimaryType {
+        MartianPrimaryType::Str
     }
 }
 

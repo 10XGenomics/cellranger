@@ -22,7 +22,7 @@ stage BUILD_ANTIGEN_AGGR_WEB_SUMMARY(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """BUILD_ANTIGEN_AGGR_WEB_SUMMARY stage inputs."""
 
     antigen_histograms_json: mro_filetypes.json | None
@@ -30,7 +30,7 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     clonotype_clustermap_json: mro_filetypes.json | None
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """BUILD_ANTIGEN_AGGR_WEB_SUMMARY stage outputs."""
 
     antigen_tab: mro_filetypes.json | None
@@ -44,7 +44,7 @@ ANTIGEN_TREEMAP = "antigen_treemap_plot"
 ANTIGEN_CLONOTYPE_CLUSTERMAP = "clonotype_clustermap"
 
 
-def main(args: StageInputs, outs: StageOutputs):
+def main(args: StageInputs, outs: StageOutputs):  # noqa: ANN201
     antigen_tab = {}
 
     if args.antigen_histograms_json is not None:

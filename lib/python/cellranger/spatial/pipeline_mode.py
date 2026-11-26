@@ -3,14 +3,13 @@
 #
 """Define the pipeline mode for spatial imaging subpipeline."""
 
-
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 from typing import NamedTuple
 
 
-class Product(str, Enum):
+class Product(StrEnum):
     """Product being analyzed."""
 
     VISIUM = "Visium"
@@ -18,7 +17,7 @@ class Product(str, Enum):
     VISIUM_HD_NOCYT_PD = "Visium-HD no CytAssist image"
 
 
-class SlideType(str, Enum):
+class SlideType(StrEnum):
     """Type of visium slide used."""
 
     VISIUM = "Visium-Slide"
@@ -33,7 +32,7 @@ class PipelineMode(NamedTuple):
     product: Product
     slide: SlideType
 
-    def validate(self):
+    def validate(self):  # noqa: ANN201
         """Validate the pipeline mode is valid."""
         # TODO: (dongyao) once we finalize the utility of the PipelineMode,
         # add check to prevent illegal product-slide combination
@@ -41,14 +40,14 @@ class PipelineMode(NamedTuple):
         try:
             _ = Product(self.product)
         except Exception as err:
-            raise ValueError(
+            raise ValueError(  # noqa: TRY003
                 f"invalid product '{self.product!s}' of type {type(self.product)}"
             ) from err
 
         try:
             _ = SlideType(self.slide)
         except Exception as err:
-            raise ValueError(
+            raise ValueError(  # noqa: TRY003
                 f"invalid slide type '{self.slide!s}' of type {type(self.slide)}"
             ) from err
 

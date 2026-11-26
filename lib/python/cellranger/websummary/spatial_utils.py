@@ -32,6 +32,8 @@ SPATIAL_COMMAND_NAME = "Space Ranger"
 
 
 class SpatialReportArgs(NamedTuple):
+    """Arguments needed to build the spatial web summary report."""
+
     sample_id: str
     sample_desc: str
     scalefactors: str
@@ -52,7 +54,7 @@ class SpatialReportArgs(NamedTuple):
     aligner: str
 
 
-def _make_array_plot_layout(title, encoded_image):
+def _make_array_plot_layout(title, encoded_image):  # noqa: ANN001, ANN202
     xlo, xhi, ylo, yhi = encoded_image.cropbox
 
     layout = {
@@ -127,7 +129,7 @@ def _make_array_plot_layout(title, encoded_image):
     return layout
 
 
-def make_array_plot(title, encoded_image, data):
+def make_array_plot(title, encoded_image, data):  # noqa: ANN001, ANN201
     """Generate plot layout for displaying spatial images overlaid with spots."""
     assert isinstance(encoded_image, WebImage)
     return {
@@ -137,10 +139,12 @@ def make_array_plot(title, encoded_image, data):
     }
 
 
-def umi_on_spatial_plot(sample_data, coords, encoded_image, library_type):
+def umi_on_spatial_plot(sample_data, coords, encoded_image, library_type):  # noqa: ANN001, ANN201
     """:param sample_data: Instance of webshim.data.SampleData.
 
+    :param coords: dataframe of spot barcode coordinates to join with UMI counts.
     :param encoded_image: Instance of WebImage
+    :param library_type: library type used to select which features' counts are summed per barcode.
     :return:
     """
     analysis = sample_data.get_analysis(SingleGenomeAnalysis)
@@ -184,20 +188,24 @@ def umi_on_spatial_plot(sample_data, coords, encoded_image, library_type):
                 },
             },
             "hovertemplate": "(%{x:.3f}, %{y:.3f}) <br> " + "UMI counts: %{text}<extra></extra>",
-            "text": [f"{umis:,d}" for umis in cbd[umi_col_name].values],
+            "text": [f"{umis:,d}" for umis in cbd[umi_col_name].values],  # noqa: PD011
         }
     ]
     return make_array_plot(title, encoded_image, data)
 
 
-def tissue_plots_by_clustering_spatial(
-    sample_data, coords, encoded_image, library_type=rna_library.GENE_EXPRESSION_LIBRARY_TYPE
+def tissue_plots_by_clustering_spatial(  # noqa: ANN201
+    sample_data,  # noqa: ANN001
+    coords,  # noqa: ANN001
+    encoded_image,  # noqa: ANN001
+    library_type=rna_library.GENE_EXPRESSION_LIBRARY_TYPE,  # noqa: ANN001
 ):
     """Get the data structure that represents the plots for all the tissues.
 
     :param sample_data: Instance of webshim.data.SampleData
     :param coords:
     :param encoded_image: Instance of WebImage
+    :param library_type: library type (GEX or Antibody) used to select which clusterings to plot.
     :return: A SharedCoordinatePlotCollection object
     """
     if sample_data is None:
@@ -208,20 +216,21 @@ def tissue_plots_by_clustering_spatial(
     return tissue_plots_by_clustering_spatial_helper(analysis, coords, encoded_image, library_type)
 
 
-def tissue_plots_by_clustering_spatial_helper(
-    analysis,
-    coords,
-    encoded_image,
-    library_type,
-    title="Tissue Plot with Spots Colored by Clustering",
+def tissue_plots_by_clustering_spatial_helper(  # noqa: ANN201
+    analysis,  # noqa: ANN001
+    coords,  # noqa: ANN001
+    encoded_image,  # noqa: ANN001
+    library_type,  # noqa: ANN001
+    title="Tissue Plot with Spots Colored by Clustering",  # noqa: ANN001
 ):
     """Get the data structure that represents the plots for all the tissues.
 
     Args:
         analysis: the loaded analysis h5 object
-        coords:
+        coords: dataframe of spot barcode coordinates to join with clustering labels
         encoded_image: Instance of WebImage
         library_type: GEX or Antibody
+        title: title used for the tissue plot
 
     Returns:
         SharedCoordinatePlotCollection: object
@@ -247,7 +256,6 @@ def tissue_plots_by_clustering_spatial_helper(
     clusters_df = pd.DataFrame.from_dict(clusters_dict)
     clusters_df.set_index("barcode", inplace=True)
     cluster_tissue_df = clusters_df.join(coords[[IMAGEX_LOWRES, IMAGEY_LOWRES]])
-    # pylint: disable=too-many-function-args
     tissue_plot_data = SharedCoordinatePlotCollection(
         cluster_tissue_df[IMAGEX_LOWRES].to_list(),
         cluster_tissue_df[IMAGEY_LOWRES].to_list(),
@@ -262,8 +270,12 @@ def tissue_plots_by_clustering_spatial_helper(
     return tissue_plot_data
 
 
-def make_path_and_encode(
-    chart, filename: str, lossless=True, crop_box: np.ndarray | None = None, padding: int = 0
+def make_path_and_encode(  # noqa: ANN201
+    chart,  # noqa: ANN001
+    filename: str,
+    lossless=True,  # noqa: ANN001
+    crop_box: np.ndarray | None = None,
+    padding: int = 0,
 ):
     """Make a path for the chart and encode it as a base64 image.
 
@@ -285,7 +297,7 @@ def make_path_and_encode(
     return base64_encode_image(chart_path)
 
 
-def scale_geometry(geometry, scale_factor):
+def scale_geometry(geometry, scale_factor):  # noqa: ANN001, ANN201
     """Scales the coordinates of a given geometry by a specified scale factor.
 
     Args:
@@ -304,4 +316,4 @@ def scale_geometry(geometry, scale_factor):
         ]
         return {"type": geometry["type"], "coordinates": scaled_coordinates}
     else:
-        raise ValueError("Unsupported geometry type")
+        raise ValueError("Unsupported geometry type")  # noqa: TRY003

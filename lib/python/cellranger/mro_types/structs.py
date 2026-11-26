@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2025 10X Genomics, Inc. All rights reserved.
 #
 """Martian Python types."""
@@ -19,17 +17,26 @@ if TYPE_CHECKING:
         fasta,
         fasta_fai,
         fastq,
+        file,
         geojson,
         h5,
         json,
         npy,
         path,
         pb,
+        png,
         tiff,
         tsv,
         vcf,
         vloupe_,
     )
+
+
+class AnnotationFiles(TypedDict):
+    """Per-read annotation shards plus the read count they cover."""
+
+    num_reads: int
+    files: list[str]
 
 
 class WhitelistSpec(TypedDict):
@@ -104,6 +111,26 @@ class ReferenceInfo(TypedDict):
     genomes: list[str]
     version: str
     transcriptome_info: TranscriptomeFileInfo | None
+
+
+class StaticPipelineConfig(TypedDict):
+    """Pipeline disable flags determined by the multi config CSV."""
+
+    disable_vdj: bool
+    disable_vdj_t_gd: bool
+    disable_vdj_t: bool
+    disable_vdj_b: bool
+    disable_count: bool
+    disable_antibody: bool
+    disable_antigen: bool
+    disable_crispr_secondary_analysis: bool
+    disable_library_crispr_secondary_analysis: bool
+    disable_library_cas: bool
+    disable_library_count_analyzer: bool
+    disable_cell_annotation: bool
+    disable_multiplexing: bool
+    not_multiplexed: bool
+    disable_rtl: bool
 
 
 class ProbeBCDef(TypedDict):
@@ -253,10 +280,32 @@ class SampleMatrices(TypedDict):
     filtered_matrix_h5: h5
     filtered_matrix_mex: path
     raw_matrix_h5: h5
-    raw_probe_bc_matrix: h5 | None
     raw_matrix_mex: path
     filtered_barcodes: csv
     aggregate_barcodes: csv | None
+
+
+class GexMatrices(TypedDict):
+    """Gene expression matrices for one sample or library."""
+
+    filtered_matrix_h5: h5
+    raw_matrix_h5: h5
+    filtered_barcodes: csv
+
+
+class VdjDemuxSampleInfo(TypedDict):
+    """Per-sample inputs to the per-sample VDJ analyzer."""
+
+    sample_id: str
+    gex_matrices: GexMatrices | None
+    sample_barcode_ids: list[str]
+
+
+class SampleProbeFiles(TypedDict):
+    """Per-sample probe files."""
+
+    sample: str
+    raw_probe_bc_matrix: h5 | None
     per_probe_metrics: csv | None
 
 
@@ -337,6 +386,7 @@ class SampleDef(TypedDict):
     sample_names: list[str]
     subsample_rate: float
     fastq_id: str
+    declared_platform: str
 
 
 class VdjInputsCS(TypedDict):
@@ -375,9 +425,9 @@ class SegmentationInputs(TypedDict):
 class VdjCellsPD(TypedDict):
     """VDJ cells PD struct."""
 
-    vdj_t: None | json
-    vdj_t_gd: None | json
-    vdj_b: None | json
+    vdj_t: json | None
+    vdj_t_gd: json | None
+    vdj_b: json | None
 
 
 class WhiteList(TypedDict):
@@ -437,9 +487,10 @@ class ReducedSampleDef(TypedDict):
     """Reduced sample definition."""
 
     fastq_mode: str
-    lanes: list[int]
+    lanes: list[int] | None
     read_path: path
-    sample_indices: list[str]
+    sample_indices: list[str] | None
+    sample_names: list[str] | None
 
 
 # mro/rna/_cr_lib_stages.mro
@@ -467,33 +518,33 @@ class VdjInputs(TypedDict):
 class VdjOutputsCS(TypedDict):
     """VDJ customer-facing outputs struct."""
 
-    metrics_summary_csv: None | csv
-    clonotypes: None | csv
-    filtered_contig_fasta: None | fasta
-    filtered_contig_fastq: None | fastq
-    filtered_contig_annotations_csv: None | csv
-    all_contig_fasta: None | fasta
-    all_contig_fasta_fai: None | fasta_fai
-    all_contig_fastq: None | fastq
-    all_contig_bam: None | bam
-    all_contig_bam_bai: None | bam_bai
-    all_contig_annotations_json: None | json
-    all_contig_annotations_bed: None | bed
-    all_contig_annotations_csv: None | csv
-    cell_barcodes: None | json
-    consensus_fasta: None | fasta
-    consensus_fasta_fai: None | fasta_fai
-    consensus_bam: None | bam
-    consensus_bam_bai: None | bam_bai
-    consensus_annotations_csv: None | csv
-    concat_ref_fasta: None | fasta
-    concat_ref_fasta_fai: None | fasta_fai
-    concat_ref_bam: None | bam
-    concat_ref_bam_bai: None | bam_bai
-    vloupe: None | vloupe_
-    airr_rearrangement: None | tsv
-    donor_regions: None | fa
-    vdj_contig_info: None | pb
+    metrics_summary_csv: csv | None
+    clonotypes: csv | None
+    filtered_contig_fasta: fasta | None
+    filtered_contig_fastq: fastq | None
+    filtered_contig_annotations_csv: csv | None
+    all_contig_fasta: fasta | None
+    all_contig_fasta_fai: fasta_fai | None
+    all_contig_fastq: fastq | None
+    all_contig_bam: bam | None
+    all_contig_bam_bai: bam_bai | None
+    all_contig_annotations_json: json | None
+    all_contig_annotations_bed: bed | None
+    all_contig_annotations_csv: csv | None
+    cell_barcodes: json | None
+    consensus_fasta: fasta | None
+    consensus_fasta_fai: fasta_fai | None
+    consensus_bam: bam | None
+    consensus_bam_bai: bam_bai | None
+    consensus_annotations_csv: csv | None
+    concat_ref_fasta: fasta | None
+    concat_ref_fasta_fai: fasta_fai | None
+    concat_ref_bam: bam | None
+    concat_ref_bam_bai: bam_bai | None
+    vloupe: vloupe_ | None
+    airr_rearrangement: tsv | None
+    donor_regions: fa | None
+    vdj_contig_info: pb | None
 
 
 # mro/rna/_sc_rna_meta_analysis_stages_pd.mro
@@ -513,3 +564,36 @@ class TargetedMetadata(TypedDict):
     orig_filtered_barcodes_csv: csv
     matched_filtered_barcodes_csv: csv
     num_cells_to_subset: int
+
+
+class MetaAnalInputFromVdjAggr(TypedDict):
+    """Input from VDJ aggregation for meta-analysis."""
+
+    clonotypes: csv
+    filtered_contig_annotations_csv: csv
+
+
+class MetaAnalStageResult(TypedDict):
+    """Result from a meta-analysis stage."""
+
+    figures: list[file]
+    title: str
+    text: str
+    tab: str
+
+
+class PlotsResults(TypedDict):
+    """Results from a plots stage."""
+
+    figures: list[png]
+    title: str
+    tab: str
+
+
+# mro/cloud/batch_correction_pd.mro
+class CloupeMatrixDef(TypedDict):
+    """Loupe matrix definition for cloud batch correction."""
+
+    batch_name: str
+    uuid: str
+    filepath: str

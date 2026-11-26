@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
 #
+"""Library type constants (Gene Expression, VDJ, ATAC, etc.)."""
 
 MULTI_REFS_PREFIX = "multi"
 

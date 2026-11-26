@@ -1,8 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
 #
 """Chain types used by the VDJ pipeline."""
+
 from __future__ import annotations
 
 import cellranger.vdj.constants as vdj_constants
@@ -13,10 +12,10 @@ TR_GD_CHAIN_TYPE = b"TR_GD"
 IG_CHAIN_TYPE = b"IG"
 VDJ_CHAIN_TYPES = [TR_CHAIN_TYPE, TR_GD_CHAIN_TYPE, IG_CHAIN_TYPE]
 AUTO_CHAIN_TYPE = b"auto"  # Autodetect the chain type filter
-CHAIN_TYPE_SPECS = VDJ_CHAIN_TYPES + [AUTO_CHAIN_TYPE]
+CHAIN_TYPE_SPECS = [*VDJ_CHAIN_TYPES, AUTO_CHAIN_TYPE]
 
 
-def load_chains_from_chain_type(chain_type: bytes | str):
+def load_chains_from_chain_type(chain_type: bytes | str):  # noqa: ANN201
     """Get the chains for a chain type.
 
     Args:

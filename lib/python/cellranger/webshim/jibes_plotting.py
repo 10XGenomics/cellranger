@@ -3,6 +3,7 @@
 #
 
 """File meant to provide some functions used by others, without a dependency on websummary."""
+
 from __future__ import annotations
 
 from six import ensure_str
@@ -31,17 +32,19 @@ _JIBES_COLOR_PALETTE_TAGS = [
 _JIBES_MULTIPLET_COLOR = "#C10534"
 _JIBES_BLANK_COLOR = "#6E8E84"
 _JIBES_UNASSIGNED_COLOR = "#CAC27E"
-JIBES_COLOR_PALETTE = _JIBES_COLOR_PALETTE_TAGS + [
+JIBES_COLOR_PALETTE = [
+    *_JIBES_COLOR_PALETTE_TAGS,
     _JIBES_MULTIPLET_COLOR,
     _JIBES_BLANK_COLOR,
     _JIBES_UNASSIGNED_COLOR,
 ]
 
 
-def make_color_map(features, jibes_plot=True):
+def make_color_map(features, jibes_plot=True):  # noqa: ANN001, ANN201
     """Make an economist style color map for the websummary.
 
     :param features: list of tags
+    :param jibes_plot: if True, also assign the fixed multiplet/blank/unassigned colors used in JIBES plots
     :return: dict of {features:color}
     """
     color_map = {}
@@ -54,8 +57,11 @@ def make_color_map(features, jibes_plot=True):
     return color_map
 
 
-def make_histogram_plot(
-    feature_names, feature_counts, color_map, x_axis_lab: str = "Log 10 (1 + UMI Counts)"
+def make_histogram_plot(  # noqa: ANN201
+    feature_names,  # noqa: ANN001
+    feature_counts,  # noqa: ANN001
+    color_map,  # noqa: ANN001
+    x_axis_lab: str = "Log 10 (1 + UMI Counts)",
 ):
     """Make a histogram plot.
 
@@ -63,6 +69,7 @@ def make_histogram_plot(
         feature_names: labels for features
         feature_counts: the data to plot
         color_map: the colors to plot
+        x_axis_lab: label for the histogram's x-axis
 
     Returns:
         histogram data for websummary JSON
@@ -90,7 +97,7 @@ JIBES_SHARED_VECTORS_RESOURCE_KEY_PREFIX = "shared_jibes_data_vector"
 RESOURCE_PREFIX = "_resources"
 
 
-def _make_rc_vectors(original_vectors):
+def _make_rc_vectors(original_vectors):  # noqa: ANN001, ANN202
     shared_resources = {}
     # this is sort of duplicating functionality that should be encapsulated by ResourceCollection in react_components.py
     # but we are sort of doing this in an ad-hoc way and passing it off to the Rust websummary code to

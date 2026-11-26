@@ -26,10 +26,10 @@ mod num;
 mod option;
 mod percent_metric;
 
-pub use crate::count_metric::CountMetric;
-pub use crate::histogram::{Histogram, OrderedHistogram, SimpleHistogram};
-pub use crate::mean_metric::MeanMetric;
-pub use crate::percent_metric::PercentMetric;
+pub use self::count_metric::CountMetric;
+pub use self::histogram::{Histogram, OrderedHistogram, SimpleHistogram};
+pub use self::mean_metric::MeanMetric;
+pub use self::percent_metric::PercentMetric;
 
 /// A deterministic and fast hasher.
 #[derive(Clone, Copy, Default)]
@@ -167,22 +167,16 @@ pub trait Metric: Serialize + for<'de> Deserialize<'de> {
     /// ```rust
     /// use metric::{Metric, CountMetric};
     /// use metric::SerdeFormat;
-    /// let file = "example1.json";
+    /// let file = std::path::Path::new("example1.json");
     /// let c1 = CountMetric::from(10); // Initialize to 10
     /// c1.to_file(file, SerdeFormat::Json);
     /// let c2 = CountMetric::from_file(file, SerdeFormat::Json);
     /// assert!(c1==c2);
     /// std::fs::remove_file(file);
     /// ```
-    fn to_file<P>(&self, filename: P, serde_format: SerdeFormat) -> Result<(), Error>
-    where
-        P: AsRef<Path>,
-    {
-        let writer = File::create(filename.as_ref()).with_context(|| {
-            format!(
-                "Could not open file '{:?}' for writing in Metric::to_file()",
-                filename.as_ref()
-            )
+    fn to_file(&self, filename: &Path, serde_format: SerdeFormat) -> Result<(), Error> {
+        let writer = File::create(filename).with_context(|| {
+            format!("Could not open file '{filename:?}' for writing in Metric::to_file()")
         })?;
         self.to_writer(writer, serde_format)
     }
@@ -221,17 +215,14 @@ pub trait Metric: Serialize + for<'de> Deserialize<'de> {
     /// ```rust
     /// use metric::{Metric, CountMetric};
     /// use metric::SerdeFormat;
-    /// let file = "example2.json";
+    /// let file = std::path::Path::new("example2.json");
     /// let c1 = CountMetric::from(10);
     /// c1.to_file(file, SerdeFormat::Json);
     /// let c2 = CountMetric::from_file(file, SerdeFormat::Json);
     /// assert!(c1==c2);
     /// std::fs::remove_file(file);
     /// ```
-    fn from_file<P>(filename: P, serde_format: SerdeFormat) -> Self
-    where
-        P: AsRef<Path>,
-    {
+    fn from_file(filename: &Path, serde_format: SerdeFormat) -> Self {
         let reader =
             File::open(filename).expect("Could not open file for reading in Metric::from_file()");
         Metric::from_reader(reader, serde_format)
@@ -252,9 +243,9 @@ pub trait Metric: Serialize + for<'de> Deserialize<'de> {
     /// use metric::SerdeFormat;
     /// let files = ["example3.json", "example4.json"];
     /// let c0 = CountMetric::from(10);
-    /// c0.to_file(files[0], SerdeFormat::Json);
+    /// c0.to_file(std::path::Path::new(files[0]), SerdeFormat::Json);
     /// let c1 = CountMetric::from(6);
-    /// c1.to_file(files[1], SerdeFormat::Json);
+    /// c1.to_file(std::path::Path::new(files[1]), SerdeFormat::Json);
     ///
     /// let c2 = CountMetric::from_files(&files, SerdeFormat::Json);
     /// assert!(c2 == 16.into());
@@ -262,15 +253,16 @@ pub trait Metric: Serialize + for<'de> Deserialize<'de> {
     ///     std::fs::remove_file(file);
     /// }
     /// ```
-    fn from_files<I, P>(filenames: I, serde_format: SerdeFormat) -> Self
+    fn from_files(
+        filenames: impl IntoIterator<Item = impl AsRef<Path>>,
+        serde_format: SerdeFormat,
+    ) -> Self
     where
-        I: IntoIterator<Item = P>,
-        P: AsRef<Path>,
         Self: Default,
     {
         filenames
             .into_iter()
-            .map(|f| Metric::from_file(f, serde_format))
+            .map(|x| Metric::from_file(x.as_ref(), serde_format))
             .fold(Default::default(), |mut merged, this| {
                 merged.merge(this);
                 merged
@@ -350,7 +342,7 @@ pub trait JsonReport {
     /// # Arguments
     /// * `filename` - Output will be written to this file. It may be of any type
     ///   which can be interpreted as a `Path`, typically a `String`
-    fn report(&self, filename: &dyn AsRef<Path>) -> Result<(), Error> {
+    fn report(&self, filename: &Path) -> Result<(), Error> {
         let reporter = self.to_json_reporter();
         reporter.to_file(filename, SerdeFormat::Json)
     }

@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
 """K-means clustering."""
@@ -26,7 +24,7 @@ class KMEANS(NamedTuple):
 MIN_CENTROID_DIST = 1e-3
 
 
-def compute_db_index(matrix, kmeans) -> float:
+def compute_db_index(matrix, kmeans) -> float:  # noqa: ANN001
     """Compute Davies-Bouldin index, a measure of clustering quality.
 
     Faster and possibly more reliable than silhouette score.
@@ -64,10 +62,10 @@ def compute_db_index(matrix, kmeans) -> float:
     return db_score
 
 
-def run_kmeans(
-    transformed_matrix,
+def run_kmeans(  # noqa: ANN201
+    transformed_matrix,  # noqa: ANN001
     n_clusters: int,
-    clustering_type=cr_clustering.CLUSTER_TYPE_KMEANS,
+    clustering_type=cr_clustering.CLUSTER_TYPE_KMEANS,  # noqa: ANN001
     random_state: int | None = None,
 ):
     """Run k-means clustering on the points in transformed_matrix.
@@ -95,7 +93,7 @@ def run_kmeans(
     )
 
 
-def save_kmeans_h5(f, n_clusters, kmeans, clustering_type):
+def save_kmeans_h5(f, n_clusters, kmeans, clustering_type):  # noqa: ANN001, ANN201
     """Save k-means clustering results to HDF5 file object f.
 
     Args:

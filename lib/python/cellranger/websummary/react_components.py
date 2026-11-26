@@ -6,7 +6,6 @@ dictionaries around, but also use typed classes for some aspects of the
 Components.
 """
 
-
 from __future__ import annotations
 
 import json
@@ -22,10 +21,10 @@ class React10X:
     # pylint: disable=too-few-public-methods
     """A base class used to indicate data is related to React Components used in the websummary."""
 
-    def __init__(self):
+    def __init__(self):  # noqa: ANN204
         pass
 
-    def to_dict_for_json(self):
+    def to_dict_for_json(self):  # noqa: ANN201
         """Convert this object to a dictionary suitable for json serialization.
 
         We currently serialize our Web Summary data with json.dumps
@@ -39,11 +38,9 @@ class React10X:
 
 
 class ReactComponentEncoder(json.JSONEncoder):
-    # pylint: disable=too-few-public-methods,arguments-differ
     """An Encoder class to enable json.dumps to interpret React10X objects."""
 
-    # pylint: disable=method-hidden
-    def default(self, o):
+    def default(self, o):  # noqa: ANN001, ANN201
         if isinstance(o, React10X):
             return o.to_dict_for_json()
 
@@ -65,11 +62,11 @@ class ResourceCollection(React10X):
     # Key to append to resouce keys
     RESOURCE_PREFIX = b"_resources"
 
-    def __init__(self):
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         self.data = {}
 
-    def add_shared_resource(self, item):
+    def add_shared_resource(self, item):  # noqa: ANN001, ANN201
         """Generates a unique id to refer to a shared resource, form is sequential AAB, AAC, AAD, etc.
 
         Args:
@@ -84,7 +81,9 @@ class ResourceCollection(React10X):
         val_range = ascii_highend - ascii_lowend
         max_val = val_range**ResourceCollection._STRING_SIZE - 1
         if cur_items > max_val:
-            raise ValueError("Limit on total number of shared resources is exceeded.")
+            raise ValueError(  # noqa: TRY003
+                "Limit on total number of shared resources is exceeded."
+            )
         vals = [
             ascii_lowend + (cur_items // (val_range**i)) % val_range
             for i in range(ResourceCollection._STRING_SIZE - 1, -1, -1)
@@ -93,11 +92,11 @@ class ResourceCollection(React10X):
         self.data[key.decode()] = item
         return (ResourceCollection.RESOURCE_PREFIX + b"_" + key).decode()
 
-    def __len__(self):
+    def __len__(self):  # noqa: ANN204
         """Used to determine if any data is present."""
         return len(self.data)
 
-    def to_dict_for_json(self):
+    def to_dict_for_json(self):  # noqa: ANN201
         return self.data
 
 
@@ -105,7 +104,7 @@ class ResourceCollection(React10X):
 class SampleData(React10X):
     """Holds values used to populate the title and header of a websummary."""
 
-    id: str  # pylint: disable=invalid-name
+    id: str
     description: str
     pipeline: str
 
@@ -120,7 +119,7 @@ class CompiledWebSummaryData(React10X):
 
     _RESOURCES_STRING = "resources"
 
-    def __init__(self):
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         # make pylint happy
         self.resources = None
@@ -128,12 +127,12 @@ class CompiledWebSummaryData(React10X):
         # make sure making pylint happy didn't break anything
         assert self.resources is not None
 
-    def compile(self):
+    def compile(self):  # noqa: ANN201
         """Recursively examine the object and look for shared arrays it can combine."""
         # my_new_self = copy.deepcopy(self)
         # TODO: Implement
 
-    def to_dict_for_json(self):
+    def to_dict_for_json(self):  # noqa: ANN201
         """Convert to a dictionary suitable for json serialization.
 
         Same as base class, but we convert the python publicaly accessible `resources` to the
@@ -154,23 +153,23 @@ class CompiledWebSummaryData(React10X):
 class BiplotsWithThresholding(React10X):  # pylint: disable=too-few-public-methods
     """A wrapper for the corresponding React Component."""
 
-    def __init__(
+    def __init__(  # noqa: ANN204, PLR0913
         self,
-        vectors,
-        vector_names,
+        vectors,  # noqa: ANN001
+        vector_names,  # noqa: ANN001
         *,
-        show_transparency_slider,
-        show_thresholding_slider,
-        threshold_values,
-        threshold_slider_values,
-        threshold_slider_title,
-        unfiltered_name,
-        filtered_name,
-        percent_filtered_name,
-        excluded_categories,
-        assignments,
-        assignment_colors,
-    ):  # pylint: disable=too-many-arguments
+        show_transparency_slider,  # noqa: ANN001
+        show_thresholding_slider,  # noqa: ANN001
+        threshold_values,  # noqa: ANN001
+        threshold_slider_values,  # noqa: ANN001
+        threshold_slider_title,  # noqa: ANN001
+        unfiltered_name,  # noqa: ANN001
+        filtered_name,  # noqa: ANN001
+        percent_filtered_name,  # noqa: ANN001
+        excluded_categories,  # noqa: ANN001
+        assignments,  # noqa: ANN001
+        assignment_colors,  # noqa: ANN001
+    ):
         """Construct an instance.
 
         Args:
@@ -207,7 +206,7 @@ class BiplotsWithThresholding(React10X):  # pylint: disable=too-few-public-metho
 class ClusteringData(React10X):  # pylint: disable=too-few-public-methods
     """POD class for data on a clustering."""
 
-    def __init__(self, key, clustering, data):
+    def __init__(self, key, clustering, data):  # noqa: ANN001, ANN204
         super().__init__()
         self.key = key
         self.name = clustering.description
@@ -217,7 +216,7 @@ class ClusteringData(React10X):  # pylint: disable=too-few-public-methods
 class HeaderWithHelp(React10X):  # pylint: disable=too-few-public-methods
     """POD class for equivalent React component."""
 
-    def __init__(self, title, help_text=None):
+    def __init__(self, title, help_text=None):  # noqa: ANN001, ANN204
         """Create a new HeaderWithHelp Component.
 
         Args:
@@ -228,14 +227,13 @@ class HeaderWithHelp(React10X):  # pylint: disable=too-few-public-methods
         super().__init__()
         self.title = title
         if help_text is not None:
-            # pylint: disable=invalid-name
             self.helpText = help_text
 
 
-class PlotWithHeader(React10X):  # pylint: disable=too-few-public-methods,invalid-name
+class PlotWithHeader(React10X):  # pylint: disable=too-few-public-methods
     """POD class for equivalent React component."""
 
-    def __init__(self, title, plot, help_text=None):
+    def __init__(self, title, plot, help_text=None):  # noqa: ANN001, ANN204
         """Make a plot with a websummary style component.
 
         Args:
@@ -248,29 +246,29 @@ class PlotWithHeader(React10X):  # pylint: disable=too-few-public-methods,invali
         self.plot = plot
 
 
-class Clusterings(React10X):  # pylint: disable=too-few-public-methods,invalid-name
+class Clusterings(React10X):
     """Stores similar data for a collection of different possible clusterings.
 
     Examples of such include differential expression tables or plots.
     """
 
-    def __init__(self):
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         self.clusterings = []
 
-    def add_clustering(self, data):
+    def add_clustering(self, data):  # noqa: ANN001, ANN201
         assert isinstance(data, ClusteringData)
         self.clusterings.append(data)
 
 
-class SharedCoordinatePlotCollection(Clusterings):  # pylint: disable=too-few-public-methods
+class SharedCoordinatePlotCollection(Clusterings):
     """Class used to store a collection of plots that share layout/config coordinates.
 
     Used for serialization to the WebSummary
     where this type is interpreted and expanded in the JavaScript code.
     """
 
-    def __init__(self, x, y, config, layout, plt_type, marker):
+    def __init__(self, x, y, config, layout, plt_type, marker):  # noqa: ANN001, ANN204
         """Construct an instance.
 
         Args:
@@ -289,11 +287,15 @@ class SharedCoordinatePlotCollection(Clusterings):  # pylint: disable=too-few-pu
         self.type = plt_type
         self.marker = marker
 
-    def add_clustering(self, key, clustering):  # pylint: disable=arguments-differ
+    def add_clustering(  # noqa: ANN201
+        self,
+        key,  # noqa: ANN001
+        clustering,  # noqa: ANN001
+    ):  # pylint: disable=arguments-differ
         new_clustering = ClusteringData(key, clustering, self._clustering_to_clusters(clustering))
         super().add_clustering(new_clustering)
 
-    def _clustering_to_clusters(self, clustering):
+    def _clustering_to_clusters(self, clustering):  # noqa: ANN001, ANN202
         clustering_labels = clustering.clusters
         num_cells = len(clustering_labels)
         data = []
@@ -313,7 +315,7 @@ class SharedCoordinatePlotCollection(Clusterings):  # pylint: disable=too-few-pu
             data.append(new_cluster)
         return data
 
-    def to_dict_for_json(self):
+    def to_dict_for_json(self):  # noqa: ANN201
         """We drop the unusesd variables."""
         del self.type
         del self.marker
@@ -323,7 +325,7 @@ class SharedCoordinatePlotCollection(Clusterings):  # pylint: disable=too-few-pu
 class ClusteringSelector(React10X):
     """Mimics the data requirements and model of the React Component in ClusteringSelector.js."""
 
-    def __init__(self, plot_help_txt, table_help_txt):
+    def __init__(self, plot_help_txt, table_help_txt):  # noqa: ANN001, ANN204
         """Initialize the data for a ClusteringSelector Component, which displays a top row of plots.
 
         one each on the left and right side, and a bottom row with a table.  Both the plots and the
@@ -344,7 +346,7 @@ class ClusteringSelector(React10X):
         self.table_help_txt = table_help_txt
         self.plot_help_txt = plot_help_txt
 
-    def _validate_same_clusters(self):
+    def _validate_same_clusters(self):  # noqa: ANN202
         """Verifies that array clusters match.
 
         The plots/tables should all be arrays with the same
@@ -359,30 +361,31 @@ class ClusteringSelector(React10X):
             baseline = to_check[0].clusterings
             for alt in to_check[1:]:
                 if any(
-                    x.key != y.key or x.name != y.name for x, y in zip(baseline, alt.clusterings)
+                    x.key != y.key or x.name != y.name
+                    for x, y in zip(baseline, alt.clusterings, strict=False)
                 ):
-                    raise ValueError(
+                    raise ValueError(  # noqa: TRY003
                         "The clusterings for the plots and tables of a "
                         "clustering selector must be the same and in order."
                     )
 
     @property
-    def right_plots(self):
+    def right_plots(self):  # noqa: ANN201
         return self._right_plots
 
     @right_plots.setter
-    def right_plots(self, value):
+    def right_plots(self, value):  # noqa: ANN001, ANN202
         """The right plots must be a SharedCoordinatePlotCollection."""
         assert isinstance(value, SharedCoordinatePlotCollection)
         self._right_plots = value
         self._validate_same_clusters()
 
     @property
-    def left_plots(self):
+    def left_plots(self):  # noqa: ANN201
         return self._left_plots
 
     @left_plots.setter
-    def left_plots(self, value):
+    def left_plots(self, value):  # noqa: ANN001, ANN202
         """Generate left plots.
 
         Args:
@@ -393,16 +396,16 @@ class ClusteringSelector(React10X):
         self._validate_same_clusters()
 
     @property
-    def tables(self):
+    def tables(self):  # noqa: ANN201
         return self._tables
 
     @tables.setter
-    def tables(self, value):
+    def tables(self, value):  # noqa: ANN001, ANN202
         assert isinstance(value, Clusterings)
         self._tables = value
         self._validate_same_clusters()
 
-    def to_dict_for_json(self):
+    def to_dict_for_json(self):  # noqa: ANN201
         l_plots = self._left_plots
         if isinstance(l_plots, SharedCoordinatePlotCollection):
             l_plots = l_plots.to_dict_for_json()
@@ -419,7 +422,7 @@ class DifferentialExpressionTableValue(React10X):
     # pylint: disable=too-few-public-methods
     """Holds the data used to render a cell in the DifExp table."""
 
-    def __init__(self, pval, log2_fold_change, greyed_out):
+    def __init__(self, pval, log2_fold_change, greyed_out):  # noqa: ANN001, ANN204
         super().__init__()
         assert isinstance(pval, float)
         assert isinstance(log2_fold_change, float)
@@ -428,7 +431,7 @@ class DifferentialExpressionTableValue(React10X):
         self.log2_fold_change = _round_float(log2_fold_change)
         self.greyed_out = greyed_out
 
-    def to_dict_for_json(self):
+    def to_dict_for_json(self):  # noqa: ANN201
         oval = {"p": self.pval, "l": self.log2_fold_change}
         # Only output this if True
         # And set it as 1 to use less space than the boolean in JSON
@@ -444,18 +447,18 @@ class BarnyardPanel(React10X):
     # pylint: disable=too-few-public-methods
     """Data for a barnyard plot on analysis tab."""
 
-    def __init__(self, plot, gems):
+    def __init__(self, plot, gems):  # noqa: ANN001, ANN204
         super().__init__()
         assert plot is not None
         assert gems is not None
         self.plot = plot
         self.gems = gems
 
-    def to_dict_for_json(self):
+    def to_dict_for_json(self):  # noqa: ANN201
         return {"plot": self.plot, "gems": self.gems}
 
 
-def _change_all_plots(d, plt_func):
+def _change_all_plots(d, plt_func):  # noqa: ANN001, ANN202
     """Recursive function to update all elements in a web summary.
 
     Args:
@@ -463,7 +466,6 @@ def _change_all_plots(d, plt_func):
         plt_func: A function that takes a dictionary or object representing plot data and
             modifies it
     """
-    # pylint: disable=invalid-name
     if isinstance(d, dict) and all(key in d for key in ["data", "layout", "config"]):
         plt_func(d)
     elif isinstance(d, dict):
@@ -487,8 +489,8 @@ class WebSummaryData(React10X):
     web summary
     """
 
-    _SUMMARY_TAB = "summary_tab"
-    _ANALYSIS_TAB = "analysis_tab"
+    SUMMARY_TAB = "summary_tab"
+    ANALYSIS_TAB = "analysis_tab"
     _ANTIBODY_TAB = "antibody_tab"
     _ANTIGEN_TAB = "antigen_tab"
     _CELL_TYPES_TAB = "cell_types_tab"
@@ -497,13 +499,13 @@ class WebSummaryData(React10X):
     _ALIGNMENT_TAB = "alignment_tab"
     _ALARMS = "alarms"
     _SPATIAL_TAB = "spatial_tab"
-    _CLUSTERING_SELECTOR = "clustering_selector"
+    CLUSTERING_SELECTOR = "clustering_selector"
     _ANTIBODY_CLUSTERING_SELECTOR = "antibody_clustering_selector"
     _VDJ_TAB = "vdj_analysis_tab"
     _DIAGNOSTICS = "diagnostics"
     _CELL_BARCODES = "cell_barcodes"
 
-    def __init__(self, sample_properties, command, pipeline):
+    def __init__(self, sample_properties, command, pipeline):  # noqa: ANN001, ANN204
         super().__init__()
         self._data = {
             WebSummaryData._ALARMS: {WebSummaryData._ALARMS: []},
@@ -513,8 +515,8 @@ class WebSummaryData(React10X):
                 "command": command,
                 "subcommand": pipeline,
             },
-            WebSummaryData._SUMMARY_TAB: {},
-            WebSummaryData._ANALYSIS_TAB: {},
+            WebSummaryData.SUMMARY_TAB: {},
+            WebSummaryData.ANALYSIS_TAB: {},
             WebSummaryData._ANTIBODY_TAB: {},
             WebSummaryData._CELL_TYPES_TAB: {},
             WebSummaryData._ANTIGEN_TAB: {},
@@ -528,12 +530,12 @@ class WebSummaryData(React10X):
         self._clustering_selector = None
         self._antibody_clustering_selector = None
 
-    def _clear_if_empty(self, value):
+    def _clear_if_empty(self, value):  # noqa: ANN001, ANN202
         if not self._data[value]:
             del self._data[value]
 
-    def _set_all_plots_font(self, font_name=pltly.DEFAULT_WEB_FONT):
-        def format_fn(x):
+    def _set_all_plots_font(self, font_name=pltly.DEFAULT_WEB_FONT):  # noqa: ANN001, ANN202
+        def format_fn(x):  # noqa: ANN001, ANN202
             return pltly.add_font_to_layout(x, font=font_name)
 
         _change_all_plots(self._data, format_fn)
@@ -546,7 +548,7 @@ class WebSummaryData(React10X):
         images_str = "images"
         source_str = "source"
 
-        def try_get_source(plt):
+        def try_get_source(plt):  # noqa: ANN001, ANN202
             layout = pltly.get_layout_from_chart(plt)
             image = layout.get(images_str)
             if image is not None and len(image) == 1:
@@ -558,7 +560,7 @@ class WebSummaryData(React10X):
 
         images = {}
 
-        def counting_closure(plt):
+        def counting_closure(plt):  # noqa: ANN001, ANN202
             source = try_get_source(plt)
             if source is not None:
                 if source in images:
@@ -576,7 +578,7 @@ class WebSummaryData(React10X):
 
         if len(replacements) > 0:
 
-            def replacement_closure(plt):
+            def replacement_closure(plt):  # noqa: ANN001, ANN202
                 source = try_get_source(plt)
                 if source is not None:
                     layout = pltly.get_layout_from_chart(plt)
@@ -584,8 +586,7 @@ class WebSummaryData(React10X):
 
             _change_all_plots(self._data, replacement_closure)
 
-    # pylint: disable=invalid-name
-    def to_dict_for_json(self):
+    def to_dict_for_json(self):  # noqa: ANN201
         """Should only be called once at the end."""
         self._check_valid()
         self._format_clustering_selector()
@@ -595,7 +596,7 @@ class WebSummaryData(React10X):
 
         to_filter = [
             WebSummaryData._ALIGNMENT_TAB,
-            WebSummaryData._ANALYSIS_TAB,
+            WebSummaryData.ANALYSIS_TAB,
             WebSummaryData._ANTIBODY_TAB,
             WebSummaryData._CELL_TYPES_TAB,
             WebSummaryData._ANTIGEN_TAB,
@@ -618,24 +619,24 @@ class WebSummaryData(React10X):
         del self._data
         return to_return
 
-    def _check_valid(self):
+    def _check_valid(self):  # noqa: ANN202
         """Make sure we are not calling class after formatting and altering it."""
         if not hasattr(self, "_data"):
-            raise KeyError(
+            raise KeyError(  # noqa: TRY003
                 "The web summary was accessed after the data was returned and "
                 "the instance invalidated."
             )
 
-    def _format_clustering_selector(self):
+    def _format_clustering_selector(self):  # noqa: ANN202
         """If a clustering selector is present, prepare it for serialization to JSON.
 
         Also, invalidate the reference.
         """
         if self._clustering_selector:
-            self.analysis_tab[WebSummaryData._CLUSTERING_SELECTOR] = self._clustering_selector
+            self.analysis_tab[WebSummaryData.CLUSTERING_SELECTOR] = self._clustering_selector
             self._clustering_selector = None
 
-    def _format_antibody_clustering_selector(self):
+    def _format_antibody_clustering_selector(self):  # noqa: ANN202
         """If a clustering selector is present, prepare it for serialization to JSON.
 
         Also, invalidate the reference.
@@ -646,37 +647,37 @@ class WebSummaryData(React10X):
             )
             self._antibody_clustering_selector = None
 
-    def _get_safe(self, key):
+    def _get_safe(self, key):  # noqa: ANN001, ANN202
         self._check_valid()
         return self._data.get(key)
 
-    def _set_tab(self, key, value):
+    def _set_tab(self, key, value):  # noqa: ANN001, ANN202
         self._check_valid()
         self._data[key] = value
 
     @property
-    def summary_tab(self):
-        return self._get_safe(WebSummaryData._SUMMARY_TAB)
+    def summary_tab(self):  # noqa: ANN201
+        return self._get_safe(WebSummaryData.SUMMARY_TAB)
 
     @property
-    def alarms(self):
+    def alarms(self):  # noqa: ANN201
         self._check_valid()
         return self._data[WebSummaryData._ALARMS][WebSummaryData._ALARMS]
 
     @property
-    def analysis_tab(self):
-        return self._get_safe(WebSummaryData._ANALYSIS_TAB)
+    def analysis_tab(self):  # noqa: ANN201
+        return self._get_safe(WebSummaryData.ANALYSIS_TAB)
 
     @property
-    def antibody_tab(self):
+    def antibody_tab(self):  # noqa: ANN201
         return self._get_safe(WebSummaryData._ANTIBODY_TAB)
 
     @property
-    def antigen_tab(self):
+    def antigen_tab(self):  # noqa: ANN201
         return self._get_safe(WebSummaryData._ANTIGEN_TAB)
 
     @property
-    def cell_types_tab(self):
+    def cell_types_tab(self):  # noqa: ANN201
         return self._get_safe(WebSummaryData._CELL_TYPES_TAB)
 
     def add_cell_annotation_tab(self, tab_data: dict) -> None:
@@ -687,34 +688,34 @@ class WebSummaryData(React10X):
         self._data[WebSummaryData._CELL_ANNOTATION_TABS].append(tab_data)
 
     @property
-    def diagnostics(self):
+    def diagnostics(self):  # noqa: ANN201
         return self._get_safe(WebSummaryData._DIAGNOSTICS)
 
     @diagnostics.setter
-    def diagnostics(self, value):
+    def diagnostics(self, value):  # noqa: ANN001, ANN202
         if value is not None:
             self._set_tab(WebSummaryData._DIAGNOSTICS, value)
 
     @property
-    def cell_barcodes(self):
+    def cell_barcodes(self):  # noqa: ANN201
         return self._get_safe(WebSummaryData._CELL_BARCODES)
 
     @cell_barcodes.setter
-    def cell_barcodes(self, value):
+    def cell_barcodes(self, value):  # noqa: ANN001, ANN202
         if value is not None:
             self._set_tab(WebSummaryData._CELL_BARCODES, value)
 
     @property
-    def shared_resources(self):
+    def shared_resources(self):  # noqa: ANN201
         return self._get_safe(ResourceCollection.RESOURCE_PREFIX)
 
     @property
-    def clustering_selector(self):
+    def clustering_selector(self):  # noqa: ANN201
         self._check_valid()
         return self._clustering_selector
 
     @clustering_selector.setter
-    def clustering_selector(self, value):
+    def clustering_selector(self, value):  # noqa: ANN001, ANN202
         if value is None:  # We can continually set this to None
             self._clustering_selector = value
         else:
@@ -723,12 +724,12 @@ class WebSummaryData(React10X):
             self._clustering_selector = value
 
     @property
-    def antibody_clustering_selector(self):
+    def antibody_clustering_selector(self):  # noqa: ANN201
         self._check_valid()
         return self._antibody_clustering_selector
 
     @antibody_clustering_selector.setter
-    def antibody_clustering_selector(self, value):
+    def antibody_clustering_selector(self, value):  # noqa: ANN001, ANN202
         if value is None:  # We can continually set this to None
             self._antibody_clustering_selector = value
         else:
@@ -737,22 +738,22 @@ class WebSummaryData(React10X):
             self._antibody_clustering_selector = value
 
     @property
-    def alignment_tab(self):
+    def alignment_tab(self):  # noqa: ANN201
         return self._get_safe(WebSummaryData._ALIGNMENT_TAB)
 
     @alignment_tab.setter
-    def alignment_tab(self, value):
+    def alignment_tab(self, value):  # noqa: ANN001, ANN202
         self._set_tab(WebSummaryData._ALIGNMENT_TAB, value)
 
     @property
-    def vdj_tab(self):
+    def vdj_tab(self):  # noqa: ANN201
         return self._get_safe(WebSummaryData._VDJ_TAB)
 
     @vdj_tab.setter
-    def vdj_tab(self, value):
+    def vdj_tab(self, value):  # noqa: ANN001, ANN202
         self._set_tab(WebSummaryData._VDJ_TAB, value)
 
     @property
-    def spatial_tab(self):
+    def spatial_tab(self):  # noqa: ANN201
         self._check_valid()
         return self._data[WebSummaryData._SPATIAL_TAB]

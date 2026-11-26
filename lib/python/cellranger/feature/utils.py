@@ -1,7 +1,4 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
-#
 """Utils for feature-barcoding technology."""
 
 # Do not add new things to this module.
@@ -18,14 +15,15 @@ import pandas as pd
 import tenkit.safe_json as tk_safe_json
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from cellranger.matrix import CountMatrix
 
 
 def get_gex_cell_list(filtered_barcodes: str) -> list[bytes]:
+    """Read a filtered barcodes CSV and return the sorted, de-duplicated list of cell barcodes."""
     if not all_files_present([filtered_barcodes]):
-        raise ValueError("Filtered barcodes file not present")
+        raise ValueError("Filtered barcodes file not present")  # noqa: TRY003
     gex_cell_list: set[bytes] = set()
     with open(filtered_barcodes, "rb") as f:
         for line in f:
@@ -63,15 +61,12 @@ def write_json_from_dict(input_dict: Mapping, out_file_name: str) -> None:
         tk_safe_json.dump_numpy(input_dict, f, indent=4, sort_keys=True, separators=(",", ": "))
 
 
-def get_depth_string(num_reads_per_cell: int | float) -> str:
+def get_depth_string(num_reads_per_cell: float) -> str:
     return str(np.round(float(num_reads_per_cell) / 1000, 1)) + "k"
 
 
-def all_files_present(list_file_paths: list[str | None] | None) -> bool:
-    if list_file_paths is None:
+def all_files_present(paths: Iterable[str | None] | None) -> bool:
+    """Return whether every path in the list is non-None and refers to an existing file."""
+    if paths is None:
         return False
-    if any(fpath is None for fpath in list_file_paths):
-        return False
-    if not all(os.path.isfile(fpath) for fpath in list_file_paths):
-        return False
-    return True
+    return all(path and os.path.isfile(path) for path in paths)

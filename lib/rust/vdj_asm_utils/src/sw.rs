@@ -1,10 +1,9 @@
-#![expect(missing_docs)]
 use crate::constants::UmiType;
-use bio;
 use bio::alignment::{Alignment, AlignmentOperation};
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 use std::cmp;
+/// Scoring parameters for a Smith-Waterman alignment
 pub type Scoring = bio::alignment::pairwise::Scoring<bio::alignment::pairwise::MatchParams>;
 
 const MAX_OUT_QUAL: u8 = 60;
@@ -32,11 +31,14 @@ lazy_static! {
 /// This struct pack the index of the reference and the alignment together.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlignmentPacket {
-    pub ref_idx: usize, // index of reference
+    /// Index of the reference
+    pub ref_idx: usize,
+    /// The alignment against the reference
     pub alignment: Alignment,
 }
 
 impl AlignmentPacket {
+    /// Create a new `AlignmentPacket`
     pub fn new(ref_idx: usize, alignment: Alignment) -> Self {
         AlignmentPacket { ref_idx, alignment }
     }
@@ -392,7 +394,7 @@ mod tests {
         let matches = align_helper.find_read_matches(&reads[3], 15);
         assert_eq!(matches.unwrap().alignment.cigar(true), "4=6D4=");
 
-        align_helper.set_scoring(Scoring::from_scores(-2, -1, 2, -2).xclip(-3).yclip(0));
+        align_helper.set_scoring(Scoring::from_scores(-3, -1, 2, -2).xclip(-3).yclip(0));
         let cigars = ["6=1X1=", "8=", "3=1X3=1X", "4=6D4=", "4=2S"];
         let scores = [12, 16, 8, 8, 5];
         for i in 0..5 {

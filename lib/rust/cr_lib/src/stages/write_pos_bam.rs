@@ -1,149 +1,107 @@
 //! Martian stage WRITE_POS_BAM
-#![deny(missing_docs)]
 
+use crate::bam::{BaiIndexFile, CsiIndexFile, choose_bam_index_type, concat_bams};
 use crate::{BamFile, env};
-use anyhow::{Result, bail};
+use anyhow::Result;
 use barcode::Barcode;
-use cr_bam::bam::{BamPosSort, estimate_memory_for_range_gib};
-use cr_types::rna_read::{RnaChunk, make_library_info};
-use cr_types::types::{SampleAssignment, SampleBarcodes};
+use cr_bam::{BamPosSort, estimate_memory_for_range_gib};
 use cr_types::{
-    AlignShardFile, BaiIndexFile, BarcodeToSample, CsiIndexFile, SamHeaderFile, SampleBarcodesFile,
+    AlignShardFile, BarcodeToSample, RnaChunk, SamHeaderFile, SampleAssignment, SampleBarcodes,
+    SampleBarcodesFile, make_library_info,
 };
+use io::hard_link_martianfile;
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::FileTypeRead;
 use martian_filetypes::json_file::JsonFile;
-use metric::TxHashMap;
+use metric::{TxHashMap, TxHasher};
+use rayon::ThreadPoolBuilder;
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rust_htslib::bam::header::HeaderRecord;
+use rust_htslib::bam::index::Type;
 use rust_htslib::bam::record::Aux;
-use rust_htslib::bam::{self, Header, Record};
+use rust_htslib::bam::{Format, Header, HeaderView, Record, Writer};
+use rust_htslib::errors::Error::BamAuxTagNotFound;
+use rust_htslib::tpool::ThreadPool;
 use serde::{Deserialize, Serialize};
 use shardio::ShardReader;
-use std::cmp::max;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::Command;
 
-fn use_csi_instead_of_bai(header: Header) -> bool {
-    // The standard BAM index file can only handle chromosomes up to 512 MB in length,
-    // this function examines the BAM header and decides if we'll need to use a CSI
-    // index file instead by finding the largest reference chromosome
-
-    // Function to get the largest sequence observed.
-    let map = header.to_hashmap();
-    let seqs_op = map.get("SQ");
-    let mut max_sq_len: u64 = 0;
-    if let Some(seqs) = seqs_op {
-        for seq in seqs {
-            if let Some(ln) = seq.get("LN")
-                && let Ok(length) = ln.parse::<u64>()
-            {
-                max_sq_len = max_sq_len.max(length);
-            }
-        }
-    }
-    // BAI files can only take up to 512MB as a max index
-    let largest_allowed: u64 = 1 << 29;
-    max_sq_len > largest_allowed
+/// Divide `total_threads` between the samples that are processed concurrently
+/// and the threads used to index each sample's BAM file.
+/// Returns the number of samples to process concurrently and the number of
+/// threads per BAM indexing operation. Their product is at most `total_threads`.
+fn determine_sample_and_index_threads(num_samples: usize, total_threads: usize) -> (usize, usize) {
+    let index_threads = (total_threads / num_samples).max(1);
+    let sample_threads = (total_threads / index_threads).max(1);
+    assert!(sample_threads * index_threads <= total_threads);
+    (sample_threads, index_threads)
 }
-
-/// Adapted from cellranger-dna
-pub fn concat_bams(paths: &[BamFile], out: &Path, threads: usize) -> Result<()> {
-    let paths = paths.iter().collect::<Vec<_>>();
-    // if there's only a single input path, copy the input
-    if paths.len() == 1 {
-        std::fs::hard_link(paths[0], out).or_else(|_| std::fs::copy(paths[0], out).map(|_| ()))?;
-        return Ok(());
-    }
-    let fofn = out.with_extension("fofn");
-    let fofn = fofn.to_str().unwrap();
-    {
-        let mut handle = File::create(fofn)?;
-        for path in paths {
-            handle.write_all(path.as_ref().to_str().unwrap().as_bytes())?;
-            handle.write_all(b"\n")?;
-        }
-    }
-    let status = Command::new("samtools")
-        .args([
-            "cat",
-            "--threads",
-            &threads.to_string(),
-            "-b",
-            fofn,
-            "-o",
-            out.to_str().unwrap(),
-        ])
-        .spawn()?
-        .wait()?;
-    if status.success() {
-        std::fs::remove_file(fofn)?;
-        Ok(())
-    } else {
-        panic!("failed to `samtools cat {fofn}`");
-    }
-}
-
-/// Adapted from assemble_vdj
-pub fn index_bam(bam: &Path, bam_index: &Path, threads: usize, use_csi: bool) {
-    let index_type = if use_csi { "-c" } else { "-b" };
-    Command::new("samtools")
-        .args([
-            "index",
-            index_type,
-            "-@",
-            &threads.to_string(),
-            bam.to_str().unwrap(),
-            bam_index.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap_or_else(|_| panic!("failed to `samtools index {}`", bam.display()));
-}
-
-const WRITE_BAM_THREADS: isize = 2;
 
 /// Output the sorted and indexed BAM file `possorted_genome_bam.bam`.
 pub struct WritePosBam;
 
-#[derive(Deserialize, Clone, MartianStruct)]
+#[derive(Clone, Deserialize, MartianStruct)]
 pub struct StageInputs {
-    pub bam_header: Option<SamHeaderFile>,
-    pub alignments: Vec<AlignShardFile>,
-    pub read_chunks: JsonFile<Vec<RnaChunk>>,
-    pub target_set_name: Option<String>,
-    pub sample_barcodes: Option<SampleBarcodesFile>,
-    pub slide_serial_capture_area: Option<String>,
+    bam_header: Option<SamHeaderFile>,
+    alignments: Vec<AlignShardFile>,
+    read_chunks: JsonFile<Vec<RnaChunk>>,
+    target_set_name: Option<String>,
+    sample_barcodes: Option<SampleBarcodesFile>,
+    slide_serial_capture_area: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, MartianStruct)]
+#[derive(Clone, Serialize, Deserialize, MartianStruct)]
 pub struct ChunkInputs {
     #[mro_type = "map"]
-    pub range: shardio::Range<<BamPosSort as shardio::SortKey<Record>>::Key>,
-    pub write_header: bool,
+    range: shardio::Range<<BamPosSort as shardio::SortKey<Record>>::Key>,
+    write_header: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, MartianStruct)]
+#[derive(Clone, Serialize, Deserialize, MartianStruct)]
 pub struct ChunkOutputs {
     // if there is only one BamFile, that implies single-sample mode
     // if there are two or more BamFiles, that implies multiplexed
-    pub sample_pos_sorted_bam_chunks: TxHashMap<SampleAssignment, BamFile>,
+    sample_bams: TxHashMap<SampleAssignment, BamFile>,
+    num_records_per_sample: TxHashMap<SampleAssignment, usize>,
 }
 
-#[derive(Serialize, Deserialize, Clone, MartianStruct)]
+#[derive(Clone, Debug, Serialize, Deserialize, MartianStruct)]
 pub struct SampleBamFile {
-    pub sample: SampleAssignment,
-    pub bam_file: BamFile,
-    pub bai_index_file: Option<BaiIndexFile>,
-    pub csi_index_file: Option<CsiIndexFile>,
+    pub(super) sample: SampleAssignment,
+    pub(super) bam_file: BamFile,
+    pub(super) bai_index_file: Option<BaiIndexFile>,
+    pub(super) csi_index_file: Option<CsiIndexFile>,
+}
+
+impl SampleBamFile {
+    /// Hard link the BAM file and its index files.
+    pub(super) fn hard_link(self, rover: &MartianRover) -> Result<SampleBamFile> {
+        let bam_file = hard_link_martianfile(self.bam_file, rover)?;
+        let bai_index_file = self
+            .bai_index_file
+            .map(|x| hard_link_martianfile(x, rover))
+            .transpose()?;
+        let csi_index_file = self
+            .csi_index_file
+            .map(|x| hard_link_martianfile(x, rover))
+            .transpose()?;
+        Ok(SampleBamFile {
+            sample: self.sample.clone(),
+            bam_file,
+            bai_index_file,
+            csi_index_file,
+        })
+    }
 }
 
 #[derive(Serialize, Clone, MartianStruct)]
 pub struct StageOutputs {
-    pub pos_sorted_bam: Option<SampleBamFile>,
-    pub multi_pos_sorted_bam: Option<Vec<SampleBamFile>>,
+    pos_sorted_bam: Option<SampleBamFile>,
+    multi_pos_sorted_bam: Option<Vec<SampleBamFile>>,
 }
 
 fn attach_read_group_tags<'a>(
@@ -152,7 +110,7 @@ fn attach_read_group_tags<'a>(
 ) {
     for read_group in read_chunks.into_iter().map(|x| &x.read_group).unique() {
         // sample_id, library_id, gem_group, flowcell, lane
-        let parts = read_group.split(':').collect::<Vec<_>>();
+        let parts: Vec<_> = read_group.split(':').collect();
         let mut record = HeaderRecord::new(b"RG");
         // ID: {read_group}, SM: {sample_id}, LB: {library_id}.{gem_group}, PU: {read_group}
         record.push_tag(b"ID", read_group);
@@ -225,8 +183,7 @@ pub fn make_bam_header(
         "@PG\tID:{product_id}\tPN:{product_name}\tVN:{software_version}"
     )?;
 
-    let header_view = bam::HeaderView::from_bytes(&header);
-    let mut header = Header::from_template(&header_view);
+    let mut header = Header::from_template(&HeaderView::from_bytes(&header));
     // only the first of these is used in the `samtools cat` later
     if write_header {
         attach_read_group_tags(&mut header, read_chunks);
@@ -235,6 +192,133 @@ pub fn make_bam_header(
         attach_slide_serial_capture_area(&mut header, slide_serial_capture_area);
     }
     Ok(header)
+}
+
+/// Return the sample a record belongs to, according to its `CB:Z` tag.
+fn get_sample_for_record<'a>(
+    rec: &Record,
+    is_multiplexed: bool,
+    barcode_to_sample: &'a BarcodeToSample<'_>,
+) -> &'a SampleAssignment {
+    if !is_multiplexed {
+        return &SampleAssignment::NonMultiplexed;
+    }
+    match rec.aux(b"CB:Z") {
+        Ok(Aux::String(aux_bc)) => {
+            barcode_to_sample.get_sample(&Barcode::from_bytes(aux_bc.as_bytes()).expect(aux_bc))
+        }
+        Err(BamAuxTagNotFound) => &SampleAssignment::Unassigned,
+        err => unreachable!("{err:?}"),
+    }
+}
+
+/// Create a BAM file writer for each sample, including the unassigned bucket.
+/// Returns the writers and the paths of their BAM files.
+pub(super) fn create_sample_writers(
+    sample_barcodes: &SampleBarcodes,
+    header: &Header,
+    threadpool: &ThreadPool,
+    rover: &MartianRover,
+) -> Result<(
+    TxHashMap<SampleAssignment, Writer>,
+    TxHashMap<SampleAssignment, BamFile>,
+)> {
+    sample_barcodes
+        .get_samples_with_unassigned()
+        .into_iter()
+        .map(|sample| {
+            let bam_path: BamFile = rover.make_path(sample.as_str());
+            let mut writer = Writer::from_path(&bam_path, header, Format::Bam)?;
+            writer.set_thread_pool(threadpool)?;
+            Ok(((sample.clone(), writer), (sample.clone(), bam_path)))
+        })
+        .process_results(|iter| iter.unzip())
+}
+
+/// Write each record to the BAM file of its sample.
+/// Returns the number of records for each sample.
+/// Samples with no records are not included in the resulting count.
+pub(super) fn write_records_by_sample(
+    records: impl IntoIterator<Item = Result<Record>>,
+    sample_barcodes: &SampleBarcodes,
+    barcode_to_sample: &BarcodeToSample<'_>,
+    writers: &mut TxHashMap<SampleAssignment, Writer>,
+) -> Result<TxHashMap<SampleAssignment, usize>> {
+    let is_multiplexed = sample_barcodes.is_multiplexed();
+    Ok(records
+        .into_iter()
+        .map(|record| {
+            let record = record?;
+            let sample = get_sample_for_record(&record, is_multiplexed, barcode_to_sample);
+            writers.get_mut(sample).unwrap().write(&record)?;
+            anyhow::Ok(sample)
+        })
+        .process_results(|iter| iter.counts_with_hasher(TxHasher))?
+        .into_iter()
+        .map(|(sample, count)| (sample.clone(), count))
+        .collect())
+}
+
+/// Sum the number of records per sample over the chunks.
+fn sum_num_records_per_sample<'a>(
+    chunks: impl IntoIterator<Item = &'a TxHashMap<SampleAssignment, usize>>,
+) -> TxHashMap<SampleAssignment, usize> {
+    chunks
+        .into_iter()
+        .flatten()
+        .map(|(sample, &count)| (sample, count))
+        .into_grouping_map_with_hasher(TxHasher)
+        .reduce(|a, _sample, b| a + b)
+        .into_iter()
+        .map(|(sample, count)| (sample.clone(), count))
+        .collect()
+}
+
+/// Concatenate each sample's per-chunk BAMs and index the result.
+/// Returns one entry per sample, including the unassigned bucket when the run is multiplexed.
+/// Multithreaded using the number of threads specified by `rover`.
+fn concat_and_index_sample_bams(
+    chunk_outs: &[&TxHashMap<SampleAssignment, BamFile>],
+    num_records_per_sample: &TxHashMap<SampleAssignment, usize>,
+    sample_barcodes: Option<&SampleBarcodesFile>,
+    index_type: Type,
+    rover: &MartianRover,
+) -> Result<Vec<SampleBamFile>> {
+    let samples = SampleBarcodes::read_samples_with_unassigned(sample_barcodes)?;
+    let (sample_threads, index_threads) =
+        determine_sample_and_index_threads(samples.len(), rover.get_threads());
+    ThreadPoolBuilder::new()
+        .num_threads(sample_threads)
+        .build()?
+        .install(|| {
+            samples
+                .into_par_iter()
+                .map(|sample| {
+                    let bam_file: BamFile = rover.make_path(sample.as_str());
+                    let bams: Vec<&BamFile> = chunk_outs.iter().map(|x| &x[&sample]).collect();
+                    concat_bams(&bams, &bam_file)?;
+                    let (bai_index_file, csi_index_file) = match index_type {
+                        Type::Bai => {
+                            let num_records = *num_records_per_sample.get(&sample).unwrap_or(&0);
+                            let index_file: BaiIndexFile = rover.make_path(sample.as_str());
+                            index_file.build_index(&bam_file, index_threads, num_records)?;
+                            (Some(index_file), None)
+                        }
+                        Type::Csi(_) => {
+                            let index_file: CsiIndexFile = rover.make_path(sample.as_str());
+                            index_file.build_index(&bam_file, index_threads)?;
+                            (None, Some(index_file))
+                        }
+                    };
+                    Ok(SampleBamFile {
+                        sample,
+                        bam_file,
+                        bai_index_file,
+                        csi_index_file,
+                    })
+                })
+                .collect()
+        })
 }
 
 #[make_mro(volatile = strict)]
@@ -249,6 +333,18 @@ impl MartianStage for WritePosBam {
         args: Self::StageInputs,
         _rover: MartianRover,
     ) -> Result<StageDef<Self::ChunkInputs>> {
+        const MAIN_THREADS: usize = 2;
+        const JOIN_THREADS: usize = 16;
+        // The join's address space includes the Martian job monitor (about 3 GiB) and,
+        // per join thread, a glibc malloc arena and a stack for BAM indexing.
+        const JOIN_VMEM_GIB: isize = 8;
+
+        let num_samples =
+            SampleBarcodes::read_samples_with_unassigned(args.sample_barcodes.as_ref())?.len();
+        let (sample_threads, index_threads) =
+            determine_sample_and_index_threads(num_samples, JOIN_THREADS);
+        let join_threads = sample_threads * index_threads;
+
         let reader = ShardReader::<Record, BamPosSort>::open_set(&args.alignments)?;
         // TODO: no particular reason I use this heuristic
         let nchunks = args.alignments.len().min(150);
@@ -275,11 +371,15 @@ impl MartianStage for WritePosBam {
                     },
                     Resource::with_mem_gb(mem_gib)
                         .vmem_gb(32 + 2 * mem_gib)
-                        .threads(WRITE_BAM_THREADS),
+                        .threads(MAIN_THREADS as isize),
                 )
             })
             .collect::<StageDef<_>>()
-            .join_resource(Resource::with_mem_gb(1).threads(4)))
+            .join_resource(
+                Resource::with_mem_gb(1)
+                    .vmem_gb(JOIN_VMEM_GIB)
+                    .threads(join_threads as isize),
+            ))
     }
 
     fn main(
@@ -302,46 +402,21 @@ impl MartianStage for WritePosBam {
             &rover.pipelines_version(),
         )?;
 
-        let threads: u32 = rover.get_threads() as u32;
-        let threadpool = rust_htslib::tpool::ThreadPool::new(max(1, threads - 1))?;
-        let mut writers: TxHashMap<SampleAssignment, bam::Writer> = TxHashMap::default();
-        let mut bam_paths: TxHashMap<SampleAssignment, BamFile> = TxHashMap::default();
-        for sample in sample_barcodes.get_samples_with_unassigned() {
-            let bam_path: BamFile = rover.make_path(format!("pos_sorted{sample}"));
-            let mut writer = bam::Writer::from_path(&bam_path, &header, bam::Format::Bam)?;
-            writer.set_thread_pool(&threadpool)?;
-            writers.insert(sample.clone(), writer);
-            bam_paths.insert(sample.clone(), bam_path);
-        }
+        let threadpool = ThreadPool::new(rover.get_threads() as u32)?;
+        let (mut writers, sample_bams) =
+            create_sample_writers(&sample_barcodes, &header, &threadpool, &rover)?;
 
         let reader = ShardReader::<Record, BamPosSort>::open_set(&args.alignments)?;
-        for r in reader.iter_range(&chunk_args.range)? {
-            let rec = &r?;
-
-            let sample = if sample_barcodes.is_multiplexed() {
-                let barcode: Option<Barcode> = match rec.aux(b"CB:Z") {
-                    Ok(aux_data) => match aux_data {
-                        Aux::String(aux_bc) => Some(Barcode::from_bytes(aux_bc.as_bytes())?),
-                        _ => {
-                            bail!("CB tag with non-string data!");
-                        }
-                    },
-                    Err(_) => None,
-                };
-
-                if let Some(barcode) = barcode {
-                    barcode_to_sample.get_sample(&barcode)
-                } else {
-                    &SampleAssignment::Unassigned
-                }
-            } else {
-                &SampleAssignment::NonMultiplexed
-            };
-            writers.get_mut(sample).unwrap().write(rec)?;
-        }
+        let num_records_per_sample = write_records_by_sample(
+            reader.iter_range(&chunk_args.range)?,
+            &sample_barcodes,
+            &barcode_to_sample,
+            &mut writers,
+        )?;
 
         Ok(ChunkOutputs {
-            sample_pos_sorted_bam_chunks: bam_paths,
+            sample_bams,
+            num_records_per_sample,
         })
     }
 
@@ -352,56 +427,23 @@ impl MartianStage for WritePosBam {
         chunk_outs: Vec<Self::ChunkOutputs>,
         rover: MartianRover,
     ) -> Result<Self::StageOutputs> {
-        let read_chunks = args.read_chunks.read()?;
-        //Determine the time of BAM index needed
-        let header: Header = make_bam_header(
-            args.bam_header.as_deref(),
-            &read_chunks,
-            args.target_set_name.as_deref(),
-            false,
-            args.slide_serial_capture_area,
-            &rover.pipelines_version(),
-        )?;
-        let use_csi = use_csi_instead_of_bai(header);
+        // Use a BAI file when there are no reference sequences.
+        let bam_index_type = args
+            .bam_header
+            .map(|bam_header| anyhow::Ok(choose_bam_index_type(&bam_header.read_header()?)))
+            .transpose()?
+            .unwrap_or(Type::Bai);
 
-        let samples_with_unassigned =
-            SampleBarcodes::read_samples_with_unassigned(args.sample_barcodes.as_ref())?;
-        let mut multi_bam_paths = Vec::with_capacity(samples_with_unassigned.len());
-        for sample in samples_with_unassigned {
-            let bam_path: BamFile = rover.make_path(format!("pos_sorted_{sample}"));
-            let bams: Vec<BamFile> = chunk_outs
+        let multi_bam_paths = concat_and_index_sample_bams(
+            &chunk_outs
                 .iter()
-                .map(|x| {
-                    x.sample_pos_sorted_bam_chunks
-                        .get(&sample)
-                        .expect("BAM writing chunk output was missing a sample id in hashmap.")
-                        .clone()
-                })
-                .collect();
-            let threads = rover.get_threads();
-
-            concat_bams(&bams, &bam_path, (threads - 1).max(1))?;
-            let index_prefix = format!("pos_sorted_{sample}");
-            if use_csi {
-                let index_path: CsiIndexFile = rover.make_path(index_prefix);
-                index_bam(&bam_path, &index_path, (threads - 1).max(1), use_csi);
-                multi_bam_paths.push(SampleBamFile {
-                    sample: sample.clone(),
-                    bam_file: bam_path,
-                    bai_index_file: None,
-                    csi_index_file: Some(index_path),
-                });
-            } else {
-                let index_path: BaiIndexFile = rover.make_path(index_prefix);
-                index_bam(&bam_path, &index_path, (threads - 1).max(1), use_csi);
-                multi_bam_paths.push(SampleBamFile {
-                    sample: sample.clone(),
-                    bam_file: bam_path,
-                    bai_index_file: Some(index_path),
-                    csi_index_file: None,
-                });
-            }
-        }
+                .map(|x| &x.sample_bams)
+                .collect::<Vec<_>>(),
+            &sum_num_records_per_sample(chunk_outs.iter().map(|x| &x.num_records_per_sample)),
+            args.sample_barcodes.as_ref(),
+            bam_index_type,
+            &rover,
+        )?;
 
         Ok(if args.sample_barcodes.is_some() {
             // multiplexed output (has at least 1 sample BAM, and unassigned BAM)
@@ -423,22 +465,20 @@ impl MartianStage for WritePosBam {
 mod tests {
     use super::*;
     use crate::testing::correctness::check_bam_file_correctness;
-    use cr_types::LibraryType;
-    use cr_types::chemistry::{ChemistryDef, ChemistryName};
-    use cr_types::sample_def::FastqMode;
-    use cr_types::types::SampleAssignment::{Assigned, Unassigned};
-    use fastq_set::read_pair_iter::FastqSet;
-    use std::path::PathBuf;
+    use cr_types::SampleAssignment::{Assigned, Unassigned};
+    use cr_types::{ChemistryDef, ChemistryName, FastqMode, LibraryType};
+    use fastq_set::FastqSet;
 
     fn get_test_chunks_data() -> Vec<RnaChunk> {
-        use cr_types::sample_def::SampleDefBuilder;
+        use cr_types::SampleDefBuilder;
+        use universal_io::UniversalPath;
         let mut chunk0 = RnaChunk::new(
             &ChemistryDef::named(ChemistryName::FivePrimePE),
-            &SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new()).build(),
+            &SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default()).build(),
             None,
             LibraryType::Gex,
             FastqSet {
-                r1: String::default(),
+                r1: UniversalPath::default(),
                 r2: None,
                 i1: None,
                 i2: None,

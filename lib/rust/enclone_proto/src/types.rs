@@ -1,11 +1,14 @@
-// Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
 //! This crate defines the data structure that would represent the clonotypes
 //! computed by enclone.
-#![expect(missing_docs)]
 
-use vdj_ann::annotate::Region as AnnRegion;
+use vdj_ann::Region as AnnRegion;
 
-include!("./enclone.types.rs");
+// Generated protobuf types
+#[expect(missing_docs)]
+mod enclone_types {
+    include!("./enclone.types.rs");
+}
+pub use enclone_types::*;
 
 impl From<&bio::alignment::Alignment> for Alignment {
     fn from(al: &bio::alignment::Alignment) -> Self {
@@ -26,6 +29,7 @@ fn make_ann_region(
     if start.is_some() && end.is_some() && start.unwrap() >= end.unwrap() {
         return None;
     }
+
     let v = v_start as usize;
     match (start, end) {
         (Some(s), Some(e)) => {
@@ -45,6 +49,7 @@ fn make_ann_region(
 }
 
 impl ClonotypeChain {
+    /// Get the FWR1 region annotation.
     pub fn fwr1_region(&self) -> Option<AnnRegion> {
         make_ann_region(
             self.fwr1_start,
@@ -54,6 +59,8 @@ impl ClonotypeChain {
             &self.aa_sequence,
         )
     }
+
+    /// Get the CDR1 region annotation.
     pub fn cdr1_region(&self) -> Option<AnnRegion> {
         make_ann_region(
             self.cdr1_start,
@@ -63,6 +70,8 @@ impl ClonotypeChain {
             &self.aa_sequence,
         )
     }
+
+    /// Get the FWR2 region annotation.
     pub fn fwr2_region(&self) -> Option<AnnRegion> {
         make_ann_region(
             self.fwr2_start,
@@ -72,6 +81,8 @@ impl ClonotypeChain {
             &self.aa_sequence,
         )
     }
+
+    /// Get the CDR2 region annotation.
     pub fn cdr2_region(&self) -> Option<AnnRegion> {
         make_ann_region(
             self.cdr2_start,
@@ -81,6 +92,8 @@ impl ClonotypeChain {
             &self.aa_sequence,
         )
     }
+
+    /// Get the FWR3 region annotation.
     pub fn fwr3_region(&self) -> Option<AnnRegion> {
         make_ann_region(
             self.fwr3_start,
@@ -90,6 +103,8 @@ impl ClonotypeChain {
             &self.aa_sequence,
         )
     }
+
+    /// Get the FWR4 region annotation.
     pub fn fwr4_region(&self) -> Option<AnnRegion> {
         make_ann_region(
             Some(self.cdr3_end),
@@ -100,23 +115,31 @@ impl ClonotypeChain {
         )
     }
 
+    /// Get the CDR3 nucleotide sequence.
     pub fn cdr3_nt(&self) -> &[u8] {
         &self.nt_sequence[self.cdr3_start as usize..self.cdr3_end as usize]
     }
+
+    /// Get the CDR3 nucleotide sequence as a string.
     pub fn cdr3_nt_string(&self) -> String {
         std::str::from_utf8(self.cdr3_nt()).unwrap().to_string()
     }
+
+    /// Get the CDR3 amino acid sequence.
     pub fn cdr3_aa(&self) -> &[u8] {
         let start = (self.cdr3_start - self.v_start) / 3;
         let end = (self.cdr3_end - self.v_start) / 3;
         &self.aa_sequence[start as usize..end as usize]
     }
+
+    /// Get the CDR3 amino acid sequence as a string.
     pub fn cdr3_aa_string(&self) -> String {
         std::str::from_utf8(self.cdr3_aa()).unwrap().to_string()
     }
 }
 
 impl ExactSubClonotypeChain {
+    /// Get the FWR1 region annotation.
     pub fn fwr1_region(&self) -> Option<AnnRegion> {
         make_ann_region(
             self.fwr1_start,
@@ -126,6 +149,8 @@ impl ExactSubClonotypeChain {
             &self.aa_sequence,
         )
     }
+
+    /// Get the CDR1 region annotation.
     pub fn cdr1_region(&self) -> Option<AnnRegion> {
         make_ann_region(
             self.cdr1_start,
@@ -135,6 +160,8 @@ impl ExactSubClonotypeChain {
             &self.aa_sequence,
         )
     }
+
+    /// Get the FWR2 region annotation.
     pub fn fwr2_region(&self) -> Option<AnnRegion> {
         make_ann_region(
             self.fwr2_start,
@@ -144,6 +171,8 @@ impl ExactSubClonotypeChain {
             &self.aa_sequence,
         )
     }
+
+    /// Get the CDR2 region annotation.
     pub fn cdr2_region(&self) -> Option<AnnRegion> {
         make_ann_region(
             self.cdr2_start,
@@ -153,6 +182,8 @@ impl ExactSubClonotypeChain {
             &self.aa_sequence,
         )
     }
+
+    /// Get the FWR3 region annotation.
     pub fn fwr3_region(&self) -> Option<AnnRegion> {
         make_ann_region(
             self.fwr3_start,
@@ -162,6 +193,8 @@ impl ExactSubClonotypeChain {
             &self.aa_sequence,
         )
     }
+
+    /// Get the FWR4 region annotation.
     pub fn fwr4_region(&self) -> Option<AnnRegion> {
         make_ann_region(
             Some(self.cdr3_end),
@@ -171,17 +204,25 @@ impl ExactSubClonotypeChain {
             &self.aa_sequence,
         )
     }
+
+    /// Get the CDR3 nucleotide sequence.
     pub fn cdr3_nt(&self) -> &[u8] {
         &self.nt_sequence[self.cdr3_start as usize..self.cdr3_end as usize]
     }
+
+    /// Get the CDR3 nucleotide sequence as a string.
     pub fn cdr3_nt_string(&self) -> String {
         std::str::from_utf8(self.cdr3_nt()).unwrap().to_string()
     }
+
+    /// Get the CDR3 amino acid sequence.
     pub fn cdr3_aa(&self) -> &[u8] {
         let start = (self.cdr3_start - self.v_start) / 3;
         let end = (self.cdr3_end - self.v_start) / 3;
         &self.aa_sequence[start as usize..end as usize]
     }
+
+    /// Get the CDR3 amino acid sequence as a string.
     pub fn cdr3_aa_string(&self) -> String {
         std::str::from_utf8(self.cdr3_aa()).unwrap().to_string()
     }

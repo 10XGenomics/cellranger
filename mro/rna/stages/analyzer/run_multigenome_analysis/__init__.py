@@ -1,8 +1,10 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
+"""Stage RUN_MULTIGENOME_ANALYSIS: species-mixing (barnyard) analysis for multi-genome references."""
+
 import math
+
+import martian
 
 import cellranger.analysis.multigenome as cr_mg_analysis
 import cellranger.cr_io as cr_io
@@ -12,7 +14,6 @@ from cellranger.matrix import CountMatrix
 __MRO__ = """
 stage RUN_MULTIGENOME_ANALYSIS(
     in  h5   filtered_matrices_h5,
-    in  bool is_multi_genome,
     out path multi_genome_csv,
     out path multi_genome_json,
     out json multi_genome_summary,
@@ -22,8 +23,16 @@ stage RUN_MULTIGENOME_ANALYSIS(
 """
 
 
-def split(args):
-    if not args.is_multi_genome:
+def is_multi_genome_with_cells(filtered_matrices_h5: str) -> bool:
+    """Return whether the matrix has more than one genome and more than one barcode."""
+    if len(CountMatrix.get_genomes_from_h5(filtered_matrices_h5)) <= 1:
+        return False
+    _, num_barcodes, _ = CountMatrix.load_dims_from_h5(filtered_matrices_h5)
+    return num_barcodes > 1
+
+
+def split(args):  # noqa: ANN001, ANN201
+    if not is_multi_genome_with_cells(args.filtered_matrices_h5):
         return {"chunks": []}
 
     mem_gb = CountMatrix.get_mem_gb_from_matrix_h5(args.filtered_matrices_h5)
@@ -32,7 +41,7 @@ def split(args):
     return {"chunks": chunks}
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     filtered_matrix = CountMatrix.load_h5_file(args.filtered_matrices_h5)
     analysis = cr_mg_analysis.MultiGenomeAnalysis(filtered_matrix)
     analysis.run_all()
@@ -41,8 +50,9 @@ def main(args, outs):
     analysis.save_gem_class_csv(outs.multi_genome_csv)
 
 
-def join(args, outs, chunk_defs, chunk_outs):
-    if not args.is_multi_genome:
+def join(args, outs, chunk_defs, chunk_outs):  # noqa: ANN001, ANN201, ARG001 FIXME
+    if not is_multi_genome_with_cells(args.filtered_matrices_h5):
+        martian.clear(outs)
         return
 
     chunk_out = chunk_outs[0]

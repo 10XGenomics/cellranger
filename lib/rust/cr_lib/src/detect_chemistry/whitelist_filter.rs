@@ -1,12 +1,10 @@
-#![deny(missing_docs)]
 use super::chemistry_filter::{ChemistryFilter, DetectChemistryUnit};
 use super::errors::DetectChemistryErrors;
 use crate::detect_chemistry::chemistry_filter::DetectChemistryCandidates;
 use anyhow::Result;
 use barcode::{BarcodeConstruct, BcSegSeq, Whitelist, WhitelistSpec};
-use cr_types::chemistry::{ChemistryDef, ChemistryName};
-use cr_types::rna_read::extract_barcode;
-use fastq_set::read_pair::ReadPair;
+use cr_types::{ChemistryDef, ChemistryName, extract_barcode};
+use fastq_set::ReadPair;
 use metric::{PercentMetric, TxHashMap};
 use std::ops::Range;
 
@@ -80,21 +78,22 @@ impl ChemistryFilter for WhitelistMatchFilter {
             (ChemistryName::MFRP_Ab, ChemistryName::MFRP_Ab_R1),
             (ChemistryName::MFRP_Ab_R2pos50, ChemistryName::MFRP_Ab_R1),
             (ChemistryName::MFRP_96_RNA_R2, ChemistryName::MFRP_96_R1),
-            (ChemistryName::Flex_v2_RNA_R2, ChemistryName::Flex_v2_R1),
-            (ChemistryName::Flex_v2_Ab_R2_45, ChemistryName::Flex_v2_R1),
-            (ChemistryName::Flex_v2_Ab_R2_64, ChemistryName::Flex_v2_R1),
+            (ChemistryName::Flex_v2_R1, ChemistryName::Flex_v2_R1_71),
+            (ChemistryName::Flex_v2_R1, ChemistryName::Flex_v2_RNA_R2),
+            (ChemistryName::Flex_v2_R1, ChemistryName::Flex_v2_Ab_R2_45),
+            (ChemistryName::Flex_v2_R1, ChemistryName::Flex_v2_Ab_R2_64),
             (
-                ChemistryName::Flex_v2_CRISPR_R2_1,
                 ChemistryName::Flex_v2_R1,
+                ChemistryName::Flex_v2_CRISPR_R2_1,
             ),
         ];
-        for (r2_chem, r1_chem) in select_superior_matches_of_pair {
-            if compatible_chems.contains_key(&r2_chem) && compatible_chems.contains_key(&r1_chem) {
+        for (chem1, chem2) in select_superior_matches_of_pair {
+            if compatible_chems.contains_key(&chem1) && compatible_chems.contains_key(&chem2) {
                 let inferior_chemistry =
-                    if sufficient_matches[&r2_chem].1 < sufficient_matches[&r1_chem].1 {
-                        r2_chem
+                    if sufficient_matches[&chem1].1 < sufficient_matches[&chem2].1 {
+                        chem1
                     } else {
-                        r1_chem
+                        chem2
                     };
                 assert!(compatible_chems.remove(&inferior_chemistry).is_some());
             }

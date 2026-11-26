@@ -1,33 +1,34 @@
-//! ASM_CALL_CELLS stage code
-#![expect(missing_docs)]
+//! Martian stage ASM_CALL_CELLS
 
 use crate::assembly::BarcodeDataBriefFile;
 use anyhow::Result;
+use cr_types::MetricsFile;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::{LazyFileTypeIO, LazyWrite};
+use metric::JsonReporter;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use vdj_ann::annotate::ContigAnnotation;
-use vdj_asm_utils::exact_clonotyping::generate_exact_contigs;
-use vdj_filter_barcodes::filter_barcode_level::{
-    BarcodeCellInfo, BarcodeFilteringParams, Contigs, barcode_has_chimeric_contig, cell_filter,
-    confidence_filter,
+use vdj_ann::ContigAnnotation;
+use vdj_asm_utils::generate_exact_contigs;
+use vdj_filter_barcodes::{
+    BarcodeCellInfo, BarcodeFilteringParams, Contigs, FilterLogger, FilterSwitch,
+    VdjFilterLogFormat, analyze_barcode_data_brief, barcode_has_chimeric_contig, cell_filter,
+    confidence_filter, whitelist_indel_filter,
 };
-use vdj_filter_barcodes::filter_library_level::{
-    analyze_barcode_data_brief, whitelist_indel_filter,
-};
-use vdj_filter_barcodes::filter_log::{FilterLogger, FilterSwitch, VdjFilterLogFormat};
 use vdj_reference::VdjReceptor;
 use vdj_types::VdjChain;
 use vector_utils::bin_member;
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+#[expect(missing_docs)]
 pub struct AsmCallCellsStageInputs {
     pub receptor: Option<VdjReceptor>,
     pub denovo: bool,
+    pub min_junction_umis: usize,
+    pub min_assembled_umis: usize,
     pub vdj_reference_path: Option<PathBuf>,
     pub contig_annotations: JsonFile<Vec<ContigAnnotation>>,
     pub barcode_brief: BarcodeDataBriefFile,
@@ -40,16 +41,73 @@ pub struct AsmCallCellsStageOutputs {
     pub contig_annotations: JsonFile<Vec<ContigAnnotation>>,
     #[mro_retain]
     pub filter_diagnostics: VdjFilterLogFormat,
+    /// Library-level metrics reported by cell calling: `VDJ_min_junction_umis` and
+    /// `VDJ_min_assembled_umis`.
+    pub summary: MetricsFile,
 }
 
-// This is our stage struct
+/// Martian stage ASM_CALL_CELLS
 pub struct AsmCallCells;
 
-#[make_mro(mem_gb = 4)]
-impl MartianMain for AsmCallCells {
+/// Minimum memory reservation of the join in GiB.
+const MIN_JOIN_MEM_GIB: f64 = 4.0;
+/// Join memory in GiB independent of the input sizes.
+const JOIN_FIXED_GIB: f64 = 1.0;
+/// Join memory reserved in GiB per GiB of the contig annotations JSON.
+/// Every contig annotation is deserialized and held for the whole join.
+const JOIN_GIB_PER_CONTIG_ANNOTATIONS_GIB: f64 = 1.75;
+/// Join memory reserved in GiB per GiB of the barcode brief.
+/// One `BarcodeCellInfo` is built and held per barcode in the brief.
+const JOIN_GIB_PER_BARCODE_BRIEF_GIB: f64 = 3.0;
+
+/// Return the memory reservation of the join in GiB, given the sizes of the
+/// contig annotations JSON and the barcode brief in bytes.
+fn join_mem_gib(contig_annotations_bytes: u64, barcode_brief_bytes: u64) -> isize {
+    const GIB: f64 = (1u64 << 30) as f64;
+    let mem_gib = JOIN_FIXED_GIB
+        + JOIN_GIB_PER_CONTIG_ANNOTATIONS_GIB * contig_annotations_bytes as f64 / GIB
+        + JOIN_GIB_PER_BARCODE_BRIEF_GIB * barcode_brief_bytes as f64 / GIB;
+    mem_gib.max(MIN_JOIN_MEM_GIB).ceil() as isize
+}
+
+#[make_mro(volatile = strict)]
+impl MartianStage for AsmCallCells {
     type StageInputs = AsmCallCellsStageInputs;
     type StageOutputs = AsmCallCellsStageOutputs;
-    fn main(&self, args: Self::StageInputs, rover: MartianRover) -> Result<Self::StageOutputs> {
+    type ChunkInputs = MartianVoid;
+    type ChunkOutputs = MartianVoid;
+
+    fn split(
+        &self,
+        args: Self::StageInputs,
+        _rover: MartianRover,
+    ) -> Result<StageDef<Self::ChunkInputs>> {
+        let contig_annotations_bytes = std::fs::metadata(&args.contig_annotations)?.len();
+        let barcode_brief_bytes = std::fs::metadata(&args.barcode_brief)?.len();
+        let mem_gib = join_mem_gib(contig_annotations_bytes, barcode_brief_bytes);
+        println!(
+            "contig_annotations_bytes={contig_annotations_bytes} \
+             barcode_brief_bytes={barcode_brief_bytes} mem_gib={mem_gib}"
+        );
+        Ok(StageDef::with_join_resource(Resource::with_mem_gb(mem_gib)))
+    }
+
+    fn main(
+        &self,
+        _args: Self::StageInputs,
+        _chunk_args: Self::ChunkInputs,
+        _rover: MartianRover,
+    ) -> Result<Self::ChunkOutputs> {
+        unreachable!()
+    }
+
+    fn join(
+        &self,
+        args: Self::StageInputs,
+        _chunk_defs: Vec<Self::ChunkInputs>,
+        _chunk_outs: Vec<Self::ChunkOutputs>,
+        rover: MartianRover,
+    ) -> Result<Self::StageOutputs> {
         let n50_n50_rpu: i32 = args.n50_n50_rpu.try_into().unwrap();
         let mut contigs_by_bc = HashMap::<String, Contigs>::new();
         for ann in args.contig_annotations.lazy_reader()? {
@@ -77,11 +135,23 @@ impl MartianMain for AsmCallCells {
             let mut bc: BarcodeCellInfo = brief?.into();
             let default_contigs = Contigs::default();
             let contigs = contigs_by_bc.get(&bc.barcode).unwrap_or(&default_contigs);
-            let filtering_params =
-                BarcodeFilteringParams::build(contigs, &bc, args.denovo, n50_n50_rpu, gd_mode)?;
+            let filtering_params = BarcodeFilteringParams::build(
+                contigs,
+                &bc,
+                args.denovo,
+                n50_n50_rpu,
+                gd_mode,
+                args.min_junction_umis,
+                args.min_assembled_umis,
+            )?;
             let mut low_confidence_reasons = Vec::new();
-            bc.high_confidence =
-                confidence_filter(&filtering_params, n50_n50_rpu, &mut low_confidence_reasons);
+            bc.high_confidence = confidence_filter(
+                &filtering_params,
+                n50_n50_rpu,
+                args.min_junction_umis,
+                args.min_assembled_umis,
+                &mut low_confidence_reasons,
+            );
 
             if bc.high_confidence {
                 confident_bcs.insert(bc.barcode.clone());
@@ -92,6 +162,8 @@ impl MartianMain for AsmCallCells {
                 args.denovo,
                 is_tcr,
                 is_bcr,
+                args.min_junction_umis,
+                args.min_assembled_umis,
                 n50_n50_rpu,
                 Some(&mut filter_logger),
                 low_confidence_reasons,
@@ -207,9 +279,25 @@ impl MartianMain for AsmCallCells {
         }
         ann_writer.finish()?;
 
+        let summary = MetricsFile::from_reporter(
+            &rover,
+            "summary",
+            &cell_calling_metrics(args.min_junction_umis, args.min_assembled_umis),
+        )?;
+
         Ok(AsmCallCellsStageOutputs {
             contig_annotations: contig_annotations_file,
             filter_diagnostics: filter_diagnostics_file,
+            summary,
         })
     }
+}
+
+/// Return the library-level cell calling metrics: the minimum junction UMIs and the minimum
+/// assembled UMIs that cell calling applied.
+fn cell_calling_metrics(min_junction_umis: usize, min_assembled_umis: usize) -> JsonReporter {
+    JsonReporter::from_iter([
+        ("VDJ_min_junction_umis", min_junction_umis),
+        ("VDJ_min_assembled_umis", min_assembled_umis),
+    ])
 }

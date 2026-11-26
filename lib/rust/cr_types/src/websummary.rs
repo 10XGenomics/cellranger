@@ -1,5 +1,5 @@
 //! Types shared between websummary derive macros and websummary construction.
-#![expect(missing_docs)]
+
 use anyhow::{Result, bail, ensure};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -7,10 +7,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::iter::zip;
 
+/// Determine when to trigger an alert based on metric value comparison.
 #[derive(Serialize, Deserialize, Debug, Copy, Clone)]
 #[serde(rename_all = "snake_case")]
 pub enum AlertIfMetricIs {
+    /// Alert when metric is greater than or equal to threshold.
     GreaterThanOrEqual,
+    /// Alert when metric is less than or equal to threshold.
     LessThanOrEqual,
 }
 
@@ -28,13 +31,17 @@ impl quote::ToTokens for AlertIfMetricIs {
 }
 
 // Should be synced with the context in cr_websummary
+/// Conditions under which an alert applies.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct AlertConditions {
+    /// Whether the chemistry is RTL.
     pub is_rtl: Option<bool>,
+    /// Whether introns are included.
     pub include_introns: Option<bool>,
 }
 
 impl AlertConditions {
+    /// Convert conditions to a vector of optional booleans.
     pub fn vec(&self) -> Vec<Option<bool>> {
         let AlertConditions {
             include_introns,
@@ -50,8 +57,8 @@ impl quote::ToTokens for AlertConditions {
             is_rtl,
             include_introns,
         } = self;
-        let is_rtl = quote_option(is_rtl);
-        let include_introns = quote_option(include_introns);
+        let is_rtl = quote_option(is_rtl.as_ref());
+        let include_introns = quote_option(include_introns.as_ref());
         tokens.extend(quote![
             ::cr_types::websummary::AlertConditions {
                 is_rtl: #is_rtl,
@@ -61,15 +68,23 @@ impl quote::ToTokens for AlertConditions {
     }
 }
 
+/// Configuration for an alert that may fire based on metric values.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct AlertConfig {
+    /// Threshold for triggering an error alert.
     pub error_threshold: Option<f64>,
+    /// Threshold for triggering a warning alert.
     pub warn_threshold: Option<f64>,
+    /// Comparison operation for alert triggering.
     pub if_metric_is: Option<AlertIfMetricIs>,
+    /// Title to display for warning alerts.
     pub warn_title: Option<String>,
     // Use warn_title if missing
+    /// Title to display for error alerts.
     pub error_title: Option<String>,
+    /// Detailed description of the alert.
     pub detail: String,
+    /// Conditions under which this alert applies.
     #[serde(default)]
     pub conditions: AlertConditions,
 }
@@ -85,11 +100,11 @@ impl quote::ToTokens for AlertConfig {
             detail,
             conditions,
         } = self;
-        let error_threshold = quote_option(error_threshold);
-        let warn_threshold = quote_option(warn_threshold);
-        let if_metric_is = quote_option(if_metric_is);
-        let warn_title = quote_string_option(warn_title);
-        let error_title = quote_string_option(error_title);
+        let error_threshold = quote_option(error_threshold.as_ref());
+        let warn_threshold = quote_option(warn_threshold.as_ref());
+        let if_metric_is = quote_option(if_metric_is.as_ref());
+        let warn_title = quote_string_option(warn_title.as_deref());
+        let error_title = quote_string_option(error_title.as_deref());
         tokens.extend(quote![
             ::cr_types::websummary::AlertConfig {
                 error_threshold: #error_threshold,
@@ -143,6 +158,7 @@ impl AlertConfig {
         }
     }
 
+    /// Return the warning title, falling back to error title.
     pub fn warn_title(&self, name: &str) -> &str {
         if let Some(ref w) = self.warn_title {
             return w;
@@ -152,6 +168,8 @@ impl AlertConfig {
         }
         panic!("At least one of warn_title or error_title is required for the alerts under {name}")
     }
+
+    /// Return the error title, falling back to warning title.
     pub fn error_title(&self, name: &str) -> &str {
         if let Some(ref e) = self.error_title {
             return e;
@@ -163,6 +181,7 @@ impl AlertConfig {
     }
 }
 
+/// Configuration for extracting and displaying a metric.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct MetricEtlConfig {
@@ -198,6 +217,7 @@ pub struct MetricEtlConfig {
 }
 
 impl MetricEtlConfig {
+    /// Validate this configuration.
     pub fn validate(&self) -> Result<()> {
         // Ensure that expected transformed type is compatible with alerts.
         // FIXME extract transformer keys as constants.
@@ -212,7 +232,7 @@ impl MetricEtlConfig {
             check_exclusive_conditions(&conditions),
             "The conditions for for the metric {} are not exclusive:\n{conditions:#?}.\
             \n Please specify mutually exclusive conditions for each alert.",
-            &self.header
+            self.header
         );
         Ok(())
     }
@@ -258,14 +278,14 @@ fn check_exclusive_conditions(conditions: &[&AlertConditions]) -> bool {
     true
 }
 
-fn quote_option<T: quote::ToTokens>(arg: &Option<T>) -> TokenStream {
+fn quote_option<T: quote::ToTokens>(arg: Option<&T>) -> TokenStream {
     match arg {
         None => quote![None],
         Some(x) => quote![Some(#x)],
     }
 }
 
-fn quote_string_option(arg: &Option<String>) -> TokenStream {
+fn quote_string_option(arg: Option<&str>) -> TokenStream {
     match arg {
         None => quote![None],
         Some(x) => quote![Some(#x.to_string())],

@@ -1,7 +1,6 @@
-#![deny(missing_docs)]
 use super::parse::ParseCtx;
 use super::scsv::{Section, Span, XtraData};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use itertools::Itertools;
 use nom_locate::LocatedSpan;
 use std::collections::HashMap;
@@ -82,9 +81,10 @@ impl<'a, T: Display> CsvParser<'a, T> {
             .iter()
             .map(|options| {
                 // First detect tabs in header, likely a TSV file instead of CSV?
-                if hdr.keys().any(|k| k.contains('\t')) {
-                    bail!("Tab delimiter detected in header, provide a CSV file instead");
-                }
+                ensure!(
+                    !hdr.keys().any(|k| k.contains('\t')),
+                    "Tab delimiter detected in header, provide a CSV file instead"
+                );
                 let k = match options {
                     HeaderReq::Single(k) => k,
                     HeaderReq::Either(reqs) => {
@@ -114,9 +114,7 @@ impl<'a, T: Display> CsvParser<'a, T> {
             .map(|&k| (k.to_string(), hdr.remove(k)))
             .collect();
         for (k, _) in hdr {
-            if !k.is_empty() {
-                bail!("{ctx} has extra column '{k}'");
-            }
+            ensure!(k.is_empty(), "{ctx} has extra column '{k}'");
         }
         Ok(CsvParser {
             section,

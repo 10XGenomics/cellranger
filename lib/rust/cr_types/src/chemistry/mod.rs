@@ -1,31 +1,30 @@
 //! Specification of analysis chemistries.
-#![deny(missing_docs)]
-
-pub mod adapter;
-mod chemistry_defs;
 
 use crate::LibraryType;
 use anyhow::{Result, bail, ensure};
-use barcode::whitelist::{BarcodeId, ReqStrand};
-use barcode::{BarcodeConstruct, BcSegSeq, Segments, Whitelist, WhitelistSource, WhitelistSpec};
+use barcode::{
+    BarcodeConstruct, BarcodeId, BcSegSeq, ReqStrand, Whitelist, WhitelistSource, WhitelistSpec,
+};
 use chemistry_defs::get_chemistry_def;
-pub use chemistry_defs::{known_chemistry_defs, normalize_chemistry_def};
-use fastq_set::WhichEnd;
-use fastq_set::read_pair::{RpRange, WhichRead};
+use fastq_set::{RpRange, WhichEnd, WhichRead};
 use itertools::{Itertools, chain};
 use martian::{AsMartianPrimaryType, MartianPrimaryType};
 use martian_derive::{MartianStruct, MartianType};
-use metric::{JsonReport, JsonReporter, TxHashMap, TxHashSet};
+use metric::{AsMetricPrefix, JsonReport, JsonReporter, TxHashMap, TxHashSet, join_metric_name};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::iter::FromIterator;
-use std::path::PathBuf;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use strum::{Display, EnumIter, EnumString};
+
+pub(crate) mod adapter;
+pub(crate) mod chemistry_defs;
+pub(crate) mod sbx_support;
 
 /// "Auto" chemistries which are not fully specified and need to be further refined.
 #[derive(
@@ -101,7 +100,14 @@ impl AutoChemistryName {
         match self {
             Self::ThreePrime => THREE_PRIME_AUTO_CHEMS.iter().copied().collect(),
             Self::FivePrime => FIVE_PRIME_AUTO_CHEMS.iter().copied().collect(),
-            Self::Vdj => VDJ_AUTO_CHEMS.iter().copied().collect(),
+            Self::Vdj => {
+                let flex_chems = [if is_rtl_multiplexed {
+                    ChemistryName::Flex_v2_R1_71
+                } else {
+                    ChemistryName::Flex_v2_singleplex
+                }];
+                chain(VDJ_AUTO_CHEMS.iter().copied(), flex_chems).collect()
+            }
             Self::Count => {
                 let frp_chems = if is_rtl_multiplexed {
                     if is_pd {
@@ -126,6 +132,7 @@ impl AutoChemistryName {
                                 ChemistryName::MFRP_Ab_R2pos50,
                                 ChemistryName::MFRP_CRISPR,
                                 ChemistryName::Flex_v2_R1,
+                                ChemistryName::Flex_v2_R1_71,
                                 ChemistryName::Flex_v2_RNA_R2,
                                 ChemistryName::Flex_v2_Ab_R2_45,
                                 ChemistryName::Flex_v2_Ab_R2_64,
@@ -143,6 +150,7 @@ impl AutoChemistryName {
                             ChemistryName::MFRP_Ab_R2pos50,
                             ChemistryName::MFRP_CRISPR,
                             ChemistryName::Flex_v2_R1,
+                            ChemistryName::Flex_v2_R1_71,
                             ChemistryName::Flex_v2_RNA_R2,
                             ChemistryName::Flex_v2_Ab_R2_45,
                             ChemistryName::Flex_v2_Ab_R2_64,
@@ -262,6 +270,11 @@ pub enum ChemistryName {
     #[serde(rename = "Flex-v2-R1")]
     #[strum(serialize = "Flex-v2-R1")]
     Flex_v2_R1,
+
+    /// GEM-X Flex v2 (R1:71)
+    #[serde(rename = "Flex-v2-R1:71")]
+    #[strum(serialize = "Flex-v2-R1:71")]
+    Flex_v2_R1_71,
 
     /// GEM-X Flex v2 Gene Expression
     #[serde(rename = "Flex-v2-RNA-R2")]
@@ -477,6 +490,7 @@ impl ChemistryName {
             | Flex_v2_96_R1
             | Flex_v2_96_RNA_R2
             | Flex_v2_R1
+            | Flex_v2_R1_71
             | Flex_v2_RNA_R2
             | Flex_v2_Ab_R2_45
             | Flex_v2_Ab_R2_64
@@ -547,6 +561,7 @@ impl ChemistryName {
             | Flex_v2_96_R1
             | Flex_v2_96_RNA_R2
             | Flex_v2_R1
+            | Flex_v2_R1_71
             | Flex_v2_RNA_R2
             | Flex_v2_Ab_R2_45
             | Flex_v2_Ab_R2_64
@@ -618,6 +633,7 @@ impl ChemistryName {
             | Flex_v2_96_R1
             | Flex_v2_96_RNA_R2
             | Flex_v2_R1
+            | Flex_v2_R1_71
             | Flex_v2_RNA_R2
             | Flex_v2_Ab_R2_45
             | Flex_v2_Ab_R2_64
@@ -697,6 +713,7 @@ impl ChemistryName {
             | Flex_v2_96_R1
             | Flex_v2_96_RNA_R2
             | Flex_v2_R1
+            | Flex_v2_R1_71
             | Flex_v2_RNA_R2
             | Flex_v2_Ab_R2_45
             | Flex_v2_Ab_R2_64
@@ -766,6 +783,7 @@ impl ChemistryName {
             | Flex_v2_96_R1
             | Flex_v2_96_RNA_R2
             | Flex_v2_R1
+            | Flex_v2_R1_71
             | Flex_v2_RNA_R2
             | Flex_v2_Ab_R2_45
             | Flex_v2_Ab_R2_64
@@ -838,6 +856,7 @@ impl ChemistryName {
             | Flex_v2_96_R1
             | Flex_v2_96_RNA_R2
             | Flex_v2_R1
+            | Flex_v2_R1_71
             | Flex_v2_RNA_R2
             | Flex_v2_Ab_R2_45
             | Flex_v2_Ab_R2_64
@@ -964,6 +983,7 @@ impl ChemistryName {
                     | Flex_v2_96_R1
                     | Flex_v2_96_RNA_R2
                     | Flex_v2_R1
+                    | Flex_v2_R1_71
                     | Flex_v2_RNA_R2
                     | Flex_v2_CRISPR_R2_1
                     | Flex_v2_singleplex
@@ -987,10 +1007,29 @@ impl ChemistryName {
                     | ThreePrimeV4CS1
                     | ThreePrimeV4CS1OCM
             ),
-            _ => {
+            LibraryType::Vdj(_) => matches!(self, Custom | Flex_v2_R1_71 | Flex_v2_singleplex),
+            LibraryType::Antigen | LibraryType::Atac => {
                 panic!("The library type {library_type} is not supported by the chemistry {self}.")
             }
         }
+    }
+
+    /// Return true if this is a spatial (Visium/Visium HD) chemistry.
+    pub fn is_spatial(&self) -> bool {
+        #[allow(clippy::enum_glob_use)]
+        use ChemistryName::*;
+        matches!(
+            self,
+            SpatialThreePrimeV1
+                | SpatialThreePrimeV2
+                | SpatialThreePrimeV3
+                | SpatialThreePrimeV4
+                | SpatialThreePrimeV5
+                | SpatialHdV1Rtl
+                | SpatialHdV1ThreePrime
+                | SpatialHdV1ElevenMm
+                | SpatialHdV1ThreePrimeElevenMm
+        )
     }
 
     /// Return true if a spatial chemistry that supports CytAssist
@@ -1045,6 +1084,25 @@ impl ChemistryName {
                 | SpatialThreePrimeV5
                 | SpatialHdV1Rtl
                 | SpatialHdV1ElevenMm
+        )
+    }
+
+    /// Return true if this is an overhang (OCM) chemistry.
+    pub fn is_ocm(&self) -> bool {
+        #[allow(clippy::enum_glob_use)]
+        use ChemistryName::*;
+        matches!(
+            self,
+            VdjPEOCMV3
+                | VdjR2OCMV3
+                | FivePrimeR2OCM
+                | FivePrimeR1OCMV3
+                | FivePrimeR2OCMV3
+                | FivePrimePEOCMV3
+                | ThreePrimeV3PolyAOCM
+                | ThreePrimeV3CS1OCM
+                | ThreePrimeV4PolyAOCM
+                | ThreePrimeV4CS1OCM
         )
     }
 
@@ -1131,7 +1189,7 @@ impl Display for AutoOrRefinedChemistry {
 }
 
 impl AutoOrRefinedChemistry {
-    #[allow(non_upper_case_globals)]
+    #[expect(non_upper_case_globals)]
     /// Alias for custom chemistry.
     pub const Custom: Self = Self::Refined(ChemistryName::Custom);
 
@@ -1211,6 +1269,7 @@ impl ChemistryName {
             | Flex_v2_96_R1
             | Flex_v2_96_RNA_R2
             | Flex_v2_R1
+            | Flex_v2_R1_71
             | Flex_v2_RNA_R2
             | Flex_v2_Ab_R2_45
             | Flex_v2_Ab_R2_64
@@ -1316,11 +1375,11 @@ pub enum BarcodeKind {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash, Debug, MartianStruct)]
 pub struct BarcodeReadComponent {
     #[mro_type = "string"]
-    pub(super) read_type: WhichRead,
-    pub(super) kind: BarcodeKind,
-    pub(super) offset: usize,
-    pub(super) length: usize,
-    pub(super) whitelist: WhitelistSpec,
+    pub(crate) read_type: WhichRead,
+    pub(crate) kind: BarcodeKind,
+    pub(crate) offset: usize,
+    pub(crate) length: usize,
+    pub(crate) whitelist: WhitelistSpec,
 }
 
 impl BarcodeReadComponent {
@@ -1344,9 +1403,14 @@ impl BarcodeReadComponent {
         self.offset
     }
 
-    /// Return the range of this barcode segment.
+    /// Return the `RpRange` of this barcode segment.
     pub fn rprange(&self) -> RpRange {
         RpRange::new(self.read_type, self.offset, Some(self.length))
+    }
+
+    /// Return the `Range` of this barcode segment.
+    pub fn range(&self) -> Range<usize> {
+        Range::from(self.rprange())
     }
 
     /// Return whether this barcode componenet is a probe barcode.
@@ -1375,6 +1439,42 @@ impl BarcodeReadComponent {
         Ok(())
     }
 
+    /// Hard link a dynamically generated translation whitelist into `dest_dir`
+    /// and point this component at the link, so that the whitelist outlives
+    /// the stage that generated it. Other whitelists are left unchanged.
+    /// The link keeps the file name of the original.
+    pub fn hard_link(self, dest_dir: &Path) -> Result<Self> {
+        self.hard_link_with_prefix(dest_dir, None::<&str>)
+    }
+
+    /// Hard link a dynamically generated translation whitelist into `dest_dir`
+    /// as `hard_link` does, but name the link by joining `prefix` and the file
+    /// name of the original with `join_metric_name`.
+    pub fn hard_link_with_prefix(
+        self,
+        dest_dir: &Path,
+        prefix: impl AsMetricPrefix,
+    ) -> Result<Self> {
+        let whitelist = match self.whitelist {
+            WhitelistSpec::DynamicTranslation {
+                translation_whitelist_path,
+            } => {
+                let file_name = translation_whitelist_path
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                let dest = dest_dir.join(join_metric_name(prefix, file_name));
+                io::hard_link_file(&translation_whitelist_path, &dest)?;
+                WhitelistSpec::DynamicTranslation {
+                    translation_whitelist_path: dest,
+                }
+            }
+            whitelist => whitelist,
+        };
+        Ok(Self { whitelist, ..self })
+    }
+
     /// For a translated whitelist build a sequence to id map
     pub fn build_seq_to_id_map(&self) -> Result<TxHashMap<BcSegSeq, BarcodeId>> {
         self.whitelist().as_source()?.as_translation_seq_to_id()
@@ -1389,57 +1489,28 @@ fn bc_vec_to_construct(comps: &[BarcodeReadComponent]) -> BarcodeConstruct<&Barc
             assert_eq!(gel_bead.kind, GelBead);
             BarcodeConstruct::GelBeadOnly(gel_bead)
         }
-        [first, other] => match (first.kind, other.kind) {
-            (GelBead, LeftProbe | RightProbe) => {
+        [first, other] => match [first.kind, other.kind] {
+            [GelBead, LeftProbe | RightProbe] => {
                 BarcodeConstruct::new_gel_bead_and_probe(first, other)
             }
-            (GelBead, Overhang) => BarcodeConstruct::GelBeadOnly(first),
-            (SpotSegment, SpotSegment) => {
-                BarcodeConstruct::SpatialSegmented(Segments::from_iter(comps))
-            }
+            [GelBead, Overhang] => BarcodeConstruct::GelBeadOnly(first),
+            [SpotSegment, SpotSegment] => BarcodeConstruct::SpatialSegmented([first, other]),
             _ => unimplemented!("Combination of two other kinds segments are not supported"),
         },
         [first, second, third, fourth] => {
             match (first.kind, second.kind, third.kind, fourth.kind) {
-                (GelBead, GelBead, GelBead, Overhang) => {
+                (GelBead, GelBead, GelBead, RightProbe) => {
                     BarcodeConstruct::new_segmented_gel_bead_and_sample(
                         [first, second, third],
                         fourth,
                     )
                 }
-                _ => {
-                    assert!(comps.iter().all(|x| x.kind == SpotSegment));
-                    BarcodeConstruct::SpatialSegmented(Segments::from_iter(comps))
-                }
+                _ => unimplemented!(
+                    "Barcodes with four segments other than gel-bead+sample are not supported"
+                ),
             }
         }
         [_, _, _] => unimplemented!("Barcodes with three segments are not supported"),
-        [_, _, _, _, _, ..] => {
-            unimplemented!("Barcodes with five or more segments are not supported")
-        }
-    }
-}
-
-fn bc_vec_to_overhang_read_component(
-    comps: &[BarcodeReadComponent],
-) -> Option<&BarcodeReadComponent> {
-    use BarcodeKind::{GelBead, LeftProbe, Overhang, RightProbe, SpotSegment};
-    match comps {
-        [] => panic!("No barcode segments"),
-        [_] => None,
-        [first, other] => match (first.kind, other.kind) {
-            (GelBead, LeftProbe | RightProbe) => None,
-            (GelBead, Overhang) => Some(other),
-            (SpotSegment, SpotSegment) => None,
-            _ => unimplemented!("Combination of two other kinds segments are not supported"),
-        },
-        [_, _, _] => unimplemented!("Barcodes with three segments are not supported"),
-        [first, second, third, fourth] => {
-            match (first.kind, second.kind, third.kind, fourth.kind) {
-                (GelBead, GelBead, GelBead, Overhang) => Some(fourth),
-                _ => None,
-            }
-        }
         [_, _, _, _, _, ..] => {
             unimplemented!("Barcodes with five or more segments are not supported")
         }
@@ -1592,9 +1663,21 @@ impl JsonReport for ChemistryDef {
 }
 
 impl ChemistryDef {
+    /// Return whether this chemistry is OCM.
+    pub fn is_ocm(&self) -> bool {
+        self.barcode
+            .iter()
+            .any(|x| x.kind() == BarcodeKind::Overhang)
+    }
+
     /// Return whether this chemistry is RTL.
     pub fn is_rtl(&self) -> Option<bool> {
         self.name.is_rtl()
+    }
+
+    /// Return true if this chemistry is spatial.
+    pub fn is_spatial(&self) -> bool {
+        self.name.is_spatial()
     }
 
     /// Select a statically-defined chemistry definition by name.
@@ -1615,10 +1698,43 @@ impl ChemistryDef {
         bc_vec_to_construct(&self.barcode)
     }
 
-    /// Return the overhang multiplexing barcode read component,
-    /// if one exists for this chemistry
-    pub fn overhang_read_barcode(&self) -> Option<&BarcodeReadComponent> {
-        bc_vec_to_overhang_read_component(&self.barcode)
+    /// Return the sample barcode read component, if one exists for this chemistry.
+    pub fn sample_barcode(&self) -> Option<&BarcodeReadComponent> {
+        self.barcode
+            .iter()
+            .filter(|x| matches!(x.kind(), BarcodeKind::Overhang | BarcodeKind::RightProbe))
+            .at_most_one()
+            .unwrap()
+    }
+
+    /// Return the range of the sample barcode within the full barcode sequence.
+    /// Panics if there is no sample barcode component in the chemistry.
+    pub fn sample_barcode_range(&self) -> Range<usize> {
+        let gelbead_len: usize = self
+            .barcode
+            .iter()
+            .filter(|x| x.kind() == BarcodeKind::GelBead)
+            .map(BarcodeReadComponent::length)
+            .sum();
+        let sample_barcode = self
+            .barcode
+            .iter()
+            .filter(|x| matches!(x.kind(), BarcodeKind::Overhang | BarcodeKind::RightProbe))
+            .exactly_one()
+            .unwrap();
+        match sample_barcode.kind() {
+            BarcodeKind::Overhang => {
+                assert!(
+                    self.barcode
+                        .iter()
+                        .filter(|x| x.kind() == BarcodeKind::GelBead)
+                        .all(|x| x.offset == 0),
+                );
+                sample_barcode.range()
+            }
+            BarcodeKind::RightProbe => gelbead_len..gelbead_len + sample_barcode.length(),
+            _ => unreachable!("{self:?}"),
+        }
     }
 
     /// Return the barcode range for each portion of the barcode.
@@ -1744,6 +1860,29 @@ impl ChemistryDef {
             .translate_whitelist_with_id_map(id_map, translate_to, path)
     }
 
+    /// Hard link any dynamically generated translation whitelists into
+    /// `dest_dir` and return this chemistry def referring to the links.
+    /// The links keep the file names of the originals.
+    pub fn hard_link(self, dest_dir: &Path) -> Result<Self> {
+        self.hard_link_with_prefix(dest_dir, None::<&str>)
+    }
+
+    /// Hard link any dynamically generated translation whitelists into
+    /// `dest_dir` as `hard_link` does, but name each link by joining `prefix`
+    /// and the file name of the original with `join_metric_name`.
+    pub fn hard_link_with_prefix(
+        self,
+        dest_dir: &Path,
+        prefix: impl AsMetricPrefix + Copy,
+    ) -> Result<Self> {
+        let barcode: Vec<_> = self
+            .barcode
+            .into_iter()
+            .map(|component| component.hard_link_with_prefix(dest_dir, prefix))
+            .try_collect()?;
+        Ok(Self { barcode, ..self })
+    }
+
     /// Override the probe barcode read component's offset to be the provided
     /// value on R2.
     ///
@@ -1765,6 +1904,11 @@ pub type ChemistrySpecs = HashMap<LibraryType, AutoOrRefinedChemistry>;
 
 /// Extension methods for `ChemistryDefs`.
 pub trait ChemistryDefsExt {
+    /// Return the library type of the primary chemistry: the only entry
+    /// when there is only one, else GEX. Fails when there are multiple
+    /// chemistry definitions and no GEX (checked when it's looked up).
+    fn primary_library_type(&self) -> LibraryType;
+
     /// Return the primary chemistry definition.
     fn primary(&self) -> &ChemistryDef;
 
@@ -1774,12 +1918,11 @@ pub trait ChemistryDefsExt {
     /// Return the chemistry description.
     fn description(&self) -> String;
 
+    /// Return whether this chemistry is OCM.
+    fn is_ocm(&self) -> bool;
+
     /// Return whether this chemistry is RTL.
     fn is_rtl(&self) -> Option<bool>;
-
-    /// Return a single overhang read barcode component, if one is defined.
-    /// Panic if more than one is found.
-    fn overhang_read_barcode(&self) -> Option<&BarcodeReadComponent>;
 
     /// Return the endedness of this chemistry.
     fn endedness(&self) -> Option<WhichEnd>;
@@ -1789,16 +1932,24 @@ pub trait ChemistryDefsExt {
 }
 
 impl ChemistryDefsExt for ChemistryDefs {
+    /// Return the library type of the only chemistry definition when there is
+    /// only one, else the GEX library type.
+    fn primary_library_type(&self) -> LibraryType {
+        if let Ok((library_type, _)) = self.iter().exactly_one() {
+            *library_type
+        } else {
+            LibraryType::Gex
+        }
+    }
+
     /// Return the only chemistry definition when there is only one.
     /// Return the GEX chemistry definition when there are multiple.
     /// Fail when there are multiple chemistry definitions and no GEX.
     fn primary(&self) -> &ChemistryDef {
-        if let Ok((_library_type, chemistry_def)) = self.iter().exactly_one() {
-            chemistry_def
-        } else {
-            self.get(&LibraryType::Gex)
-                .expect("no gene expression chemistry found")
-        }
+        let library_type = self.primary_library_type();
+        self.get(&library_type).unwrap_or_else(|| {
+            panic!("no chemistry def found for primary library type {library_type:?}")
+        })
     }
 
     /// Return a comma-separated list of the chemistry names.
@@ -1819,21 +1970,20 @@ impl ChemistryDefsExt for ChemistryDefs {
             .join(", ")
     }
 
+    /// Return whether this chemistry is OCM.
+    fn is_ocm(&self) -> bool {
+        self.values()
+            .map(ChemistryDef::is_ocm)
+            .dedup()
+            .exactly_one()
+            .unwrap()
+    }
+
     /// Return whether this chemistry is RTL.
     fn is_rtl(&self) -> Option<bool> {
         self.values()
             .filter_map(ChemistryDef::is_rtl)
             .dedup()
-            .at_most_one()
-            .unwrap()
-    }
-
-    /// Return a single overhang read barcode component, if one is defined.
-    /// Panic if more than one is found.
-    fn overhang_read_barcode(&self) -> Option<&BarcodeReadComponent> {
-        self.values()
-            .filter_map(ChemistryDef::overhang_read_barcode)
-            .unique()
             .at_most_one()
             .unwrap()
     }
@@ -2024,6 +2174,73 @@ mod tests {
     use super::*;
     use insta::assert_json_snapshot;
     use strum::IntoEnumIterator;
+
+    fn dynamic_whitelist_path(def: &ChemistryDef) -> &Path {
+        let WhitelistSpec::DynamicTranslation {
+            translation_whitelist_path,
+        } = def
+            .barcode
+            .iter()
+            .find(|x| x.is_probe())
+            .unwrap()
+            .whitelist()
+        else {
+            panic!("expected a dynamic translation whitelist");
+        };
+        translation_whitelist_path
+    }
+
+    #[test]
+    fn test_hard_link_keeps_file_name() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let dest_dir = tempfile::tempdir().unwrap();
+        let src = src_dir.path().join("translation.tsv");
+        std::fs::write(&src, "a\tb\tc\n").unwrap();
+
+        let mut def = ChemistryDef::named(ChemistryName::MFRP_RNA);
+        let probe = def.barcode.iter_mut().find(|x| x.is_probe()).unwrap();
+        probe.whitelist = WhitelistSpec::DynamicTranslation {
+            translation_whitelist_path: src,
+        };
+        let def = def.hard_link(dest_dir.path()).unwrap();
+        assert_eq!(
+            dynamic_whitelist_path(&def),
+            dest_dir.path().join("translation.tsv")
+        );
+    }
+
+    #[test]
+    fn test_hard_link_dynamic_whitelists() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let dest_dir = tempfile::tempdir().unwrap();
+        let src = src_dir.path().join("translation.tsv");
+        std::fs::write(&src, "a\tb\tc\n").unwrap();
+
+        let mut def = ChemistryDef::named(ChemistryName::MFRP_RNA);
+        let probe = def.barcode.iter_mut().find(|x| x.is_probe()).unwrap();
+        probe.whitelist = WhitelistSpec::DynamicTranslation {
+            translation_whitelist_path: src.clone(),
+        };
+        let def = def.hard_link_with_prefix(dest_dir.path(), "VDJ-T").unwrap();
+
+        let expected = dest_dir.path().join("VDJ-T_translation.tsv");
+        let WhitelistSpec::DynamicTranslation {
+            translation_whitelist_path,
+        } = def
+            .barcode
+            .iter()
+            .find(|x| x.is_probe())
+            .unwrap()
+            .whitelist()
+        else {
+            panic!("expected a dynamic translation whitelist");
+        };
+        assert_eq!(translation_whitelist_path, &expected);
+
+        // The link remains readable after the original is removed.
+        drop(src_dir);
+        assert_eq!(std::fs::read_to_string(expected).unwrap(), "a\tb\tc\n");
+    }
 
     #[test]
     fn test_parse_auto() {
@@ -2310,7 +2527,7 @@ mod tests {
     }
 
     #[test]
-    fn test_vec_to_construct_4() {
+    fn test_vec_to_construct_2_spatial() {
         let barcode = vec![
             BarcodeReadComponent {
                 read_type: WhichRead::R1,
@@ -2334,48 +2551,11 @@ mod tests {
                     strand: ReqStrand::Forward,
                 },
             },
-            BarcodeReadComponent {
-                read_type: WhichRead::R1,
-                kind: BarcodeKind::SpotSegment,
-                offset: 63,
-                length: 7,
-                whitelist: WhitelistSpec::TxtFile {
-                    name: "omni-part3.txt".to_string(),
-                    translation: false,
-                    strand: ReqStrand::Forward,
-                },
-            },
-            BarcodeReadComponent {
-                read_type: WhichRead::R1,
-                kind: BarcodeKind::SpotSegment,
-                offset: 77,
-                length: 7,
-                whitelist: WhitelistSpec::TxtFile {
-                    name: "omni-part4.txt".to_string(),
-                    translation: false,
-                    strand: ReqStrand::Forward,
-                },
-            },
         ];
 
         assert_eq!(
             bc_vec_to_construct(&barcode),
-            BarcodeConstruct::SpatialSegmented(Segments {
-                segment1: &barcode[0],
-                segment2: &barcode[1],
-                segment3: Some(&barcode[2]),
-                segment4: Some(&barcode[3]),
-            })
-        );
-
-        assert_eq!(
-            bc_vec_to_construct(&barcode[0..2]),
-            BarcodeConstruct::SpatialSegmented(Segments {
-                segment1: &barcode[0],
-                segment2: &barcode[1],
-                segment3: None,
-                segment4: None,
-            })
+            BarcodeConstruct::SpatialSegmented([&barcode[0], &barcode[1]])
         );
     }
 

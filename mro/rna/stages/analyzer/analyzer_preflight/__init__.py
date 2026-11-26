@@ -1,7 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10x Genomics, Inc. All rights reserved.
 #
+
+"""Preflight validation checks for the secondary analysis pipeline."""
 
 import math
 import os
@@ -11,12 +11,10 @@ import martian
 import cellranger.analysis.constants as analysis_constants
 import cellranger.rna.library as rna_library
 from cellranger.matrix import CountMatrix
-from cellranger.molecule_counter import MoleculeCounter
 
 __MRO__ = """
 stage ANALYZER_PREFLIGHT(
     in  bool   no_secondary_analysis,
-    in  h5     molecule_info,
     in  h5     filtered_matrices_h5,
     in  csv    use_genes,
     in  csv    exclude_genes,
@@ -56,6 +54,7 @@ stage ANALYZER_PREFLIGHT(
     out bool   skip_multigenome_analysis,
     src py     "stages/analyzer/analyzer_preflight",
 ) using (
+    mem_gb   = 2,
     volatile = strict,
 )
 """
@@ -63,9 +62,12 @@ stage ANALYZER_PREFLIGHT(
 GENE_ID_CSV_COLNAME = "Gene"
 
 
-def main(args, outs):
+def main(  # noqa: ANN201, PLR0912, PLR0915, pylint: disable=too-many-locals
+    args,  # noqa: ANN001
+    outs,  # noqa: ANN001
+):
     # TODO: clean this up
-    # pylint: disable=too-many-branches
+
     if args.chemistry_batch_correction is None or args.chemistry_batch_correction is False:
         outs.disable_run_pca = False or args.no_secondary_analysis
         outs.disable_correct_chemistry_batch = True
@@ -98,12 +100,7 @@ def main(args, outs):
         outs.skip_multigenome_analysis = True
         return
 
-    # molecule_info is None for reanalyze.
-    library_types = (
-        MoleculeCounter.load_library_types_from_h5_file(args.molecule_info)
-        if args.molecule_info is not None
-        else CountMatrix.load_library_types_from_h5_file(args.filtered_matrices_h5)
-    )
+    library_types = CountMatrix.load_library_types_from_h5_file(args.filtered_matrices_h5)
     outs.is_antibody_only = library_types == {rna_library.ANTIBODY_LIBRARY_TYPE}
 
     if len(flt_genomes) > 1:
@@ -193,7 +190,7 @@ def main(args, outs):
     cbc_sigma = option(args.cbc_sigma, analysis_constants.CBC_SIGMA)
 
     # check constraints
-    if not (total_bcs >= analysis_bcs >= pca_bcs >= max_clusters >= 2):
+    if not total_bcs >= analysis_bcs >= pca_bcs >= max_clusters >= 2:
         martian.exit(
             """Parameters must satisfy total_bcs >= analysis_bcs >= pca_bcs >= max_clusters >= 2. Possible causes:
         * the matrix has too few barcodes for analysis
@@ -220,15 +217,15 @@ def main(args, outs):
         martian.exit(
             "Parameters must satisfy tsne_max_iter >= tsne_mom_switch_iter >= 1 and tsne_max_iter >= tsne_stop_lying_iter >= 1."
         )
-    if not (0 <= tsne_theta <= 1):
+    if not 0 <= tsne_theta <= 1:
         martian.exit("Parameter tsne_theta must lie between 0 and 1.")
-    if not (tsne_max_dims in [2, 3]):
+    if tsne_max_dims not in [2, 3]:
         martian.exit("Parameter tsne_max_dims must be 2 or 3.")
-    if not (1 <= tsne_perplexity <= 500):
+    if not 1 <= tsne_perplexity <= 500:
         martian.exit("Parameter tsne_perplexity must lie between 1 and 500.")
-    if not (0 <= umap_min_dist <= 1):
+    if not 0 <= umap_min_dist <= 1:
         martian.exit("Parameter umap_min_dist must lie between 0 and 1.")
-    if not (umap_max_dims in [2, 3]):
+    if umap_max_dims not in [2, 3]:
         martian.exit("Parameter umap_max_dims must be 2 or 3.")
     if umap_n_neighbors < 1:
         martian.exit("Parameter umap_n_neighbors must be greater than or equal 1.")
@@ -244,23 +241,21 @@ def main(args, outs):
             """
         Parameter umap_metric must be selected from the following:
         {}
-        """.format(
-                ", ".join(umap_allowed_metric)
-            )
+        """.format(", ".join(umap_allowed_metric))
         )
-    if not (max_clusters <= 50):
+    if max_clusters > 50:
         martian.exit("Parameter max_clusters cannot be greater than 50.")
-    if not (graphclust_neighbors >= 0):
+    if graphclust_neighbors < 0:
         martian.exit("Parameter graphclust_neighbors cannot be less than zero.")
     if not (not math.isnan(neighbor_a) and not math.isinf(neighbor_a)):
         martian.exit("Parameter neighbor_a must be finite.")
-    if not (neighbor_b >= 0):
+    if neighbor_b < 0:
         martian.exit("Parameter neighbor_b cannot be less than zero.")
-    if not (5 <= cbc_knn <= 20):
+    if not 5 <= cbc_knn <= 20:
         martian.exit("Parameter cbc_knn must lie between 5 and 20.")
-    if not (0 <= cbc_alpha <= 0.5):
+    if not 0 <= cbc_alpha <= 0.5:
         martian.exit("Parameter cbc_alpha must lie between 0 and 0.5.")
-    if not (10 <= cbc_sigma <= 500):
+    if not 10 <= cbc_sigma <= 500:
         martian.exit("Parameter cbc_sigma must lie between 10 and 500.")
 
     if not os.access(args.filtered_matrices_h5, os.R_OK):
@@ -271,11 +266,12 @@ def main(args, outs):
     outs.skip = False
 
 
-def option(arg, default):
+def option(arg, default):  # noqa: ANN001, ANN201
     return arg if arg is not None else default
 
 
-def validate_csv(csv_file, entry_type, entry_colname):
+def validate_csv(csv_file, entry_type, entry_colname):  # noqa: ANN001, ANN201
+    """Validate csv_file exists, is readable, has the expected header, and has at least one entry."""
     if not os.path.exists(csv_file):
         martian.exit(f"Specified {entry_type} file does not exist: {csv_file}")
     elif not os.access(csv_file, os.R_OK):

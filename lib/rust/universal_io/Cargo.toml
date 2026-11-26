@@ -1,0 +1,65 @@
+[dependencies]
+[dependencies.anyhow]
+workspace = true
+
+[dependencies.async-trait]
+workspace = true
+
+[dependencies.aws-config]
+workspace = true
+
+[dependencies.aws-credential-types]
+workspace = true
+
+[dependencies.aws-smithy-http-client]
+workspace = true
+
+[dependencies.bytes]
+workspace = true
+
+[dependencies.futures]
+workspace = true
+
+[dependencies.io]
+path = '../io'
+
+[dependencies.libc]
+workspace = true
+
+[dependencies.log]
+workspace = true
+
+[dependencies.martian]
+workspace = true
+
+[dependencies.object_store]
+workspace = true
+
+[dependencies.reqwest]
+workspace = true
+
+[dependencies.serde]
+workspace = true
+
+[dependencies.tokio]
+workspace = true
+
+[dependencies.url]
+workspace = true
+
+[lib]
+test = false
+
+[lints]
+workspace = true
+
+[package]
+authors = ['10x Genomics']
+edition = '2024'
+name = 'universal_io'
+publish = false
+version = '0.1.0'
+
+[package.metadata]
+[package.metadata.cargo-machete]
+ignored = ['reqwest']

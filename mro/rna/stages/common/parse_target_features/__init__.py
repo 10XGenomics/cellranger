@@ -40,43 +40,43 @@ stage PARSE_TARGET_FEATURES(
     out tps.json target_panel_summary,
     src py       "stages/common/parse_target_features",
 ) using (
-    mem_gb = 4,
+    mem_gb = 3,
 )
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """PARSE_TARGET_FEATURES stage inputs."""
 
     target_set_name: str
-    target_set: None | mro_filetypes.csv
-    gene_index: None | mro_filetypes.json
+    target_set: mro_filetypes.csv | None
+    gene_index: mro_filetypes.json | None
     filter_probes: bool
     is_antibody_only: bool
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """PARSE_TARGET_FEATURES stage outputs."""
 
-    target_panel: None | mro_filetypes.csv
-    probe_set: None | mro_filetypes.csv
-    target_panel_or_probe_set: None | mro_filetypes.csv
-    target_gene_indices: None | mro_filetypes.csv
+    target_panel: mro_filetypes.csv | None
+    probe_set: mro_filetypes.csv | None
+    target_panel_or_probe_set: mro_filetypes.csv | None
+    target_gene_indices: mro_filetypes.csv | None
     disable_targeted: bool
     target_set_name: str
     targeting_method: str
     target_panel_summary: mro_filetypes.tps_json
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """PARSE_TARGET_FEATURES chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """PARSE_TARGET_FEATURES chunk outputs."""
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
 
     if args.target_set is None or args.target_set == "" or args.is_antibody_only:
         # Sample is not targeted
@@ -96,7 +96,7 @@ def main(args: ChunkInputs, outs: ChunkOutputs):
             gene_name_to_id = {gene.name: gene.id for gene in gene_index.genes}
 
         ## parse target set
-        (target_set_metadata, target_gene_ids, _) = simple_utils.parse_target_csv(
+        target_set_metadata, target_gene_ids, _ = simple_utils.parse_target_csv(
             target_set_fn, gene_index, gene_name_to_id, args.filter_probes
         )
 
@@ -135,7 +135,7 @@ def main(args: ChunkInputs, outs: ChunkOutputs):
             outs.probe_set = martian.make_path("probe_set.csv")
             outs.target_panel_or_probe_set = outs.probe_set
         else:
-            raise Exception(f"Unexpected targeting_method: {targeting_method}")
+            raise ValueError(f"Unexpected targeting_method: {targeting_method}")  # noqa: TRY003
 
         ## Copy the probe set CSV to the top-level analysis outs/.
         shutil.copyfile(target_set_fn, outs.target_panel_or_probe_set)

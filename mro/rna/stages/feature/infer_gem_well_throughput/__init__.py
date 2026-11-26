@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
 """Infer Gem well throughput if there's no top level argument."""
@@ -47,7 +45,7 @@ stage INFER_GEM_WELL_THROUGHPUT(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """INFER_GEM_WELL_THROUGHPUT stage inputs."""
 
     chemistry_defs: dict[str, mro_structs.ChemistryDef]
@@ -57,22 +55,22 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     barcode_summary_h5: mro_filetypes.h5
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """INFER_GEM_WELL_THROUGHPUT stage outputs."""
 
-    inferred_throughput: None | str
-    inferred_throughputs: None | mro_filetypes.json
+    inferred_throughput: str | None
+    inferred_throughputs: mro_filetypes.json | None
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """INFER_GEM_WELL_THROUGHPUT chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """INFER_GEM_WELL_THROUGHPUT chunk outputs."""
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
     feature_ref = CountMatrix.load_feature_ref_from_h5_file(args.filtered_feature_counts_matrix)
     no_cmos = (
         feature_ref.get_count_of_feature_type(rna_library.MULTIPLEXING_LIBRARY_TYPE) == 0
@@ -100,7 +98,7 @@ def main(args: ChunkInputs, outs: ChunkOutputs):
         outs.inferred_throughput = None
         return
     counts_per_bc = barcode_summary[key][:]
-    counts_per_bc[::-1].sort()  # pylint: disable=no-member
+    counts_per_bc[::-1].sort()
 
     throughput_counts = it.infer_throughput_from_background_counts(counts_per_bc)
     slope_bc_idx, throughput_gradient = it.infer_throughput_from_rankplot_gradient(counts_per_bc)

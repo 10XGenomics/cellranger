@@ -1,13 +1,15 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
 #
+"""Subsampling of reads/UMIs for saturation and depth-normalized metric computation."""
+
 from __future__ import annotations
 
 import pickle
 from collections.abc import Collection
+from concurrent.futures import ThreadPoolExecutor
 from copy import copy
-from typing import TYPE_CHECKING, TypedDict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Never, TypedDict
 
 import numpy as np
 import pandas as pd
@@ -15,11 +17,10 @@ import pandas as pd
 import cellranger.molecule_counter as cr_mc
 import cellranger.rna.feature_ref as rna_feature_ref
 import cellranger.rna.library as rna_library
-import cellranger.utils as cr_utils
 import tenkit.stats as tk_stats
 from cellranger.constants import OFF_TARGET_SUBSAMPLE, ON_TARGET_SUBSAMPLE
 from cellranger.cr_io import open_maybe_gzip
-from cellranger.fast_utils import FilteredBarcodes
+from cellranger.fast_utils import FilteredBarcodes, GroupedMolecules
 
 if TYPE_CHECKING:
     from cellranger.mro_types.structs import SubsamplingDef
@@ -64,15 +65,10 @@ SUBSAMPLE_BULK_FIXED_DEPTHS = (
 
 
 #  - for all other libraries
-SUBSAMPLE_FIXED_DEPTHS = (
-    1_000,
-    3_000,
-    5_000,
-    10_000,
-    20_000,
-    30_000,
-    50_000,
-)
+SUBSAMPLE_FIXED_DEPTHS = (1_000, 3_000, 5_000, 10_000, 20_000, 30_000, 50_000)
+
+# Depths for PD CRISPR
+SUBSAMPLE_FIXED_DEPTHS_CRISPR_PD = tuple(sorted((*SUBSAMPLE_FIXED_DEPTHS, 500, 2000)))
 
 # Number of additional quantile-based depth targets
 SUBSAMPLE_NUM_ADDITIONAL_DEPTHS = 10
@@ -87,10 +83,15 @@ LIBRARY_SUBSAMPLE_RATES = "library_subsample_rates"
 
 ALL_SUBSAMPLE_TYPES = [RAW_SUBSAMPLE_TYPE, MAPPED_SUBSAMPLE_TYPE]
 
+# Which subsampling to plan for the Gene Expression library type.
+GEX_SUBSAMPLING_ALL = "all"
+GEX_SUBSAMPLING_RAW_ONLY = "raw_rpc_only"
+GEX_SUBSAMPLING_SKIP = "skip"
+
 SUBSAMPLE_TARGET_MODES = [ON_TARGET_SUBSAMPLE, OFF_TARGET_SUBSAMPLE, None]
 
 
-def get_num_cells_per_library(library_info, filtered_barcodes_csv):
+def get_num_cells_per_library(library_info, filtered_barcodes_csv):  # noqa: ANN001, ANN201
     """Get the number of cell-associated (i.e., filtered) barcodes per library.
 
     Note:
@@ -133,7 +134,7 @@ def compute_target_depths(
     return distinct_targets[distinct_targets > 0]
 
 
-def _subsampling_for_depth(
+def _subsampling_for_depth(  # noqa: PLR0913, PLR0917
     target_depth: int,
     subsample_type: str,
     library_type: str,
@@ -189,7 +190,7 @@ def _subsampling_for_depth(
 
 def make_subsamplings(
     subsample_type: str,
-    library_info,
+    library_info,  # noqa: ANN001
     library_type: str,
     num_cells_per_lib: np.ndarray,
     raw_reads_per_lib: np.ndarray,
@@ -251,10 +252,8 @@ def make_subsamplings(
     # N.B. computed_depths is empty if max_target_depth is less than 1 read pair per cell.
     # This might happen if there are very few usable reads for this library type.
     max_computed_depth = np.max(computed_depths) if len(computed_depths) > 0 else None
-    target_depths: np.ndarray[int, np.dtype[np.int_]] = (
-        np.concatenate(  # pylint: disable=unexpected-keyword-arg
-            [computed_depths, fixed_depths], dtype=int
-        )
+    target_depths: np.ndarray[int, np.dtype[np.int_]] = np.concatenate(
+        [computed_depths, fixed_depths], dtype=int
     )
     target_depths.sort()
     target_depths = np.unique(target_depths)
@@ -276,23 +275,31 @@ def make_subsamplings(
 
 
 def construct_all_subsamplings(
-    molecule_info_h5,
-    filtered_barcodes_csv,
+    molecule_info_h5: str,
+    filtered_barcodes_csv: str,
+    /,
+    *,
+    is_pd: bool = False,
     is_targeted: bool = False,
     include_bulk: bool = True,
+    gex_subsampling: str = GEX_SUBSAMPLING_ALL,
 ) -> list[SubsamplingDef]:
     """Construct subsampling metadata for a range of target read depths,.
 
     both raw reads per cell and usable reads per cell.
 
     Args:
-        molecule_info_h5 (str): path to molecule_info.h5 file
-        filtered_barcodes_csv (str): path to filtered_barcodes.csv file
-        is_targeted (bool, optional): when subsampling to usable reads per cell,
+        molecule_info_h5: path to molecule_info.h5 file
+        filtered_barcodes_csv: path to filtered_barcodes.csv file
+        is_targeted: when subsampling to usable reads per cell,
             also restrict to on-target reads. Defaults to False.
-        include_bulk (bool, optional): include subsampling based on bulk read counts,
+        include_bulk: include subsampling based on bulk read counts,
             ignoring the number of cells. Does not apply to targeted GEX libraries.
             Defaults to True.
+        is_pd: Is PD
+        gex_subsampling: Which subsampling to plan for the Gene Expression library type:
+            GEX_SUBSAMPLING_ALL plans every subsample type, GEX_SUBSAMPLING_RAW_ONLY plans only
+            the raw reads per cell subsampling, and GEX_SUBSAMPLING_SKIP plans none.
 
     Returns:
         list of dict: metadata for subsampling job, produced by make_subsamplings
@@ -300,7 +307,7 @@ def construct_all_subsamplings(
     """
     subsamplings: list[SubsamplingDef] = []
     # Get required info from the mol info
-    with cr_mc.MoleculeCounter.open(molecule_info_h5, "r") as mc:
+    with cr_mc.MoleculeCounter.open(molecule_info_h5, "r", load_feature_ref=False) as mc:
         library_info = mc.library_info
         num_cells_per_lib = get_num_cells_per_library(library_info, filtered_barcodes_csv)
 
@@ -316,7 +323,12 @@ def construct_all_subsamplings(
 
         assert library_info is not None
         for library_type in rna_library.sorted_library_types(library_info):
-            libraries = [l for l in library_info if l["library_type"] == library_type]
+            if (
+                library_type == rna_library.GENE_EXPRESSION_LIBRARY_TYPE
+                and gex_subsampling == GEX_SUBSAMPLING_SKIP
+            ):
+                continue
+            libraries = [l for l in library_info if l["library_type"] == library_type]  # noqa: E741
             is_targeted_gex = library_type == rna_library.GENE_EXPRESSION_LIBRARY_TYPE and any(
                 rna_library.has_target_set(lib) for lib in libraries
             )
@@ -334,6 +346,12 @@ def construct_all_subsamplings(
             except ValueError:
                 pass
 
+            if (
+                library_type == rna_library.GENE_EXPRESSION_LIBRARY_TYPE
+                and gex_subsampling == GEX_SUBSAMPLING_RAW_ONLY
+            ):
+                subsample_types = [RAW_SUBSAMPLE_TYPE]
+
             for subsample_type in subsample_types:
                 if subsample_type == RAW_CELLS_SUBSAMPLE_TYPE:
                     raw_reads_per_lib = np.array(
@@ -344,13 +362,18 @@ def construct_all_subsamplings(
 
                 if is_targeted_gex:
                     fixed_depths = SUBSAMPLE_TARGETED_FIXED_DEPTHS
-                    subsampling_usable_reads_per_lib = usable_reads_per_lib
+                elif is_pd and library_type == rna_library.CRISPR_LIBRARY_TYPE:
+                    fixed_depths = SUBSAMPLE_FIXED_DEPTHS_CRISPR_PD
                 elif subsample_type == BULK_SUBSAMPLE_TYPE:
                     fixed_depths = SUBSAMPLE_BULK_FIXED_DEPTHS
-                    subsampling_usable_reads_per_lib = transcriptomic_reads_per_lib
                 else:
                     fixed_depths = SUBSAMPLE_FIXED_DEPTHS
-                    subsampling_usable_reads_per_lib = usable_reads_per_lib
+
+                subsampling_usable_reads_per_lib = (
+                    transcriptomic_reads_per_lib
+                    if subsample_type == BULK_SUBSAMPLE_TYPE
+                    else usable_reads_per_lib
+                )
 
                 subsamplings.extend(
                     make_subsamplings(
@@ -369,38 +392,408 @@ def construct_all_subsamplings(
 
 
 class SubsampleDataDict(TypedDict):
-    """The dictionary returned by run_subsampling."""
+    """The tallies of the subsampling tasks over all the cells, joined from the chunks.
+
+    The first axis of every array is the subsampling task, in the order of the `subsample_info`,
+    and the second axis is the genome, where the genome "" is all the genomes.
+    """
 
     umis_per_bc: np.ndarray[tuple[int, int, int], np.dtype[np.int64]]
+    """The UMIs of each cell, indexed by `[task, genome, cell]`.
+
+    A UMI is a molecule with a nonzero subsampled read count. A bulk task has no cells, and
+    gives every cell the tally of all the molecules.
+    """
     features_det_per_bc: np.ndarray[tuple[int, int, int], np.dtype[np.int64]]
+    """The number of features detected in each cell, indexed by `[task, genome, cell]`."""
     read_pairs_per_bc: np.ndarray[tuple[int, int, int], np.dtype[np.int64]]
+    """The subsampled read pairs of each cell, indexed by `[task, genome, cell]`."""
     read_pairs: np.ndarray[tuple[int, int], np.dtype[np.int64]]
+    """The subsampled read pairs of all the barcodes, indexed by `[task, genome]`."""
     umis: np.ndarray[tuple[int, int], np.dtype[np.int64]]
+    """The UMIs of all the barcodes, indexed by `[task, genome]`."""
     lib_type_genome_any_reads: np.ndarray[tuple[int, int], np.dtype[np.bool_]]
-    total_features_det: np.ndarray[tuple[int, int, int], np.dtype[np.int64]]
+    """Whether any molecule has reads, indexed by `[library type, genome]`."""
+    total_features_det: np.ndarray[tuple[int, int, int], np.dtype[np.bool_]]
+    """Whether each feature is detected in any cell, indexed by `[task, genome, feature]`.
+
+    For a bulk task, it is whether the feature is detected in any molecule.
+    """
 
 
-def _make_group_keys(is_bulk_subsampling, mol_gem_group: np.ndarray, mol_barcode_idx: np.ndarray):
-    """Compute tallies for each barcode."""
-    if is_bulk_subsampling:
-        # dummy gem groups and barcodes (all 0s) to use for bulk subsampling (one mega cell)
-        return (
-            np.zeros((mol_gem_group.shape), dtype=mol_gem_group.dtype),
-            np.zeros((mol_barcode_idx.shape), dtype=mol_barcode_idx.dtype),
+class InvalidSubsamplingRateError(ValueError):
+    """A subsampling rate of a library with molecules is below zero or above one."""
+
+    def __init__(self) -> None:
+        super().__init__("subsampling probabilities cannot be < 0 or > 1")
+
+
+@dataclass(frozen=True)
+class SubsampleTaskTally:
+    """The tallies of one subsampling task over the molecules of one chunk.
+
+    The per-cell arrays have a column for each cell of `SubsampleChunk.cell_ids`, or only one
+    column for a bulk task, which tallies all the molecules as one barcode.
+    """
+
+    is_bulk: bool
+    """Whether the task tallies all the molecules as one barcode."""
+    umis_per_cell: np.ndarray[tuple[int, int], np.dtype[np.int64]]
+    """The UMIs of each cell, indexed by `[genome, column]`."""
+    read_pairs_per_cell: np.ndarray[tuple[int, int], np.dtype[np.int64]]
+    """The subsampled read pairs of each cell, indexed by `[genome, column]`."""
+    features_per_cell: np.ndarray[tuple[int, int], np.dtype[np.int64]]
+    """The number of features detected in each cell, indexed by `[genome, column]`."""
+    features_detected: np.ndarray[tuple[int, int], np.dtype[np.bool_]]
+    """Whether each feature is detected, indexed by `[genome, feature]`."""
+    read_pairs: np.ndarray[tuple[int], np.dtype[np.int64]]
+    """The subsampled read pairs of all the barcodes, indexed by `[genome]`."""
+    umis: np.ndarray[tuple[int], np.dtype[np.int64]]
+    """The UMIs of all the barcodes, indexed by `[genome]`."""
+
+    @staticmethod
+    def empty(
+        is_bulk: bool, num_genomes: int, num_columns: int, num_features: int
+    ) -> SubsampleTaskTally:
+        """The tallies of a task that does not subsample any molecule."""
+        per_cell = np.zeros((num_genomes, 1 if is_bulk else num_columns), np.int64)
+        return SubsampleTaskTally(
+            is_bulk=is_bulk,
+            umis_per_cell=per_cell,
+            read_pairs_per_cell=per_cell.copy(),
+            features_per_cell=per_cell.copy(),
+            features_detected=np.zeros((num_genomes, num_features), np.bool_),
+            read_pairs=np.zeros(num_genomes, np.int64),
+            umis=np.zeros(num_genomes, np.int64),
         )
-    else:
-        return (mol_gem_group, mol_barcode_idx)
+
+
+@dataclass(frozen=True)
+class SubsampleChunk:
+    """The tallies of the subsampling tasks over the molecules of one chunk of a molecule info.
+
+    A chunk only has columns for the cells that have molecules in it. `join_metrics` adds the
+    chunks together, into the tallies over all the cells.
+    """
+
+    num_cells: int
+    """The number of cell-associated barcodes of all the chunks."""
+    cell_ids: np.ndarray[tuple[int], np.dtype[np.int64]]
+    """The sorted indices among all the cells of the cells that have molecules in this chunk.
+
+    Column `j` of the per-cell tallies of a task that is not bulk is the cell `cell_ids[j]`.
+    """
+    lib_type_genome_any_reads: np.ndarray[tuple[int, int], np.dtype[np.bool_]]
+    """Whether any molecule has reads, indexed by `[library type, genome]`."""
+    num_features: int
+    """The number of features, which is the width of `features_detected` of every task."""
+    tasks: list[SubsampleTaskTally]
+    """The tallies of each task, in the order of the `subsample_info`."""
+
+    def umis_per_cell(self, task_idx: int, genome_idx: int) -> np.ndarray[tuple[int], np.dtype]:
+        """The UMIs of every cell of all the chunks, which is zero for cells not in this chunk."""
+        task = self.tasks[task_idx]
+        umis = np.zeros(self.num_cells, np.int64)
+        self._add_per_cell(umis, task.is_bulk, task.umis_per_cell[genome_idx])
+        return umis
+
+    def new_totals(self) -> SubsampleDataDict:
+        """Empty tallies over all the cells, of the shapes of the tasks of this chunk."""
+        num_tasks = len(self.tasks)
+        num_genomes = self.lib_type_genome_any_reads.shape[1]
+        shape = (num_tasks, num_genomes, self.num_cells)
+        return {
+            "umis_per_bc": np.zeros(shape, np.int64),
+            "features_det_per_bc": np.zeros(shape, np.int64),
+            "read_pairs_per_bc": np.zeros(shape, np.int64),
+            "read_pairs": np.zeros((num_tasks, num_genomes), np.int64),
+            "umis": np.zeros((num_tasks, num_genomes), np.int64),
+            "lib_type_genome_any_reads": np.zeros_like(self.lib_type_genome_any_reads),
+            "total_features_det": np.zeros((num_tasks, num_genomes, self.num_features), np.bool_),
+        }
+
+    def add_to(self, totals: SubsampleDataDict) -> None:
+        """Add the tallies of this chunk to the tallies over all the cells."""
+        totals["lib_type_genome_any_reads"] |= self.lib_type_genome_any_reads
+        for i, task in enumerate(self.tasks):
+            for key, per_cell in (
+                ("umis_per_bc", task.umis_per_cell),
+                ("features_det_per_bc", task.features_per_cell),
+                ("read_pairs_per_bc", task.read_pairs_per_cell),
+            ):
+                self._add_per_cell(totals[key][i], task.is_bulk, per_cell)
+            totals["read_pairs"][i] += task.read_pairs
+            totals["umis"][i] += task.umis
+            totals["total_features_det"][i] |= task.features_detected
+
+    def _add_per_cell(self, total: np.ndarray, is_bulk: bool, per_cell: np.ndarray) -> None:
+        """Add the per-cell tally of a task to `total`, whose last axis is every cell."""
+        if is_bulk:
+            # Every barcode of a bulk task is the same one barcode.
+            total += per_cell
+        else:
+            total[..., self.cell_ids] += per_cell
+
+
+@dataclass(frozen=True)
+class MoleculeColumns:
+    """The columns of the molecules of a chunk of a molecule info, sorted by gem group and barcode."""
+
+    library_idx: np.ndarray[tuple[int], np.dtype[np.integer]]
+    feature_idx: np.ndarray[tuple[int], np.dtype[np.uint32]]
+    genome_idx: np.ndarray[tuple[int], np.dtype[np.uint16]]
+    """The index of the genome of the feature of each molecule."""
+    read_pairs: np.ndarray[tuple[int], np.dtype[np.integer]]
+    gem_group: np.ndarray[tuple[int], np.dtype[np.integer]]
+    barcode_idx: np.ndarray[tuple[int], np.dtype[np.integer]]
+    """The index of the barcode of each molecule among the barcodes of the molecule info."""
+
+    def barcode_group_starts(self) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
+        """Find the runs of molecules of the same gem group and barcode.
+
+        Returns:
+            The start of each run followed by the number of molecules, or `[0]` when there are
+            none.
+        """
+        return _group_starts((self.gem_group, self.barcode_idx))
+
+
+@dataclass(frozen=True)
+class ChunkMolecules:
+    """The molecules of a chunk of a molecule info, and what is needed to tally them."""
+
+    columns: MoleculeColumns
+    barcodes: np.ndarray[tuple[int], np.dtype[np.bytes_]]
+    """The sequences of a range of the barcodes of the molecule info, from `barcode_offset`.
+
+    The barcode of molecule `i` is `barcodes[columns.barcode_idx[i] - barcode_offset]`.
+    """
+    genomes: list[str]
+    """The genomes of the molecule info, which includes "" for all the genomes."""
+    num_features: int
+    lib_type_genome_any_reads: np.ndarray[tuple[int, int], np.dtype[np.bool_]]
+    """Whether any molecule of the chunk has reads, indexed by `[library type, genome]`."""
+    barcode_offset: int = 0
+    """The index in the molecule info of the first barcode of `barcodes`."""
+
+
+def _group_starts(keys: tuple[np.ndarray, ...]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
+    """Find the runs of molecules with equal keys.
+
+    Returns:
+        The start of each run followed by the number of molecules, or `[0]` when there are none.
+    """
+    num_molecules = len(keys[0])
+    if num_molecules == 0:
+        return np.zeros(1, dtype=np.int64)
+    key_changes = np.logical_or.reduce(
+        tuple(np.concatenate(([1], np.diff(key))) != 0 for key in keys)
+    )
+    return np.append(np.flatnonzero(key_changes), num_molecules).astype(np.int64)
+
+
+def _subsample_mode(task: SubsamplingDef) -> str:
+    return {BULK_SUBSAMPLE_TYPE: "bulk", RAW_CELLS_SUBSAMPLE_TYPE: "raw_cells"}.get(
+        task["subsample_type"], "cells"
+    )
+
+
+class _TaskTallier:
+    """Tallies subsampling tasks over the molecules of one chunk."""
+
+    def __init__(self, molecules: ChunkMolecules, filtered_barcodes: FilteredBarcodes) -> None:
+        self.molecules = molecules
+        columns = molecules.columns
+        group_starts = columns.barcode_group_starts()
+        first_molecules = group_starts[:-1]
+        # The cell-associated barcodes of each genome, numbered by the cells of this chunk.
+        cells = filtered_barcodes.cell_indices(
+            molecules.barcodes[
+                columns.barcode_idx[first_molecules] - molecules.barcode_offset
+            ].tolist(),
+            columns.gem_group[first_molecules].astype(np.uint16),
+            molecules.genomes,
+        )
+        self.cell_ids, chunk_cells = np.unique(cells[cells >= 0], return_inverse=True)
+        cells[cells >= 0] = chunk_cells.reshape(-1)
+        self.barcode_groups = GroupedMolecules(
+            columns.feature_idx, columns.genome_idx, group_starts, cells, molecules.num_features
+        )
+        # A bulk task has one group of all the molecules, and one column.
+        self.bulk_groups = GroupedMolecules(
+            columns.feature_idx,
+            columns.genome_idx,
+            _group_starts((np.zeros(len(columns.read_pairs), dtype=np.uint8),)),
+            np.zeros((1, len(molecules.genomes)), dtype=np.int64),
+            molecules.num_features,
+        )
+        self.libraries_of_molecules = np.flatnonzero(np.bincount(columns.library_idx))
+
+    def empty_tally(self, task: SubsamplingDef) -> SubsampleTaskTally:
+        """The tallies of a task that does not subsample any molecule."""
+        return SubsampleTaskTally.empty(
+            task["subsample_type"] == BULK_SUBSAMPLE_TYPE,
+            len(self.molecules.genomes),
+            len(self.cell_ids),
+            self.molecules.num_features,
+        )
+
+    def tally(self, task: SubsamplingDef) -> SubsampleTaskTally:
+        """Subsample the molecules for a task, and tally them by barcode."""
+        print(f"subsampling task: {task}")
+        is_bulk = task["subsample_type"] == BULK_SUBSAMPLE_TYPE
+        columns = self.molecules.columns
+        rates_per_library = np.array(task[LIBRARY_SUBSAMPLE_RATES], dtype=np.float64)
+        rates_of_molecules = rates_per_library[self.libraries_of_molecules]
+        if np.count_nonzero(rates_per_library) == 0 or np.isnan(rates_of_molecules).any():
+            # A NaN rate means that the library subsample rates contain Nones: subsampling cannot
+            # be done.
+            return self.empty_tally(task)
+        if np.any(rates_of_molecules < 0) or np.any(rates_of_molecules > 1):
+            raise InvalidSubsamplingRateError
+
+        # Every task draws from the same seed.
+        draws = np.random.RandomState(1).binomial(
+            columns.read_pairs, rates_per_library[columns.library_idx]
+        )
+        groups = self.bulk_groups if is_bulk else self.barcode_groups
+        umis_per_cell, read_pairs_per_cell, features_per_cell, detected, read_pairs, umis = (
+            groups.tally(_subsample_mode(task), draws)
+        )
+        return SubsampleTaskTally(
+            is_bulk=is_bulk,
+            umis_per_cell=umis_per_cell,
+            read_pairs_per_cell=read_pairs_per_cell,
+            features_per_cell=features_per_cell,
+            features_detected=detected,
+            read_pairs=read_pairs,
+            umis=umis,
+        )
+
+
+def subsample_chunk(
+    subsample_info: Collection[SubsamplingDef],
+    molecules: ChunkMolecules,
+    filtered_barcodes: FilteredBarcodes,
+    num_threads: int,
+) -> SubsampleChunk:
+    """Subsample the molecules of a chunk, and tally them by barcode.
+
+    The tasks run on threads, and each draws its own subsampled read counts from numpy, so that
+    the tallies equal those of the per-barcode loop of earlier versions. Only the draws of the tasks
+    that are running exist at once.
+    """
+    tallier = _TaskTallier(molecules, filtered_barcodes)
+    with ThreadPoolExecutor(max_workers=num_threads) as executor:
+        tasks = list(executor.map(tallier.tally, subsample_info))
+    return SubsampleChunk(
+        num_cells=filtered_barcodes.num_cells(),
+        cell_ids=tallier.cell_ids.astype(np.int64),
+        lib_type_genome_any_reads=molecules.lib_type_genome_any_reads,
+        num_features=molecules.num_features,
+        tasks=tasks,
+    )
+
+
+def _genome_idx_of_features(
+    mc: cr_mc.MoleculeCounter, genomes: list[str]
+) -> np.ndarray[tuple[int], np.dtype[np.int_]]:
+    """Find the index of the genome of each feature of the molecule info."""
+    genome_to_int = {g: i for i, g in enumerate(genomes)}
+    assert mc.feature_reference is not None
+    return np.fromiter(
+        (
+            genome_to_int[f.tags.get(rna_feature_ref.GENOME_FEATURE_TAG, "")]
+            for f in mc.feature_reference.feature_defs
+        ),
+        dtype=int,
+    )
+
+
+def _lib_type_genome_any_reads(
+    mc: cr_mc.MoleculeCounter, columns: MoleculeColumns, num_genomes: int
+) -> np.ndarray[tuple[int, int], np.dtype[np.bool_]]:
+    """Determine which (library type, genome) pairs have any associated reads."""
+    assert mc.library_info is not None
+    lib_types = rna_library.sorted_library_types(mc.library_info)
+    lib_type_to_int = {lib_type: i for i, lib_type in enumerate(lib_types)}
+    lib_idx_to_lib_type_idx: np.ndarray[int, np.dtype[np.int64]] = np.fromiter(
+        (lib_type_to_int[lib["library_type"]] for lib in mc.library_info), dtype=np.int64
+    )
+    has_reads = columns.read_pairs > 0
+    lib_genome_any_reads = (
+        np.bincount(
+            columns.library_idx[has_reads].astype(np.int64) * num_genomes
+            + columns.genome_idx[has_reads],
+            minlength=len(mc.library_info) * num_genomes,
+        ).reshape(len(mc.library_info), num_genomes)
+        > 0
+    )
+    lib_type_genome_any_reads = np.zeros((len(lib_types), num_genomes), dtype=bool)
+    for lib_idx, genome_idx in np.argwhere(lib_genome_any_reads):
+        lib_type_genome_any_reads[lib_idx_to_lib_type_idx[lib_idx], genome_idx] = True
+    return lib_type_genome_any_reads
+
+
+def load_chunk_molecules(
+    mc: cr_mc.MoleculeCounter,
+    feature_indices: Collection[int] | None,
+    chunk_start: int,
+    chunk_len: int,
+) -> ChunkMolecules:
+    """Load a chunk of the molecules of an open molecule info.
+
+    Args:
+        mc: An open MoleculeCounter.
+        feature_indices: indices of filtered features, or None to keep every feature
+        chunk_start: integer chunk start
+        chunk_len: integer chunk len
+    """
+    chunk = slice(int(chunk_start), int(chunk_start) + int(chunk_len))
+    columns = {
+        name: mc.get_column_lazy(name)[chunk]
+        for name in ("library_idx", "count", "gem_group", "barcode_idx", "feature_idx")
+    }
+    if feature_indices is not None:
+        # subset molecules to targeted panel for each library
+        mask = np.isin(columns["feature_idx"], np.array(feature_indices, dtype=np.int64))
+        columns = {name: column[:][mask] for name, column in columns.items()}
+
+    genomes = mc.get_genomes_with_empty_string()
+    genome_idx_of_features = _genome_idx_of_features(mc, genomes)
+    molecule_columns = MoleculeColumns(
+        library_idx=columns["library_idx"],
+        feature_idx=columns["feature_idx"].astype(np.uint32, copy=False),
+        genome_idx=genome_idx_of_features[columns["feature_idx"]].astype(np.uint16),
+        read_pairs=columns["count"],
+        gem_group=columns["gem_group"],
+        barcode_idx=columns["barcode_idx"],
+    )
+    # Read only the range of barcodes of these molecules, because a molecule info may have far
+    # more barcodes than one chunk has molecules.
+    barcode_idx = molecule_columns.barcode_idx
+    first_barcode = int(barcode_idx.min()) if len(barcode_idx) > 0 else 0
+    end_barcode = int(barcode_idx.max()) + 1 if len(barcode_idx) > 0 else 0
+    return ChunkMolecules(
+        columns=molecule_columns,
+        barcodes=mc.get_ref_column_lazy("barcodes")[first_barcode:end_barcode],
+        genomes=genomes,
+        num_features=len(genome_idx_of_features),
+        lib_type_genome_any_reads=_lib_type_genome_any_reads(mc, molecule_columns, len(genomes)),
+        barcode_offset=first_barcode,
+    )
 
 
 def run_subsampling(
-    molecule_info_h5,
+    molecule_info_h5: str,
     subsample_info: Collection[SubsamplingDef],
-    filtered_barcodes_csv,
+    filtered_barcodes_csv: str,
     feature_indices: Collection[int] | None,
-    chunk_start,
-    chunk_len,
-) -> SubsampleDataDict:
-    """Runs a subsampling chunk.
+    chunk_start: int,
+    chunk_len: int,
+    num_threads: int = 1,
+) -> SubsampleChunk:
+    """Runs a subsampling chunk, and tallies the molecules by barcode.
 
     Args:
         molecule_info_h5: Path to a MoleculeCounter file.
@@ -409,251 +802,59 @@ def run_subsampling(
         feature_indices: indices of filtered features
         chunk_start: integer chunk start
         chunk_len: integer chunk len
+        num_threads: number of subsampling tasks to run at once
 
     Returns:
-        dict: data dictionary
+        The tallies of the chunk, whose per-cell arrays only have the cells of this chunk.
     """
-    # NOTE: setting the random seed below, within each task
     with cr_mc.MoleculeCounter.open(molecule_info_h5, "r") as mc:
-        # Load chunk of relevant data from the mol_info
-        chunk = slice(int(chunk_start), int(chunk_start) + int(chunk_len))
-        mol_library_idx = mc.get_column_lazy("library_idx")[chunk]
-        mol_read_pairs = mc.get_column_lazy("count")[chunk]
-        mol_gem_group = mc.get_column_lazy("gem_group")[chunk]
-        mol_barcode_idx = mc.get_column_lazy("barcode_idx")[chunk]
-        mol_feature_idx: np.ndarray[int, np.dtype[np.int_]] = mc.get_column_lazy("feature_idx")[
-            chunk
-        ]
-
-        barcodes = mc.get_ref_column("barcodes")
-
-        if feature_indices is not None:
-            # subset molecules to targeted panel for each library
-            feature_indices = np.array(feature_indices, dtype=np.int64)
-            feature_indices.sort()
-            mask = np.isin(mol_feature_idx, feature_indices)
-            mol_library_idx = mol_library_idx[:][mask]
-            mol_read_pairs = mol_read_pairs[:][mask]
-            mol_gem_group = mol_gem_group[:][mask]
-            mol_barcode_idx = mol_barcode_idx[:][mask]
-            mol_feature_idx = mol_feature_idx[:][mask]
-
-        # Give each cell-associated barcode an integer index
-        filtered_barcodes = FilteredBarcodes(filtered_barcodes_csv)
-
-        # Give each genome an integer index
-        genomes = mc.get_genomes_with_empty_string()
-        genome_to_int = {g: i for i, g in enumerate(genomes)}
-        assert mc.feature_reference is not None
-        feature_int_to_genome_int = np.fromiter(
-            (
-                genome_to_int[f.tags.get(rna_feature_ref.GENOME_FEATURE_TAG, "")]
-                for f in mc.feature_reference.feature_defs
-            ),
-            dtype=int,
-        )
-        mol_genome_idx: np.ndarray[int, np.dtype[np.int_]] = feature_int_to_genome_int[
-            mol_feature_idx
-        ]
-
-        assert mc.library_info is not None
-        # determine which (library type, genome) pairs have any associated reads
-        lib_types = rna_library.sorted_library_types(mc.library_info)
-        lib_type_to_int = {l: i for i, l in enumerate(lib_types)}
-        lib_idx_to_lib_type_idx: np.ndarray[int, np.dtype[np.int64]] = np.fromiter(
-            (lib_type_to_int[lib["library_type"]] for lib in mc.library_info), dtype=np.int64
-        )
-
-        lib_type_genome_any_reads: np.ndarray[tuple[int, int], np.dtype[np.bool_]] = np.zeros(
-            (len(lib_types), len(genomes)), dtype=bool
-        )
-        for lib_idx, genome_idx in set(
-            zip(mol_library_idx[mol_read_pairs > 0], mol_genome_idx[mol_read_pairs > 0])
-        ):
-            lib_type_idx = lib_idx_to_lib_type_idx[lib_idx]
-            lib_type_genome_any_reads[lib_type_idx, genome_idx] = True
-
-        # Run each subsampling task on this chunk of data
-        n_tasks = len(subsample_info)
-        n_genomes = len(genomes)
-        n_cells = filtered_barcodes.num_cells()
-        # total features summed across lib-types
-        n_features: int = feature_int_to_genome_int.shape[0]
-
-        umis_per_bc: np.ndarray[tuple[int, int, int], np.dtype[np.int64]] = np.zeros(
-            (n_tasks, n_genomes, n_cells), np.int64
-        )
-        read_pairs_per_bc: np.ndarray[tuple[int, int, int], np.dtype[np.int64]] = np.zeros(
-            (n_tasks, n_genomes, n_cells), np.int64
-        )
-        features_det_per_bc: np.ndarray[tuple[int, int, int], np.dtype[np.int64]] = np.zeros(
-            (n_tasks, n_genomes, n_cells), dtype=np.int64
-        )
-        read_pairs_per_task: np.ndarray[tuple[int, int], np.dtype[np.int64]] = np.zeros(
-            (n_tasks, n_genomes), dtype=np.int64
-        )
-        umis_per_task: np.ndarray[tuple[int, int], np.dtype[np.int64]] = np.zeros(
-            (n_tasks, n_genomes), dtype=np.int64
-        )
-        features_det_per_task: np.ndarray[tuple[int, int, int], np.dtype[np.int64]] = np.zeros(
-            (n_tasks, n_genomes, n_features), dtype=np.int64
-        )
-
-        for task_idx, task in enumerate(subsample_info):
-            print(f"subsampling task: {task}")
-            _run_subsample_task(
-                task,
-                n_features,
-                barcodes,
-                genomes,
-                mol_library_idx,
-                mol_feature_idx,
-                mol_genome_idx,
-                mol_read_pairs,
-                mol_gem_group,
-                mol_barcode_idx,
-                filtered_barcodes,
-                umis_per_bc[task_idx],
-                read_pairs_per_bc[task_idx],
-                features_det_per_bc[task_idx],
-                features_det_per_task[task_idx],
-                read_pairs_per_task[task_idx],
-                umis_per_task[task_idx],
-            )
-
-    return {
-        "umis_per_bc": umis_per_bc,
-        "features_det_per_bc": features_det_per_bc,
-        "read_pairs_per_bc": read_pairs_per_bc,
-        "read_pairs": read_pairs_per_task,
-        "umis": umis_per_task,
-        "lib_type_genome_any_reads": lib_type_genome_any_reads,
-        "total_features_det": features_det_per_task,
-    }
+        molecules = load_chunk_molecules(mc, feature_indices, chunk_start, chunk_len)
+    return subsample_chunk(
+        subsample_info, molecules, FilteredBarcodes(filtered_barcodes_csv), num_threads
+    )
 
 
-def _run_subsample_task(
-    task: SubsamplingDef,
-    n_features: int,
-    barcodes: np.ndarray[int, np.dtype[np.bytes_]],
-    genomes: list[str],
-    mol_library_idx: np.ndarray[int, np.dtype[np.int_]],
-    mol_feature_idx: np.ndarray[int, np.dtype[np.int_]],
-    mol_genome_idx: np.ndarray[int, np.dtype[np.int_]],
-    mol_read_pairs: np.ndarray[int, np.dtype[np.int_]],
-    mol_gem_group: np.ndarray[int, np.dtype[np.int_]],
-    mol_barcode_idx: np.ndarray[int, np.dtype[np.int_]],
-    filtered_barcodes: FilteredBarcodes,
-    umis_per_bc: np.ndarray[tuple[int, int], np.dtype[np.int64]],
-    read_pairs_per_bc: np.ndarray[tuple[int, int], np.dtype[np.int64]],
-    features_det_per_bc: np.ndarray[tuple[int, int], np.dtype[np.int64]],
-    features_det_per_task: np.ndarray[tuple[int, int], np.dtype[np.int64]],
-    read_pairs_per_task: np.ndarray[int, np.dtype[np.int64]],
-    umis_per_task: np.ndarray[int, np.dtype[np.int64]],
+def make_metric_name(  # noqa: ANN201
+    name,  # noqa: ANN001
+    library_type,  # noqa: ANN001
+    genome,  # noqa: ANN001
+    ss_type,  # noqa: ANN001
+    ss_depth,  # noqa: ANN001
+    target_mode,  # noqa: ANN001
 ):
-    # Set random seed
-    np.random.seed(1)
-    # Per-library subsampling rates
-    rates_per_library = np.array(task[LIBRARY_SUBSAMPLE_RATES], dtype=np.float64)
-    is_bulk_subsampling = task["subsample_type"] == BULK_SUBSAMPLE_TYPE
-    is_raw_cells_subsampling = task["subsample_type"] == RAW_CELLS_SUBSAMPLE_TYPE
-
-    if np.count_nonzero(rates_per_library) == 0:
-        return
-
-    mol_rate = rates_per_library[mol_library_idx]
-    if np.isnan(mol_rate).any():
-        # subsampling rates contain NaNs i.e. library_subsample_rates contains Nones
-        # subsampling cannot be done
-        return
-
-    if np.any(mol_rate < 0) or np.any(mol_rate > 1):
-        raise ValueError("subsampling probabilities cannot be < 0 or > 1")
-
-    for (gg, bc_idx), (feature_idx, genome_idx, read_pairs) in cr_utils.numpy_groupby(
-        values=(
-            mol_feature_idx,
-            mol_genome_idx,
-            np.random.binomial(mol_read_pairs, mol_rate),
-        ),
-        keys=_make_group_keys(is_bulk_subsampling, mol_gem_group, mol_barcode_idx),
-    ):
-        barcode = cr_utils.format_barcode_seq(barcodes[bc_idx], gg)
-
-        for this_genome_idx, genome in enumerate(genomes):
-            is_cell_barcode = filtered_barcodes.contains(barcode=barcode, genome=genome)
-
-            # Skip entries from non-cell barcodes when doing raw cells subsampling
-            if not is_cell_barcode and is_raw_cells_subsampling:
-                continue
-
-            umis = np.flatnonzero((read_pairs > 0) & (genome_idx == this_genome_idx))
-            this_genome_read_pairs: int = np.sum(read_pairs[genome_idx == this_genome_idx])
-
-            # Tally UMIs and number of features detected
-            if is_bulk_subsampling:
-                umis_per_bc[this_genome_idx, :] = len(umis)
-                read_pairs_per_bc[this_genome_idx, :] = this_genome_read_pairs
-                # this number doesn't make sense for bulk subsampling, set to 0
-                features_det_per_bc[this_genome_idx, :] = 0
-                features_det_per_task[this_genome_idx, :] = np.bincount(
-                    feature_idx[umis], minlength=n_features
-                )
-            elif is_cell_barcode:
-                # This is a cell-associated barcode for this genome
-                cell_idx = filtered_barcodes.index_of_barcode(barcode)
-                umis_per_bc[this_genome_idx, cell_idx] = len(umis)
-                read_pairs_per_bc[this_genome_idx, cell_idx] = this_genome_read_pairs
-                features_det_per_bc[this_genome_idx, cell_idx] = np.count_nonzero(
-                    np.bincount(feature_idx[umis])
-                )
-                # add total features detected in cells
-                features_det_per_task[this_genome_idx, :] += np.bincount(
-                    feature_idx[umis], minlength=n_features
-                )
-
-            # Tally numbers for duplicate fraction
-            read_pairs_per_task[this_genome_idx] += this_genome_read_pairs
-            umis_per_task[this_genome_idx] += len(umis)
-
-
-def make_metric_name(
-    name,
-    library_type,
-    genome,
-    ss_type,
-    ss_depth,
-    target_mode,
-):
+    """Build the composite metric name from its library type, genome, subsampling type/depth, and target mode."""
     lt_prefix = rna_library.get_library_type_metric_prefix(library_type)
     assert target_mode in SUBSAMPLE_TARGET_MODES
     target_suffix = "" if target_mode is None else ("_" + target_mode)
     return f"{lt_prefix}{genome}_{ss_type}_{ss_depth}_{name}{target_suffix}"
 
 
-def compute_dup_frac(read_pairs, umis):
+def compute_dup_frac(read_pairs, umis):  # noqa: ANN001, ANN201
     return tk_stats.robust_divide(read_pairs - umis, read_pairs) if read_pairs > 0 else 0.0
 
 
-def join_metrics(metrics: list[str]):
-    """Join together a list of metric dicts (each value is a numpy vector).
+def join_metrics(metrics: list[str]) -> SubsampleDataDict | dict[str, Never]:
+    """Join together the chunks of `run_subsampling` into the tallies over all the cells.
 
-    :param metrics: list of metrics pickle files
-    :return: joined dictionary
+    :param metrics: list of pickle files of `SubsampleChunk`
+    :return: joined dictionary, which is empty if there are no chunks
     """
-    if len(metrics) == 0:
-        return {}
-    with open_maybe_gzip(metrics[0], "rb") as f:
-        data = pickle.load(f)
-    for m in metrics[1:]:
+    totals: SubsampleDataDict | None = None
+    for m in metrics:
         with open_maybe_gzip(m, "rb") as f:
-            for k, v in pickle.load(f).items():
-                data[k] += v
-    return data
+            chunk: SubsampleChunk = pickle.load(f)  # noqa: S301
+        if totals is None:
+            totals = chunk.new_totals()
+        chunk.add_to(totals)
+    return {} if totals is None else totals
 
 
-def calculate_subsampling_metrics(
-    data, molecule_info_h5, filtered_barcodes_csv, subsample_info, target_mode
+def calculate_subsampling_metrics(  # noqa: ANN201  # pylint: disable=too-many-locals
+    data,  # noqa: ANN001
+    molecule_info_h5,  # noqa: ANN001
+    filtered_barcodes_csv,  # noqa: ANN001
+    subsample_info,  # noqa: ANN001
+    target_mode,  # noqa: ANN001
 ):
     """Calculate subsampling metrics (summary) from a joined data structure from run_subsampling.
 
@@ -818,7 +1019,12 @@ def calculate_subsampling_metrics(
     return summary
 
 
-def parse_subsample_summary(summary, suffix=None, prefix=None, include_mean=True) -> pd.DataFrame:
+def parse_subsample_summary(
+    summary,  # noqa: ANN001
+    suffix=None,  # noqa: ANN001
+    prefix=None,  # noqa: ANN001
+    include_mean=True,  # noqa: ANN001
+) -> pd.DataFrame:
     """Convenience function.
 
     Args:
@@ -854,16 +1060,16 @@ def parse_subsample_summary(summary, suffix=None, prefix=None, include_mean=True
         )
     if suffix is not None:
         metrics = [f"{x}_{suffix}" for x in metrics]
-    for name, metric in zip(names, metrics):
-        keys = [x for x in summary.keys() if metric in x and MAPPED_SUBSAMPLE_TYPE in x]
+    for name, metric in zip(names, metrics, strict=False):
+        keys = [x for x in summary if metric in x and MAPPED_SUBSAMPLE_TYPE in x]
         if prefix is not None:
             keys = [x for x in keys if x.startswith(prefix)]
         ss_target = [int(x.split(metric)[0].rsplit("_", 2)[1]) for x in keys]
         data = [summary[x] for x in keys]
-        for target, val in zip(ss_target, data):
+        for target, val in zip(ss_target, data, strict=False):
             munged_data.append([target, val, name])
     df = pd.DataFrame(munged_data, columns=["target", "val", "name"])
-    df = df.pivot(index="target", columns="name", values="val").astype(int)
+    df = df.pivot(index="target", columns="name", values="val").astype(int)  # noqa: PD010
     # remove rows that are all 0s
     df = df[(df != 0).any(axis=1)]
     # handle the case where all subsamplings were skipped due to super low coverage
@@ -876,7 +1082,10 @@ def parse_subsample_summary(summary, suffix=None, prefix=None, include_mean=True
 
 
 def get_selected_task_indices(
-    ss_tasks, filter_library_type=None, filter_subsample_type=None, filter_target_read_pairs=None
+    ss_tasks,  # noqa: ANN001
+    filter_library_type=None,  # noqa: ANN001
+    filter_subsample_type=None,  # noqa: ANN001
+    filter_target_read_pairs=None,  # noqa: ANN001
 ) -> list[int]:
     """Parse through subsample info to extract task indices of interest that match filters.
 

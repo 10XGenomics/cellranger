@@ -1,10 +1,15 @@
 //! stats
 #![deny(missing_docs)]
 
+mod median;
 mod nx;
 mod reservoir_sampling;
-pub use nx::{compute_nx, n50, n90};
-pub use reservoir_sampling::ReservoirSampler;
+
+pub use self::median::{
+    calculate_median_of_sorted, calculate_median_of_unsorted, calculate_median_of_unsorted_vec,
+};
+pub use self::nx::{compute_nx, n50, n90};
+pub use self::reservoir_sampling::ReservoirSampler;
 
 /// Compute the effective diversity (inverse Simpson index) of a distribution of numbers.
 pub fn effective_diversity(members: impl Iterator<Item = f64>) -> f64 {

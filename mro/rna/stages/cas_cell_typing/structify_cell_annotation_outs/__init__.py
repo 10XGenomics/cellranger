@@ -48,19 +48,18 @@ struct WebSummaryCellTypeInputs(
 )
 
 stage STRUCTIFY_CELL_ANNOTATION_OUTS(
-    in  string[]                      model_families,
-    in  CellTypeWebSummaryBundle[]    cell_annotation_websummary_bundles,
-    in  CellTypes[]                   all_cell_types,
-    in  json[]                        cloupe_cas_types,
-    in  string[]                      cell_annotation_cloupe_names,
-    in  json[]                        cell_annotation_analysis_metrics_in,
-    out map<json>                     cell_annotation_analysis_metrics,
-    out map<json>                     cell_annotation_metrics,
-    out CellAnnotationLoupeInputs[]   loupe_file_inputs,
-    out WebSummaryCellTypeInputs      websummary_inputs,
-    out WebSummaryCellTypeInputs      count_websummary_inputs,
-    out CellTypesAllMethods           cell_types_all_methods,
-    src py                            "stages/cas_cell_typing/structify_cell_annotation_outs",
+    in  string[]                    model_families,
+    in  CellTypeWebSummaryBundle[]  cell_annotation_websummary_bundles,
+    in  CellTypes[]                 all_cell_types,
+    in  json[]                      cloupe_cas_types,
+    in  string[]                    cell_annotation_cloupe_names,
+    in  json[]                      cell_annotation_analysis_metrics_in,
+    out map<json>                   cell_annotation_analysis_metrics,
+    out map<json>                   cell_annotation_metrics,
+    out CellAnnotationLoupeInputs[] loupe_file_inputs,
+    out WebSummaryCellTypeInputs    websummary_inputs,
+    out CellTypesAllMethods         cell_types_all_methods,
+    src py                          "stages/cas_cell_typing/structify_cell_annotation_outs",
 )
 """
 
@@ -81,7 +80,7 @@ WEBSUMMARY_BUNDLE_NOT_PATHS = [
 ]
 
 
-def main(args, outs):  # pylint: disable=too-many-locals
+def main(args, outs):  # pylint: disable=too-many-locals  # noqa: ANN001, ANN201
     assert (
         len(args.model_families)
         == len(args.cell_annotation_websummary_bundles)
@@ -94,7 +93,7 @@ def main(args, outs):  # pylint: disable=too-many-locals
     cell_annotation_metrics_list = []
     cell_type_websummary_bundles_outs = {}
     for model_name, cell_annotation_websummary_bundle in zip(
-        args.model_families, args.cell_annotation_websummary_bundles
+        args.model_families, args.cell_annotation_websummary_bundles, strict=False
     ):
         cell_type_websummary_bundle_dict = {}
         for key, flpath in cell_annotation_websummary_bundle.items():
@@ -133,10 +132,11 @@ def main(args, outs):  # pylint: disable=too-many-locals
     else:
         outs.websummary_inputs = None
 
-    tmp_cell_types_dict = {}
-    for model_name, cell_types in zip(args.model_families, args.all_cell_types):
-        if cell_types:
-            tmp_cell_types_dict[model_name] = cell_types
+    tmp_cell_types_dict = {
+        model_name: cell_types
+        for model_name, cell_types in zip(args.model_families, args.all_cell_types, strict=False)
+        if cell_types
+    }
     if tmp_cell_types_dict:
         outs.cell_types_all_methods = {"cell_types": recursive_hard_link_dict(tmp_cell_types_dict)}
     else:
@@ -144,7 +144,7 @@ def main(args, outs):  # pylint: disable=too-many-locals
 
     outs.loupe_file_inputs = []
     for model_name, cell_annotation_cloupe_name, cloupe_cas_types in zip(
-        args.model_families, args.cell_annotation_cloupe_names, args.cloupe_cas_types
+        args.model_families, args.cell_annotation_cloupe_names, args.cloupe_cas_types, strict=False
     ):
         tmp_file_path = None
         if cloupe_cas_types:
@@ -166,6 +166,7 @@ def main(args, outs):  # pylint: disable=too-many-locals
         args.model_families,
         cell_annotation_metrics_list,
         args.cell_annotation_analysis_metrics_in,
+        strict=False,
     ):
         if cell_annotation_metrics:
             tmp_cell_annotation_metrics = martian.make_path(

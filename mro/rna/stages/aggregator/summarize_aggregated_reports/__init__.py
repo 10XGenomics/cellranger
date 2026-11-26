@@ -1,15 +1,19 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2022 10x Genomics, Inc. All rights reserved.
 #
+"""Stage SUMMARIZE_AGGREGATED_REPORTS: build the aggr websummary."""
 
 from __future__ import annotations
 
 import json
+import math
+import os
 from typing import TYPE_CHECKING
 
+import h5py
 import martian
 
+import cellranger.analysis.constants as analysis_constants
+import cellranger.analysis.io as analysis_io
 import cellranger.constants as cr_constants
 import cellranger.h5_constants as h5_constants
 import cellranger.matrix as cr_matrix
@@ -22,7 +26,6 @@ from cellranger.websummary.aggr_websummary_builder import (
 from cellranger.websummary.react_components import ReactComponentEncoder
 
 if TYPE_CHECKING:
-
     import cellranger.mro_types.filetypes as mro_filetypes
 
 __MRO__ = """
@@ -53,7 +56,7 @@ stage SUMMARIZE_AGGREGATED_REPORTS(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """SUMMARIZE_AGGREGATED_REPORTS stage inputs."""
 
     sample_id: str
@@ -69,11 +72,11 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     crispr_analysis_metrics: mro_filetypes.json | None
     product_type: str
     skip_tsne: bool
-    cell_type_websummary_bundle_value: None | list[None | mro_filetypes.json]
+    cell_type_websummary_bundle_value: list[mro_filetypes.json | None] | None
     cloud_cell_annotation_viable_but_not_requested: bool
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """SUMMARIZE_AGGREGATED_REPORTS stage outputs."""
 
     summary: mro_filetypes.json
@@ -85,13 +88,48 @@ ChunkInputs = StageInputs
 ChunkOutputs = StageOutputs
 
 
-def split(args: StageInputs):
+# Memory model for building the websummary from the secondary analysis: a fixed
+# baseline, plus the differential expression tables (which are kept in full, unlike
+# the per-barcode data that is downsampled for plotting), scaled for peak headroom
+# while loading and building tables, plus per-barcode projections and clusterings.
+_ANALYSIS_BASE_MEM_GB = 1.0
+_ANALYSIS_DE_MEM_MULTIPLIER = 2.0
+_ANALYSIS_BYTES_PER_BARCODE = 400
+
+
+def _get_analysis_mem_gb(analysis: str | None) -> float:
+    """Estimate the memory needed to load the secondary analysis in `analysis`.
+
+    Returns 0 when there is no secondary analysis.
+    """
+    if analysis is None:
+        return 0.0
+    analysis_h5 = analysis_io.h5_path(analysis)
+    if not os.path.exists(analysis_h5):
+        return 0.0
+    with h5py.File(analysis_h5, "r") as f:
+        num_barcodes = len(f[analysis_constants.ANALYSIS_H5_MATRIX_GROUP][h5_constants.H5_BCS_ATTR])
+        de_bytes = 0
+        de_group = f.get(analysis_constants.ANALYSIS_H5_DIFFERENTIAL_EXPRESSION_GROUP)
+        if de_group is not None:
+            for clustering in de_group.values():
+                data = clustering["data"]
+                de_bytes += math.prod(data.shape) * data.dtype.itemsize
+    return (
+        _ANALYSIS_BASE_MEM_GB
+        + _ANALYSIS_DE_MEM_MULTIPLIER * de_bytes / 1e9
+        + _ANALYSIS_BYTES_PER_BARCODE * num_barcodes / 1e9
+    )
+
+
+def split(args: StageInputs):  # noqa: ANN201
     matrix_mem_gb = cr_matrix.CountMatrix.get_mem_gb_from_matrix_h5(args.filtered_matrices_h5)
-    join_mem_gb = max(matrix_mem_gb, h5_constants.MIN_MEM_GB)
+    analysis_mem_gb = math.ceil(_get_analysis_mem_gb(args.analysis))
+    join_mem_gb = max(matrix_mem_gb, analysis_mem_gb, h5_constants.MIN_MEM_GB)
     return {"chunks": [], "join": {"__mem_gb": join_mem_gb}}
 
 
-def join(
+def join(  # noqa: ANN201
     args: StageInputs,
     outs: StageOutputs,
     _chunk_defs: list[ChunkInputs],
@@ -144,7 +182,7 @@ def join(
         antibody_treemap_path=args.antibody_treemap,
     )
     # Call the websummary builder.
-    gg_id_to_name = {int(id): name[0] for id, name in args.gem_group_index.items()}
+    gg_id_to_name = {int(idx): name[0] for idx, name in args.gem_group_index.items()}
 
     projection = UMAP_NAME if args.skip_tsne else TSNE_NAME
 

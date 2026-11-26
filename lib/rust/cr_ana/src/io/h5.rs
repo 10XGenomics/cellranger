@@ -1,12 +1,11 @@
 //! I/O HDF5 helper functions
-#![deny(missing_docs)]
 
 use crate::types::{
     ClusteringKey, ClusteringResult, ClusteringType, EmbeddingResult, EmbeddingType, H5File,
     PcaResult, ReductionType, clustering_key,
 };
-use anyhow::{Context, Result};
-use cr_types::reference::feature_reference::FeatureType;
+use anyhow::{Context, Result, ensure};
+use cr_types::FeatureType;
 use itertools::FoldWhile::{Continue, Done};
 use itertools::Itertools;
 use ndarray::{Array2, s};
@@ -99,9 +98,10 @@ fn feature_group(group: hdf5::Group, feature_type: FeatureType) -> Result<hdf5::
         .member_names()?
         .into_iter()
         .find(|m| m.contains(feature_type.as_snake_case()));
-    if member.is_none() {
-        anyhow::bail!("Could not find {feature_type:?} feature in group {group:?}")
-    }
+    ensure!(
+        member.is_some(),
+        "Could not find {feature_type:?} feature in group {group:?}"
+    );
     Ok(group.group(&member.unwrap())?)
 }
 
@@ -377,7 +377,7 @@ pub(crate) fn save_clustering(path: &H5File, result: &ClusteringResult) -> Resul
         .write_scalar(&make_fixed_ascii32(&clustering_type.lc()).with_context(|| {
             format!(
                 "unable to create convert dataset name to fixed string size : {}",
-                &clustering_type.lc()
+                clustering_type.lc()
             )
         })?)?;
     group
@@ -391,7 +391,7 @@ pub(crate) fn save_clustering(path: &H5File, result: &ClusteringResult) -> Resul
         .write_scalar(&make_fixed_ascii32(&result.desc()).with_context(|| {
             format!(
                 "unable to create convert description to fixed string size : {}",
-                &result.desc()
+                result.desc()
             )
         })?)?;
     group

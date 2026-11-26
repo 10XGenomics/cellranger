@@ -1,16 +1,15 @@
-#![deny(missing_docs)]
 use crate::barcode_counter::FilteredBarcodeFilter;
-use cr_h5::molecule_info::MoleculeInfoIterator;
-use cr_types::TargetingMethod;
-use cr_types::probe_set::ProbeSetReference;
-use cr_types::target_panel_summary::{TargetPanelSummary, TargetPanelSummaryFormat};
-use cr_types::types::PROBE_IDX_SENTINEL_VALUE;
+use cr_h5::MoleculeInfoIterator;
+use cr_types::{
+    PROBE_IDX_SENTINEL_VALUE, ProbeSetReference, TargetPanelSummary, TargetPanelSummaryFormat,
+    TargetingMethod,
+};
 use itertools::Itertools;
 use martian_filetypes::FileTypeRead;
 use pyo3::prelude::*;
 use std::path::PathBuf;
 
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity)]
 #[pyfunction]
 pub(super) fn count_umis_per_probe(
     _py: Python<'_>,
@@ -40,7 +39,7 @@ pub(super) fn count_umis_per_probe(
     for x in MoleculeInfoIterator::new(&mol_info_path).unwrap() {
         if let Some(probe_idx) = x.umi_data.probe_idx {
             let bc_lib = (x.barcode_idx, x.umi_data.library_idx);
-            if valid_bc_filter.is_cell_or_spot(bc_lib) & (probe_idx != PROBE_IDX_SENTINEL_VALUE) {
+            if valid_bc_filter.is_cell_or_spot(bc_lib) && (probe_idx != PROBE_IDX_SENTINEL_VALUE) {
                 result[probe_idx as usize] += 1;
             }
         }

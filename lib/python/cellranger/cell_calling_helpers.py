@@ -1,4 +1,6 @@
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
+"""Helper functions for calling cells from a barcode count matrix."""
+
 from __future__ import annotations
 
 import enum
@@ -14,6 +16,8 @@ import pandas as pd
 import scipy.stats as sp_stats
 from scipy import interpolate
 
+import cellranger.sparse as cr_sparse
+import cellranger.utils as cr_utils
 from cellranger.cell_barcodes import CellBarcodes, InvalidCellBarcode
 from cellranger.cell_calling import (
     MAX_MITO_PCT,
@@ -24,6 +28,7 @@ from cellranger.cell_calling import (
     TARGETED_CC_MIN_UMIS_FROM_TARGET_GENES,
     find_nonambient_barcodes,
     get_empty_drops_range,
+    phase_timer,
 )
 from cellranger.constants import DEFAULT_RECOVERED_CELLS_PER_GEM_GROUP
 from cellranger.feature.antibody.analysis import (
@@ -66,65 +71,55 @@ CUMULATIVE_CELLS_CUT_OFF = (
 )
 
 
-class MitoStats:  # pylint: disable=too-few-public-methods
-    """Holds mitochondrial stats for diagnotic plots to be used in the websummary."""
+# Ensembl IDs of the human and mouse mitochondrial genes.
+_MT_ENSEMBL_IDS = frozenset(
+    [
+        # human
+        "ENSG00000198888",
+        "ENSG00000198763",
+        "ENSG00000198804",
+        "ENSG00000198712",
+        "ENSG00000228253",
+        "ENSG00000198899",
+        "ENSG00000198938",
+        "ENSG00000198840",
+        "ENSG00000212907",
+        "ENSG00000198886",
+        "ENSG00000198786",
+        "ENSG00000198695",
+        "ENSG00000198727",
+        # mouse
+        "ENSMUSG00000064341",
+        "ENSMUSG00000064345",
+        "ENSMUSG00000064351",
+        "ENSMUSG00000064354",
+        "ENSMUSG00000064356",
+        "ENSMUSG00000064357",
+        "ENSMUSG00000064358",
+        "ENSMUSG00000064360",
+        "ENSMUSG00000065947",
+        "ENSMUSG00000064363",
+        "ENSMUSG00000064367",
+        "ENSMUSG00000064368",
+        "ENSMUSG00000064370",
+    ]
+)
 
-    def __init__(self, matrix: CountMatrix):
-        """Class initialized with various stats.
 
-        Args:
-            matrix (CountMatrix): Count matrix.
-            mt_index (list): List of indices of mitochondrial genes in the count matrix.
-        """
-        self._get_mito_loc(matrix)
-        self.total_umi = matrix.get_counts_per_bc()
-        self.mt_umi = matrix.select_features(self.mt_index).get_counts_per_bc()
-        self.mt_pct = (
-            100.0 * self.mt_umi / self.total_umi
-        )  # Percentage of UMIs per cell mapping to MT genes
-        self.total_umi_log = np.log1p(self.total_umi) / np.log(10)
-        # TO DO: add genome information for BY samples.
+def is_mito_feature_id(feature_id: bytes) -> bool:
+    """Return whether a feature ID names a mitochondrial gene.
 
-    def _get_mito_loc(self, matrix: CountMatrix):
-        """Function to get indices of mitochondrial genes."""
-        mt_ensembl_ids = [
-            # human
-            "ENSG00000198888",
-            "ENSG00000198763",
-            "ENSG00000198804",
-            "ENSG00000198712",
-            "ENSG00000228253",
-            "ENSG00000198899",
-            "ENSG00000198938",
-            "ENSG00000198840",
-            "ENSG00000212907",
-            "ENSG00000198886",
-            "ENSG00000198786",
-            "ENSG00000198695",
-            "ENSG00000198727",
-            # mouse
-            "ENSMUSG00000064341",
-            "ENSMUSG00000064345",
-            "ENSMUSG00000064351",
-            "ENSMUSG00000064354",
-            "ENSMUSG00000064356",
-            "ENSMUSG00000064357",
-            "ENSMUSG00000064358",
-            "ENSMUSG00000064360",
-            "ENSMUSG00000065947",
-            "ENSMUSG00000064363",
-            "ENSMUSG00000064367",
-            "ENSMUSG00000064368",
-            "ENSMUSG00000064370",
-        ]
-        # The split on the underscore is to accommodate barnyard samples with prefixes on feature IDs
-        ensembl_ids = [x.id.decode("UTF-8").split("_")[-1] for x in matrix.feature_ref.feature_defs]
-        self.mt_index = [idx for idx, eid in enumerate(ensembl_ids) if eid in mt_ensembl_ids]
+    The ID is split on the last underscore to accommodate barnyard references, whose
+    feature IDs carry a genome prefix.
+    """
+    return feature_id.decode("UTF-8").split("_")[-1] in _MT_ENSEMBL_IDS
 
 
 @dataclass
 class HighOccupancyGemSummary:
-    rtl_multiplexing_cells_per_gem_histogram: None | dict[str, int] = None
+    """Summary metrics for high-occupancy GEM filtering (multiplex FRP only)."""
+
+    rtl_multiplexing_cells_per_gem_histogram: dict[str, int] | None = None
     rtl_multiplexing_estimated_lambda: float | None = 0.0
     rtl_multiplexing_total_probe_barcodes: int | None = 0
     rtl_multiplexing_high_occupancy_probe_barcode_count_threshold: int | None = 0
@@ -137,6 +132,8 @@ class HighOccupancyGemSummary:
 
 
 class FilterMethod(enum.Enum):
+    """Method used to determine which barcodes are called as cells."""
+
     # Caller-provided list of barcodes
     MANUAL = 0
     # Take the top N barcodes by count
@@ -152,6 +149,7 @@ class FilterMethod(enum.Enum):
 
 
 def get_filter_method_name(fm: FilterMethod) -> str:
+    """Return the string name for a `FilterMethod` value."""
     if fm == FilterMethod.MANUAL:
         return "manual"
     elif fm == FilterMethod.TOP_N_BARCODES:
@@ -165,10 +163,11 @@ def get_filter_method_name(fm: FilterMethod) -> str:
     elif fm == FilterMethod.TARGETED:
         return "targeted"
     else:
-        raise ValueError(f"Unsupported filter method value {fm}")
+        raise ValueError(f"Unsupported filter method value {fm}")  # noqa: TRY003
 
 
 def get_filter_method_from_string(name: str) -> FilterMethod:
+    """Return the `FilterMethod` value for its string name."""
     if name == "manual":
         return FilterMethod.MANUAL
     elif name == "topn":
@@ -182,11 +181,11 @@ def get_filter_method_from_string(name: str) -> FilterMethod:
     elif name == "targeted":
         return FilterMethod.TARGETED
     else:
-        raise ValueError(f"Unknown filter method value {name}")
+        raise ValueError(f"Unknown filter method value {name}")  # noqa: TRY003
 
 
 ###############################################################################
-def detect_antibody_antigen_aggreagtes(
+def detect_antibody_antigen_aggreagtes(  # noqa: ANN201
     correction_data: pd.DataFrame,
     matrix: CountMatrix,
     lib_type: str,
@@ -194,6 +193,7 @@ def detect_antibody_antigen_aggreagtes(
     *,
     num_probe_barcodes: int | None,
 ):
+    """Detect and report antibody or antigen aggregate barcodes to remove."""
     augmented_table = filter_correction_table(correction_data, lib_type)
     if lib_type == ANTIBODY_LIBRARY_TYPE:
         # First, detect highly corrected barcodes
@@ -292,7 +292,7 @@ def _find_cells_per_gem_cutoff(
     for i, freq in enumerate(cum_freq):
         if freq >= cumulative_cells_cut_off:
             return i
-    raise ValueError(
+    raise ValueError(  # noqa: TRY003
         f"Could not find a cutoff for {cumulative_cells_cut_off=} in simulated data: {cum_freq=}"
     )
 
@@ -343,7 +343,7 @@ def _get_high_occupancy_gem_threshold(
     return _find_cells_per_gem_cutoff(simulated_barcode_counts, CUMULATIVE_CELLS_CUT_OFF)
 
 
-def remove_bcs_from_high_occupancy_gems(
+def remove_bcs_from_high_occupancy_gems(  # pylint: disable=too-many-locals
     filtered_bcs: Collection[bytes],
     genome_filtered_bcs: dict[str, list[bytes]],
     per_barcode_metrics: str,
@@ -427,12 +427,18 @@ def remove_bcs_from_high_occupancy_gems(
         # These are only PD-facing; we can figure out how to add them if someone
         # actually requests them.
         total_reads = sum(bc_to_reads.values())  # includes NO_BARCODE entry already
-        total_cell_reads = sum(bc_to_reads[bc] for bc in filtered_bcs)
+        # A called barcode may be absent from the per-barcode read metrics when it
+        # has no recorded reads/UMIs but is still present in the barcode index
+        # (align-first can emit such zero-count barcodes). Such a barcode
+        # contributes 0 reads, so default to 0 rather than KeyError.
+        total_cell_reads = sum(bc_to_reads.get(bc, 0) for bc in filtered_bcs)
         total_reads_cell_gems = sum(
             bc_to_reads[bc] for bc in bc_to_reads if bc[0:probe_bc_offset] in barcodes_per_gem
         )
         total_cell_reads_high_occupancy_gems = sum(
-            bc_to_reads[bc] for bc in filtered_bcs if bc in barcodes_in_high_occupancy_gem_set
+            bc_to_reads.get(bc, 0)
+            for bc in filtered_bcs
+            if bc in barcodes_in_high_occupancy_gem_set
         )
         summary.rtl_multiplexing_fraction_cell_reads_high_occupancy_gems = robust_divide(
             total_cell_reads_high_occupancy_gems, total_cell_reads
@@ -454,13 +460,15 @@ def remove_bcs_from_high_occupancy_gems(
 
 ################################################################################
 class MetricGroups(NamedTuple):
+    """Key identifying a group of cell-calling metrics by gem group, genome, sample, and method."""
+
     gem_group: int
     genome: str
     sample: str
     method: str
 
 
-def call_initial_cells(
+def call_initial_cells(  # noqa: PLR0913, PLR0917 # pylint: disable=too-many-locals, missing-param-doc
     matrix: CountMatrix | CountMatrixView,
     genomes: Iterable[str],
     sample: str,
@@ -490,15 +498,9 @@ def call_initial_cells(
     # (gem_group, genome) => list of barcode strings
     filtered_bcs_groups: dict[tuple[int, str], list[bytes]] = {}
 
-    if recovered_cells:
-        gg_recovered_cells = recovered_cells // len(unique_gem_groups)
-    else:
-        gg_recovered_cells = None
+    gg_recovered_cells = recovered_cells // len(unique_gem_groups) if recovered_cells else None
 
-    if force_cells:
-        gg_force_cells = force_cells // len(unique_gem_groups)
-    else:
-        gg_force_cells = None
+    gg_force_cells = force_cells // len(unique_gem_groups) if force_cells else None
     for genome in genomes:
         # All sub-selection of the matrix should happen here & be driven by genome & feature_types
         genome_matrix = matrix.select_features_by_genome_and_types(genome, feature_types)
@@ -526,27 +528,31 @@ def call_initial_cells(
     return filtered_metrics_groups, filtered_bcs_groups
 
 
-def _call_cells_by_gem_group(
+def _call_cells_by_gem_group(  # noqa: PLR0913, PLR0917
     gg_matrix: CountMatrixView,
     method: FilterMethod,
     gg_recovered_cells: int | None,
     gg_force_cells: int | None,
     cell_barcodes_str: str | bytes,
-    chemistry_description,
+    chemistry_description,  # noqa: ANN001
     target_features: Iterable[int] | None,
     has_cmo_data: bool | None = False,
     num_probe_barcodes: int | None = None,
 ) -> tuple[BarcodeFilterResults, list[bytes]]:
     # counts per barcode
+    timer = phase_timer("counts per barcode")
     gg_bc_counts = gg_matrix.get_counts_per_bc()
+    timer.log()
 
     if method in (FilterMethod.ORDMAG, FilterMethod.ORDMAG_NONAMBIENT):
+        timer = phase_timer("ordmag cell calling")
         gg_filtered_indices, gg_filtered_metrics, msg = filter_cellular_barcodes_ordmag(
             gg_bc_counts,
             gg_recovered_cells,
             chemistry_description,
             num_probe_barcodes,
         )
+        timer.log()
         gg_filtered_bcs = gg_matrix.ints_to_bcs(gg_filtered_indices)
 
     elif method == FilterMethod.MANUAL:
@@ -563,7 +569,9 @@ def _call_cells_by_gem_group(
                 # raw matrix or we consider this an error, as it will mess up downstream plotting.
                 # I believe we only allow this to be possible for other data types to enable spatial
                 # tissue detection to expect a barcode but not get data for it.
-                raise InvalidCellBarcode(f"Barcode: {bc.decode()} had no observed reads.")
+                raise InvalidCellBarcode(  # noqa: TRY003
+                    f"Barcode: {bc.decode()} had no observed reads."
+                )
         gg_filtered_metrics = BarcodeFilterResults.init_with_constant_call(len(gg_filtered_bcs))
         msg = None
 
@@ -598,7 +606,7 @@ def _call_cells_by_gem_group(
     return gg_filtered_metrics, gg_filtered_bcs
 
 
-def call_additional_cells(
+def call_additional_cells(  # noqa: PLR0913 # pylint: disable=too-many-locals, missing-param-doc
     matrix: CountMatrix | CountMatrixView,
     unique_gem_groups: list[int],
     genomes: list[str],
@@ -628,23 +636,29 @@ def call_additional_cells(
     genome_call_arrays = []
     sample_id_arrays = []
 
-    emptydrops_threshold: dict[tuple[str, int], int] = dict()
+    emptydrops_threshold: dict[tuple[str, int], int] = {}
+    timer = phase_timer("emptydrops select feature types")
     matrix = matrix.view()
     matrix = matrix.select_features_by_types(feature_types)
+    timer.log()
 
     for gg in unique_gem_groups:
         # Do it by gem group and genome
+        timer = phase_timer("emptydrops select gem group")
         gg_matrix = matrix.select_barcodes_by_gem_group(gg)
+        timer.log()
         # Get all initial cell calls for this gem group.
         gg_bcs = set()
         for group, bcs in filtered_bcs_groups.items():
             if group[0] == gg:
                 gg_bcs.update(bcs)
-        gg_bcs = list(sorted(gg_bcs))
+        gg_bcs = sorted(gg_bcs)
 
         # All sub-selection of the matrix should happen here & be driven by genome & feature_types
         for genome in genomes:
+            timer = phase_timer("emptydrops select genome")
             genome_matrix = gg_matrix.select_features_by_genome(genome)
+            timer.log()
 
             if isinstance(emptydrops_minimum_umis, int):
                 ed_minimum_umis = emptydrops_minimum_umis
@@ -663,9 +677,11 @@ def call_additional_cells(
                 print(f"Failed at attempt to call non-ambient barcodes in GEM well {gg}")
                 continue
 
+            timer = phase_timer("emptydrops nonambient summary inputs")
             umis_per_bc = gg_matrix.get_counts_per_bc()
 
             gg_matrix_bcs = gg_matrix.get_barcodes()
+            timer.log()
             emptydrops_threshold[(genome, gg)] = result.emptydrops_minimum_umis
             eval_bcs = np.array([x.decode() for x in gg_matrix_bcs[result.eval_bcs]])
             eval_bcs_arrays.append(eval_bcs)
@@ -683,18 +699,16 @@ def call_additional_cells(
 
     if len(eval_bcs_arrays) > 0:
         nonambient_summary = pd.DataFrame(
-            dict(
-                [
-                    ("barcode", np.concatenate(eval_bcs_arrays)),
-                    ("umis", np.concatenate(umis_per_bc_arrays)),
-                    ("ambient_loglk", np.concatenate(loglk_arrays)),
-                    ("pvalue", np.concatenate(pvalue_arrays)),
-                    ("pvalue_adj", np.concatenate(pvalue_adj_arrays)),
-                    ("nonambient", np.concatenate(nonambient_arrays)),
-                    ("genome", np.concatenate(genome_call_arrays)),
-                    ("sample", np.concatenate(sample_id_arrays)),
-                ]
-            )
+            {
+                "barcode": np.concatenate(eval_bcs_arrays),
+                "umis": np.concatenate(umis_per_bc_arrays),
+                "ambient_loglk": np.concatenate(loglk_arrays),
+                "pvalue": np.concatenate(pvalue_arrays),
+                "pvalue_adj": np.concatenate(pvalue_adj_arrays),
+                "nonambient": np.concatenate(nonambient_arrays),
+                "genome": np.concatenate(genome_call_arrays),
+                "sample": np.concatenate(sample_id_arrays),
+            }
         )
     else:
         nonambient_summary = pd.DataFrame()
@@ -702,7 +716,7 @@ def call_additional_cells(
     return filtered_bcs_groups, nonambient_summary, emptydrops_threshold
 
 
-def apply_mitochondrial_threshold(
+def apply_mitochondrial_threshold(  # pylint: disable=too-many-locals
     matrix: CountMatrix,
     genomes: list[str],
     unique_gem_groups: list[int],
@@ -721,26 +735,44 @@ def apply_mitochondrial_threshold(
     Returns:
         tuple[dict, pd.DataFrame]: updated list of filtered barcodes, summary information dataframe
     """
-    matrix = matrix.select_features_by_type(GENE_EXPRESSION_LIBRARY_TYPE)
-
     bcs_removed = []
     total_umis = []
     mt_pct = []
     genome_list = []
     gem_group_list = []
 
+    # Counts are summed through boolean masks on matrix.m, so the matrix is never copied.
+    feature_defs = matrix.feature_ref.feature_defs
+    is_mito = np.fromiter(
+        (is_mito_feature_id(feature.id) for feature in feature_defs),
+        count=len(feature_defs),
+        dtype=bool,
+    )
+    all_bcs = np.ones(matrix.bcs_dim, dtype=bool)
+
     # Do it by gem group and genome
     for genome in genomes:
-        genome_matrix = matrix.select_features_by_genome(genome)
+        genome_mask = np.fromiter(
+            (
+                feature.feature_type == GENE_EXPRESSION_LIBRARY_TYPE
+                and feature.tags["genome"] == genome
+                for feature in feature_defs
+            ),
+            count=len(feature_defs),
+            dtype=bool,
+        )
+        total_umi_per_bc = cr_sparse.sum_masked(matrix.m, genome_mask, all_bcs, axis=0)
+        mt_umi_per_bc = cr_sparse.sum_masked(matrix.m, genome_mask & is_mito, all_bcs, axis=0)
         for gem_group in unique_gem_groups:
-            gem_group_matrix = genome_matrix.select_barcodes_by_gem_group(gem_group)
-            # Subset matrix to barcodes that have already been called as cells
-            gem_group_matrix = gem_group_matrix.select_barcodes_by_seq(
-                filtered_bcs_groups[(gem_group, genome)]
-            )
-            mito_stats = MitoStats(gem_group_matrix)
+            cell_bcs = filtered_bcs_groups[(gem_group, genome)]
+            assert all(cr_utils.get_gem_group_from_barcode(bc) == gem_group for bc in cell_bcs)
+            # The called cells, in the order given.
+            cell_idx = np.asarray(matrix.bcs_to_ints(cell_bcs, False), dtype=np.intp)
+            cell_bcs_arr = matrix.bcs[cell_idx]
+            cell_total_umi = total_umi_per_bc[cell_idx]
+            cell_mt_pct = 100.0 * mt_umi_per_bc[cell_idx] / cell_total_umi
             filtered_barcode_index = [
-                idx for idx, mt in enumerate(mito_stats.mt_pct) if (mt > max_mito_percent)
+                idx for idx, mt in enumerate(cell_mt_pct) if (mt > max_mito_percent)
             ]
 
             n_filtered_barcodes = len(filtered_barcode_index)
@@ -748,11 +780,11 @@ def apply_mitochondrial_threshold(
             if n_filtered_barcodes > 0:
                 # Update the lists of cell-associated barcodes
                 filtered_bcs_groups[(gem_group, genome)] = np.delete(
-                    arr=np.array(gem_group_matrix.bcs), obj=np.array(filtered_barcode_index)
+                    arr=cell_bcs_arr, obj=np.array(filtered_barcode_index)
                 )
-                bcs_removed.append(np.array(gem_group_matrix.bcs)[np.array(filtered_barcode_index)])
-                total_umis.append(np.array(mito_stats.total_umi)[np.array(filtered_barcode_index)])
-                mt_pct.append(np.array(mito_stats.mt_pct)[np.array(filtered_barcode_index)])
+                bcs_removed.append(cell_bcs_arr[np.array(filtered_barcode_index)])
+                total_umis.append(cell_total_umi[np.array(filtered_barcode_index)])
+                mt_pct.append(cell_mt_pct[np.array(filtered_barcode_index)])
                 genome_list.append(np.repeat(genome, n_filtered_barcodes))
                 gem_group_list.append(np.repeat(gem_group, n_filtered_barcodes))
 
@@ -788,19 +820,39 @@ def apply_global_minimum_umis_threshold(
     feature_types: Container[str],
     global_minimum_umis: dict[tuple[str, int], int] | int,
 ) -> dict[tuple[int, str], list[bytes]]:
-    """Apply a global minimum UMI threshold on cell calls."""
-    matrix = matrix.select_features_by_types(feature_types)
+    """Apply a global minimum UMI threshold on cell calls.
 
-    # Do it by gem group and genome
+    For each genome and GEM group, a called cell is kept when its UMI count over the
+    gene-expression features of that genome, restricted to ``feature_types``, is at least the
+    threshold. The kept cells are returned in matrix column order. Counts are summed through
+    boolean masks on ``matrix.m``, so the matrix is never copied; they accumulate in the
+    matrix dtype, because a wider accumulator would make scipy copy ``matrix.m.data``.
+    """
+    feature_defs = matrix.feature_ref.feature_defs
+    bcs = np.asarray(matrix.bcs)
     for genome in genomes:
-        genome_matrix = matrix.select_features_by_genome(genome)
+        feature_mask = np.fromiter(
+            (
+                feature.feature_type == GENE_EXPRESSION_LIBRARY_TYPE
+                and feature.feature_type in feature_types
+                and feature.tags["genome"] == genome
+                for feature in feature_defs
+            ),
+            count=len(feature_defs),
+            dtype=bool,
+        )
         for gg in unique_gem_groups:
-            gg_matrix = genome_matrix.select_barcodes_by_gem_group(gg)
+            gg_mask = np.fromiter(
+                (cr_utils.get_gem_group_from_barcode(bc) == gg for bc in bcs),
+                count=len(bcs),
+                dtype=bool,
+            )
+            gg_bcs = bcs[gg_mask]
             orig_cell_bcs = set(filtered_bcs_groups[(gg, genome)])
             orig_cell_idx = np.flatnonzero(
                 np.fromiter(
-                    (bc in orig_cell_bcs for bc in gg_matrix.bcs),
-                    count=len(gg_matrix.bcs),
+                    (bc in orig_cell_bcs for bc in gg_bcs),
+                    count=len(gg_bcs),
                     dtype=bool,
                 )
             )
@@ -810,11 +862,11 @@ def apply_global_minimum_umis_threshold(
             else:
                 minimum_umis = global_minimum_umis[(genome, gg)]
 
-            umis_per_cell_bc = gg_matrix.get_counts_per_bc()[orig_cell_idx]
-            final_cell_idx = orig_cell_idx[umis_per_cell_bc >= minimum_umis]
+            umis_per_bc = cr_sparse.sum_masked(matrix.m, feature_mask, gg_mask, axis=0)
+            final_cell_idx = orig_cell_idx[umis_per_bc[orig_cell_idx] >= minimum_umis]
 
             # Update the lists of cell-associated barcodes
-            filtered_bcs_groups[(gg, genome)] = np.array(gg_matrix.bcs)[final_cell_idx]
+            filtered_bcs_groups[(gg, genome)] = gg_bcs[final_cell_idx]
 
     return filtered_bcs_groups
 
@@ -860,7 +912,11 @@ def combine_initial_metrics(
     return summary
 
 
-def summarize_bootstrapped_top_n(top_n_boot, nonzero_counts) -> BarcodeFilterResults:
+def summarize_bootstrapped_top_n(
+    top_n_boot,  # noqa: ANN001
+    nonzero_counts,  # noqa: ANN001
+) -> BarcodeFilterResults:
+    """Summarize bootstrapped top-N barcode counts into filtered barcode count and bounds."""
     top_n_bcs_mean = np.mean(top_n_boot)
     top_n_bcs_var = np.var(top_n_boot)
     top_n_bcs_sd = np.sqrt(top_n_bcs_var)
@@ -896,6 +952,7 @@ def find_within_ordmag(
     x: np.ndarray[tuple[int], np.dtype[np.int_]],
     baseline_idx: np.ndarray[tuple[int], np.dtype[np.int_]],
 ) -> np.int_:
+    """Find the number of barcodes within an order of magnitude of the baseline count."""
     x_ascending = np.sort(x)
     # Add +1 as we're getting from the other side
     baseline = x_ascending[-(baseline_idx + 1)]
@@ -928,7 +985,7 @@ def filter_cellular_barcodes_ordmag(
     recovered_cells: int | None,
     chemistry_description: str | None = None,
     num_probe_barcodes: int | None = None,
-) -> tuple[np.ndarray[tuple[int], np.dtype[np.int_]], BarcodeFilterResults, None | str]:
+) -> tuple[np.ndarray[tuple[int], np.dtype[np.int_]], BarcodeFilterResults, str | None]:
     """All barcodes that are close to within an order of magnitude of a top barcode.
 
     Takes all barcodes that are close to within an order of magnitude of a
@@ -953,6 +1010,7 @@ def filter_cellular_barcodes_ordmag(
             if (chemistry_description is not None)
             else MAX_RECOVERED_CELLS_PER_GEM_GROUP
         )
+        timer = phase_timer("ordmag recovered cells bootstrap")
         recovered_cells, loss = np.mean(
             np.array(
                 [
@@ -964,6 +1022,7 @@ def filter_cellular_barcodes_ordmag(
             ),
             axis=0,
         )
+        timer.log()
         recovered_cells = max(int(np.round(recovered_cells)), MIN_RECOVERED_CELLS_PER_GEM_GROUP)
         print(f"Found recovered_cells = {recovered_cells} with loss = {loss}")
     else:
@@ -974,6 +1033,7 @@ def filter_cellular_barcodes_ordmag(
     baseline_bc_idx = min(baseline_bc_idx, len(nonzero_bc_counts) - 1)
 
     # Bootstrap sampling; run algo with many random samples of the data
+    timer = phase_timer("ordmag top-n bootstrap")
     top_n_boot = np.array(
         [
             find_within_ordmag(
@@ -982,6 +1042,7 @@ def filter_cellular_barcodes_ordmag(
             for _ in range(ORDMAG_NUM_BOOTSTRAP_SAMPLES)
         ]
     )
+    timer.log()
 
     metrics.update(summarize_bootstrapped_top_n(top_n_boot, nonzero_bc_counts))
 
@@ -998,6 +1059,7 @@ def filter_cellular_barcodes_fixed_cutoff(
     bc_counts: np.ndarray[tuple[int], np.dtype[np.int_]],
     cutoff: int,
 ) -> tuple[np.ndarray[tuple[int], np.dtype[np.int_]], BarcodeFilterResults, None]:
+    """Select the top `cutoff` barcodes by count as cells."""
     nonzero_bcs = len(bc_counts[bc_counts > 0])
     top_n = min(cutoff, nonzero_bcs)
     top_bc_idx: np.ndarray[tuple[int], np.dtype[np.int_]] = np.sort(
@@ -1008,10 +1070,10 @@ def filter_cellular_barcodes_fixed_cutoff(
     return top_bc_idx, metrics, None
 
 
-def filter_cellular_barcodes_targeted(
+def filter_cellular_barcodes_targeted(  # noqa: ANN201
     bc_counts: np.ndarray[tuple[int], np.dtype[np.int_]],
     recovered_cells: int | None,
-    bc_counts_targeted,
+    bc_counts_targeted,  # noqa: ANN001
     max_num_additional_cells: int = N_CANDIDATE_BARCODES_GRADIENT,
     min_umis_additional_cells: int = TARGETED_CC_MIN_UMIS_ADDITIONAL_CELLS,
     min_targeted_umis: int = TARGETED_CC_MIN_UMIS_FROM_TARGET_GENES,
@@ -1033,13 +1095,13 @@ def filter_cellular_barcodes_targeted(
     return targ_cells_idx, metrics, None
 
 
-def filter_cellular_barcodes_gradient(
+def filter_cellular_barcodes_gradient(  # pylint: disable=too-many-locals
     bc_counts: np.ndarray[tuple[int], np.dtype[np.int_]],
     recovered_cells: int | None,
     max_num_additional_cells: int = N_CANDIDATE_BARCODES_GRADIENT,
     min_umis_additional_cells: int = TARGETED_CC_MIN_UMIS_ADDITIONAL_CELLS,
     infer_throughput: bool = False,
-) -> tuple[np.ndarray[tuple[int], np.dtype[np.int_]], BarcodeFilterResults, None | str]:
+) -> tuple[np.ndarray[tuple[int], np.dtype[np.int_]], BarcodeFilterResults, str | None]:
     """Take all barcodes with counts above the value of the steepest gradient.
 
     From the log-transformed barcode rank plot [log(counts) vs log(rank) sorted by descending counts].
@@ -1114,7 +1176,7 @@ def filter_cellular_barcodes_gradient(
     # Find minimum gradient value for barcodes within the allowed x-range
     gradients = fit_spline(log_x_values[0:-1], 1)
     gradients = np.where(
-        [x >= lower_bc_idx and x <= upper_bc_idx for x in x_values],
+        [lower_bc_idx <= x <= upper_bc_idx for x in x_values],
         gradients,
         np.repeat(0, len(gradients)),
     )
@@ -1153,13 +1215,13 @@ def get_spline_num_knots(n: int) -> int:
 ################################################################################
 
 
-class CellCallingParam:
+class CellCallingParam:  # pylint: disable=too-few-public-methods
     """Python equivalent of CellCallingParam struct."""
 
     per_gem_well: float | None = None
     per_sample: dict[str, float] | None = None
 
-    def __init__(self, data: mro_structs.CellCallingParam | None):
+    def __init__(self, data: mro_structs.CellCallingParam | None):  # noqa: ANN204
         """Initialize with data provided by martian."""
         if data is not None:
             self.per_gem_well = data["per_gem_well"]
@@ -1171,7 +1233,7 @@ class CellCallingParam:
         assert gw_none or ps_none
 
 
-class CellCalling:
+class CellCalling:  # pylint: disable=too-few-public-methods
     """Python equivalent of cr_lib::parse_multi_config::CellCalling struct."""
 
     recovered_cells: CellCallingParam | None = CellCallingParam(None)
@@ -1185,7 +1247,7 @@ class CellCalling:
     disable_ab_aggregate_detection: bool = False
     disable_high_occupancy_gem_detection: bool = False
 
-    def __init__(self, args: mro_structs.CellCalling | None):
+    def __init__(self, args: mro_structs.CellCalling | None):  # noqa: ANN204
         """Converts from an args dictionary.
 
         Takes the untyped arguments passed by martian into the stage code and
@@ -1284,12 +1346,11 @@ def get_emptydrops_minimum_umis(
         return MIN_UMIS
 
 
-def remove_cells_with_zero_targeted_counts(
+def find_cells_with_zero_targeted_counts(
     matrix: CountMatrix,
-    filtered_bcs: list[bytes],
-    genome_filtered_bcs: dict[str, list[bytes]],
-    summary: dict[str, Any],
-) -> tuple[list[bytes], dict[str, list[bytes]]]:
+    cell_bcs: Iterable[bytes],
+) -> list[bytes]:
+    """Return the cell barcodes that have zero UMIs among the targeted features."""
     target_features = matrix.feature_ref.get_target_feature_indices()
     assert target_features is not None
     # Sparse matvec with a binary indicator vector. m.T is a zero-copy CSR view of CSC;
@@ -1305,6 +1366,28 @@ def remove_cells_with_zero_targeted_counts(
     bc_counts_targeted = m.T.dot(indicator)
     bcs_zero_idx = np.argwhere(bc_counts_targeted == 0).flatten()
     bcs_zero = set(matrix.ints_to_bcs(bcs_zero_idx))
+    return [bc for bc in cell_bcs if bc in bcs_zero]
+
+
+def remove_cells_with_zero_targeted_counts(
+    filtered_bcs: list[bytes],
+    genome_filtered_bcs: dict[str, list[bytes]],
+    zero_targeted_bcs: Iterable[bytes],
+    summary: dict[str, Any],
+) -> tuple[list[bytes], dict[str, list[bytes]]]:
+    """Drop called cell barcodes with zero UMIs among targeted features.
+
+    Args:
+        filtered_bcs: The called cell barcodes.
+        genome_filtered_bcs: The called cell barcodes of each genome.
+        zero_targeted_bcs: Barcodes that have zero UMIs among the targeted features, which may
+            include barcodes that are not called as cells.
+        summary: The summary to which the number of removed cells is added.
+
+    Returns:
+        The filtered barcodes and the filtered barcodes of each genome without the removed cells.
+    """
+    bcs_zero = set(zero_targeted_bcs)
 
     # Revised filtered barcodes
     revised_filtered_bcs = [bc for bc in filtered_bcs if bc not in bcs_zero]

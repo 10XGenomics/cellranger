@@ -14,7 +14,11 @@ from cellranger.cell_typing.azimuth.azimuth_ref_paths import (
 #######################################################################
 
 
-def check_normalization(matrix, normalization_override, norm_check_batch_size):
+def check_normalization(  # noqa: ANN201
+    matrix,  # noqa: ANN001
+    normalization_override,  # noqa: ANN001
+    norm_check_batch_size,  # noqa: ANN001
+):
     """Check if a matrix is normalized based on examining a subset of values.
 
     This function determines if a matrix has been normalized by checking
@@ -36,16 +40,13 @@ def check_normalization(matrix, normalization_override, norm_check_batch_size):
         True if the matrix is normalized (contains non-integer values)
         or if normalization_override is True, False otherwise.
     """
-    if matrix.shape[0] > norm_check_batch_size:
-        mat = matrix[:norm_check_batch_size, :]
-    else:
-        mat = matrix
+    mat = matrix[:norm_check_batch_size, :] if matrix.shape[0] > norm_check_batch_size else matrix
 
     mat = mat.toarray()
     mat_floor = np.floor(mat)
 
     integer_counts_detect = not np.any((mat_floor - mat) != 0.0)
-    print("Integer counts detected by panhumanpy.ANNotate : " f"{integer_counts_detect}")
+    print(f"Integer counts detected by panhumanpy.ANNotate : {integer_counts_detect}")
 
     if normalization_override:
         return True
@@ -53,7 +54,7 @@ def check_normalization(matrix, normalization_override, norm_check_batch_size):
         return not integer_counts_detect
 
 
-def normalize(matrix, normalization_override, norm_check_batch_size):
+def normalize(matrix, normalization_override, norm_check_batch_size):  # noqa: ANN001, ANN201
     """Normalizes a gene expression count matrix using log1p transformation.
 
     This function first checks whether the provided matrix is already
@@ -115,8 +116,11 @@ def normalize(matrix, normalization_override, norm_check_batch_size):
     return matrix, check_norm
 
 
-def reorder_subset_data_matrix(
-    data_matrix, query_features, feature_panel_template, common_features=None
+def reorder_subset_data_matrix(  # noqa: ANN201
+    data_matrix,  # noqa: ANN001
+    query_features,  # noqa: ANN001
+    feature_panel_template,  # noqa: ANN001
+    common_features=None,  # noqa: ANN001
 ):
     """Reorders, subsets, and extends a sparse data matrix to match a template feature order.
 
@@ -196,7 +200,7 @@ def reorder_subset_data_matrix(
     return reordered_data_matrix
 
 
-def if_full_consistent_hierarchy(cell_label, max_depth):
+def if_full_consistent_hierarchy(cell_label, max_depth):  # noqa: ANN001, ANN201
     """Checks if a label hierarchy is consistent.
 
     Returns a boolean indicating whether the hierarchical
@@ -213,7 +217,7 @@ def if_full_consistent_hierarchy(cell_label, max_depth):
     return res
 
 
-def _found_parts(array_label, depth, max_depth):
+def _found_parts(array_label, depth, max_depth):  # noqa: ANN001, ANN202
     """Per-level component (or None) used to assemble a combined label.
 
     Mirrors the inner scan of :func:`comb_label`: for each hierarchy level
@@ -238,7 +242,7 @@ def _found_parts(array_label, depth, max_depth):
     return parts
 
 
-def comb_label(array_label, depth, max_depth):
+def comb_label(array_label, depth, max_depth):  # noqa: ANN001, ANN201
     """Combine hierarchical label components from a list of hierarchically split label strings.
 
     This function takes a list of label strings, passed through the
@@ -445,7 +449,7 @@ def comb_label(array_label, depth, max_depth):
     return "|".join(p for p in parts if p is not None)
 
 
-def abs_labels(hierarchical_labels_array, max_depth):
+def abs_labels(hierarchical_labels_array, max_depth):  # noqa: ANN001, ANN201
     """Compute absolute hierarchical labels for each cell up to each level.
 
     This function processes an array of hierarchical labels (one per
@@ -504,7 +508,7 @@ def abs_labels(hierarchical_labels_array, max_depth):
     return abs_labels_upto_level
 
 
-def split_labels_w_final_level(hierarchical_labels_array, max_depth):
+def split_labels_w_final_level(hierarchical_labels_array, max_depth):  # noqa: ANN001, ANN201
     """Split hierarchical labels and extract final level annotations.
 
     This function processes an array of hierarchical labels for cells,
@@ -591,7 +595,7 @@ def split_labels_w_final_level(hierarchical_labels_array, max_depth):
     return abs_labels_list, final_levels_arr
 
 
-def categorize_refinement_type(value):
+def categorize_refinement_type(value):  # noqa: ANN001, ANN201
     """Categorize refinement type based on the input value.
 
     Parameters
@@ -617,7 +621,7 @@ def categorize_refinement_type(value):
     return "Unknown"
 
 
-def compute_entropy(softmax):
+def compute_entropy(softmax):  # noqa: ANN001, ANN201
     """Compute entropy from softmax outputs.
 
     Args:
@@ -635,7 +639,7 @@ def compute_entropy(softmax):
     return entropy_vals
 
 
-def softmax_to_logits(softmax_probs, temperature=1.0):
+def softmax_to_logits(softmax_probs, temperature=1.0):  # noqa: ANN001, ANN201
     """Convert softmax probabilities back to logits.
 
     Args:

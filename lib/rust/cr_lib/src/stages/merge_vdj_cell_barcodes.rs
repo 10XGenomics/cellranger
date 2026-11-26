@@ -2,11 +2,10 @@
 //!
 //! Merge the union of cell-associated barcodes from all VDJ libraries.
 //! Output `vdj_cell_barcodes` as a `FilteredBarcodesCsv`.
-#![deny(missing_docs)]
 
 use anyhow::Result;
 use barcode::Barcode;
-use cr_types::filtered_barcodes::{FilteredBarcodesCsv, FilteredBarcodesCsvRow};
+use cr_types::{FilteredBarcodesCsv, FilteredBarcodesCsvRow};
 use martian::{MartianMain, MartianRover};
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
@@ -35,7 +34,7 @@ pub struct MergeVdjCellBarcodesStageOutputs {
 /// Martian stage MERGE_VDJ_CELL_BARCODES.
 pub struct MergeVdjCellBarcodes;
 
-#[make_mro(mem_gb = 2, volatile = strict)]
+#[make_mro(volatile = strict)]
 impl MartianMain for MergeVdjCellBarcodes {
     type StageInputs = MergeVdjCellBarcodesStageInputs;
     type StageOutputs = MergeVdjCellBarcodesStageOutputs;

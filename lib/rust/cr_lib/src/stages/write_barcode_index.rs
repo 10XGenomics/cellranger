@@ -1,6 +1,5 @@
 //! Martian stage WRITE_BARCODE_INDEX
 //! Assign a distinct integer to each barcode sequence.
-#![deny(missing_docs)]
 
 use anyhow::Result;
 use cr_types::{

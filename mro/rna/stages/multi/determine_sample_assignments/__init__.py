@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 #
 """A helper stage to determine sample assignments based on tag assignments for multiplexed data.
@@ -63,33 +61,33 @@ stage DETERMINE_SAMPLE_ASSIGNMENTS(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """DETERMINE_SAMPLE_ASSIGNMENTS stage inputs."""
 
-    barcodes_per_tag: None | list[None | mro_filetypes.json]
-    force_sample_barcodes: None | mro_structs.BarcodeAssignments
-    filtered_barcodes: None | mro_filetypes.csv
-    multi_graph: None | mro_filetypes.json
-    non_singlet_barcodes: None | mro_filetypes.json
-    raw_feature_bc_matrix: None | mro_filetypes.h5
+    barcodes_per_tag: list[mro_filetypes.json | None] | None
+    force_sample_barcodes: mro_structs.BarcodeAssignments | None
+    filtered_barcodes: mro_filetypes.csv | None
+    multi_graph: mro_filetypes.json | None
+    non_singlet_barcodes: mro_filetypes.json | None
+    raw_feature_bc_matrix: mro_filetypes.h5 | None
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """DETERMINE_SAMPLE_ASSIGNMENTS stage outputs."""
 
-    cells_per_tag: None | mro_filetypes.json
-    sample_barcodes: None | mro_filetypes.json
-    sample_cell_barcodes: None | mro_filetypes.json
-    non_singlet_barcodes: None | mro_filetypes.json
-    sample_summaries: None | dict[str, mro_filetypes.json]
-    summary: None | mro_filetypes.json
+    cells_per_tag: mro_filetypes.json | None
+    sample_barcodes: mro_filetypes.json | None
+    sample_cell_barcodes: mro_filetypes.json | None
+    non_singlet_barcodes: mro_filetypes.json | None
+    sample_summaries: dict[str, mro_filetypes.json] | None
+    summary: mro_filetypes.json | None
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """DETERMINE_SAMPLE_ASSIGNMENTS chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """DETERMINE_SAMPLE_ASSIGNMENTS chunk outputs."""
 
 
@@ -135,8 +133,8 @@ def calculate_sample_assignment_metrics(
     }
 
     sample_summaries = {}
-    for sample_id, barcodes_for_sample in sample_barcodes.items():
-        sample_id = sample_id.decode()
+    for sample_id_raw, barcodes_for_sample in sample_barcodes.items():
+        sample_id = sample_id_raw.decode()
         sample_tags = sample_to_tags[sample_id]
 
         sample_metrics = (
@@ -164,7 +162,7 @@ def calculate_sample_assignment_metrics(
     return assignment_metrics, sample_summaries
 
 
-def make_empty_non_singlet_bc(outs):
+def make_empty_non_singlet_bc(outs):  # noqa: ANN001, ANN201
     """This file is used by COMPUTE_EXTRA_MULTIPLEXING_METRICS so we create an empty version of it if needed.
 
     Args:
@@ -177,7 +175,7 @@ def make_empty_non_singlet_bc(outs):
     non_singlet_barcodes.save_to_file(outs.non_singlet_barcodes)
 
 
-def _get_barcodes_per_tag_files(args) -> list[str]:
+def _get_barcodes_per_tag_files(args) -> list[str]:  # noqa: ANN001
     return [x for x in args.barcodes_per_tag if x is not None]
 
 
@@ -314,8 +312,8 @@ def _get_multiplex_multiplets(
     filtered_sample_barcodes = SampleBarcodes()
     sample_barcodes = SampleBarcodes()
 
-    for sample_id, sample_tags in config.sample_tag_ids().items():
-        sample_id = sample_id.encode()
+    for sample_id_raw, sample_tags in config.sample_tag_ids().items():
+        sample_id = sample_id_raw.encode()
         filtered_sample_barcodes[sample_id] = []
         sample_barcodes[sample_id] = []
 
@@ -396,7 +394,7 @@ class MultipletMode(Enum):
     MULTIPLEX = 2
 
     @classmethod
-    def from_config(cls, args, config: MultiGraph):
+    def from_config(cls, args, config: MultiGraph):  # noqa: ANN001, ANN206
         """Determine the multiplet mode from stage inputs."""
         # force_sample_barcodes overrides whatever the tags say
         # S.M. fixme currently this is valid only for CMO-multiplexing
@@ -411,7 +409,7 @@ class MultipletMode(Enum):
             return cls.MULTIPLEX
 
 
-def split(args: StageInputs):
+def split(args: StageInputs):  # noqa: ANN201
     if args.multi_graph is None:
         return {"chunks": [], "join": {}}
 
@@ -447,7 +445,7 @@ def split(args: StageInputs):
     return {"chunks": [], "join": {"__mem_gb": max(ceil(mem_gib) * 1.5 + 2, 4)}}
 
 
-def join(
+def join(  # noqa: ANN201
     args: StageInputs,
     outs: StageOutputs,
     _chunk_defs: list[ChunkInputs],
@@ -515,7 +513,7 @@ def join(
     # can potentially generate relevant non-cell singlet metrics here too
     try:
         sample_to_tags = config.sample_tag_ids()
-    except Exception:  # pylint: disable=broad-except
+    except Exception:  # noqa: BLE001
         sample_to_tags = {}
     partial_summary, outs.sample_summaries = calculate_sample_assignment_metrics(
         filtered_sample_barcodes,

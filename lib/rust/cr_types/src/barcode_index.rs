@@ -1,68 +1,36 @@
-#![expect(missing_docs)]
-///
-/// Types for dealing with 10x barcodes
-///
-use crate::{LibraryType, hardlink_with_fallback};
-use anyhow::{Result, format_err};
+//! Types for dealing with 10x barcodes.
+
+use crate::LibraryType;
+use crate::sorted_counts::{
+    MergeSortedCounts, SortedCountsFile, SpillingHistogram, merge_sorted_counts_files,
+    merge_sorted_readers, write_sorted_counts_from_ordered_histogram,
+};
+use anyhow::{Result, anyhow};
 use barcode::Barcode;
+use io::hard_link_file;
 use itertools::Itertools;
 use martian::{AsMartianBlanketType, AsMartianPrimaryType, MartianBlanketType};
-use martian_derive::{MartianStruct, martian_filetype};
+use martian_derive::MartianStruct;
 use martian_filetypes::bin_file::BinaryFormat;
 use martian_filetypes::{LazyFileTypeIO, LazyWrite};
-use metric::{Histogram, OrderedHistogram, SimpleHistogram, TxHashMap, TxHashSet};
+use metric::{OrderedHistogram, TxHashMap, TxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 
-martian_filetype!(SortedBarcodeCount, "sbc");
-/// A vector of barcode counts, written in barcode-sorted order.
-/// The collection can be streamed item by item.
-pub type SortedBarcodeCountFile = BinaryFormat<SortedBarcodeCount, Vec<(Barcode, usize)>>;
-
-/// Write a sorted count file from an iterator of barcode, count pairs.
-///
-/// The caller must ensure that the iterator is already sorted.
-pub fn write_sorted_count_file(
-    items: impl Iterator<Item = (Barcode, usize)>,
-    path: &Path,
-) -> Result<SortedBarcodeCountFile> {
-    let file: SortedBarcodeCountFile = path.into();
-    let mut writer = file.lazy_writer()?;
-    for item in items {
-        writer.write_item(&item)?;
-    }
-    writer.finish()?;
-    Ok(file)
+mod filetypes {
+    use martian_derive::martian_filetype;
+    use serde::{Deserialize, Serialize};
+    martian_filetype!(BarcodeIndexFile, "bi");
+    martian_filetype!(SortedBarcodeCount, "sbc");
 }
+pub use filetypes::{BarcodeIndexFile, SortedBarcodeCount};
 
-/// Write a sorted count file from an OrderedHistogram.
-pub fn write_sorted_count_file_from_histogram(
-    hist: &OrderedHistogram<Barcode>,
-    path: &Path,
-) -> Result<SortedBarcodeCountFile> {
-    write_sorted_count_file(
-        hist.iter().map(|(bc, count)| (*bc, count.count() as usize)),
-        path,
-    )
-}
+/// Barcode counts in ascending barcode order.
+pub type SortedBarcodeCountFile = SortedCountsFile<SortedBarcodeCount, Barcode>;
 
-/// Write a sorted count file from a SimpleHistogram.
-///
-/// Note: this requires creating a vector of pointers to the barcode keys,
-/// sorting that vector, then iterating over the map using those sorted keys.
-///
-/// This requires additional memory, but the vector of references is only 8 bytes
-/// per barcode instead of ~56.
-pub fn write_sorted_count_file_from_unordered_histogram(
-    hist: &SimpleHistogram<Barcode>,
-    path: &Path,
-) -> Result<SortedBarcodeCountFile> {
-    let keys: Vec<_> = hist.iter().map(|(bc, _)| bc).sorted().collect();
-
-    write_sorted_count_file(keys.iter().map(|bc| (**bc, hist.get(bc) as usize)), path)
-}
+/// A barcode histogram that spills to disk and finishes as a [`SortedBarcodeCountFile`].
+pub type SpillingBarcodeHistogram = SpillingHistogram<SortedBarcodeCount, Barcode>;
 
 /// A map of library type to sorted barcode count file for that library type.
 ///
@@ -89,7 +57,7 @@ impl PerLibrarySortedBarcodeCounts {
     ) -> Result<impl Iterator<Item = Result<(Barcode, usize)>> + use<>> {
         self.0
             .get(&library_type)
-            .ok_or_else(|| format_err!("sorted barcode counts not present for {library_type}"))?
+            .ok_or_else(|| anyhow!("sorted barcode counts not present for {library_type}"))?
             .lazy_reader()
     }
 
@@ -114,7 +82,7 @@ impl PerLibrarySortedBarcodeCounts {
 
     /// Return an iterator that merges all barcode counts from all library types.
     /// The counts will come in barcode-sorted order.
-    pub fn iter_counts(&self) -> Result<MergeSortedCounts> {
+    pub fn iter_counts(&self) -> Result<MergeSortedCounts<Barcode>> {
         Ok(MergeSortedCounts::from_readers(self.readers()?))
     }
 
@@ -136,16 +104,13 @@ impl PerLibrarySortedBarcodeCounts {
     /// Write a collection of ordered count histograms to disk.
     ///
     /// Call the provided make_path closure to create paths for each file.
-    pub fn write_histograms<P>(
+    pub fn write_histograms(
         histograms: &TxHashMap<LibraryType, OrderedHistogram<Barcode>>,
-        make_path: P,
-    ) -> Result<Self>
-    where
-        P: Fn(LibraryType) -> PathBuf,
-    {
+        make_path: impl Fn(LibraryType) -> PathBuf,
+    ) -> Result<Self> {
         let mut files = TxHashMap::default();
         for (library_type, hist) in histograms {
-            let file = write_sorted_count_file_from_histogram(hist, &make_path(*library_type))?;
+            let file = write_sorted_counts_from_ordered_histogram(hist, &make_path(*library_type))?;
             files.insert(*library_type, file);
         }
         Ok(Self(files))
@@ -159,10 +124,10 @@ impl PerLibrarySortedBarcodeCounts {
     ///
     /// This is streamed directly from/to disk in constant memory.
     /// Call the provided make_path closure to create paths for each file.
-    pub fn merge<P>(per_libs: impl Iterator<Item = Self>, make_path: P) -> Result<Self>
-    where
-        P: Fn(LibraryType) -> PathBuf,
-    {
+    pub fn merge(
+        per_libs: impl Iterator<Item = Self>,
+        make_path: impl Fn(LibraryType) -> PathBuf,
+    ) -> Result<Self> {
         Self::merge_from_iter(
             per_libs.flat_map(|per_lib| per_lib.0.into_iter()),
             make_path,
@@ -177,70 +142,34 @@ impl PerLibrarySortedBarcodeCounts {
     ///
     /// This is streamed directly from/to disk in constant memory.
     /// Call the provided make_path closure to create paths for each file.
-    pub fn merge_from_iter<P>(
+    pub fn merge_from_iter(
         collections: impl Iterator<Item = (LibraryType, SortedBarcodeCountFile)>,
-        make_path: P,
-    ) -> Result<Self>
-    where
-        P: Fn(LibraryType) -> PathBuf,
-    {
+        make_path: impl Fn(LibraryType) -> PathBuf,
+    ) -> Result<Self> {
         // Collect all of the input files for each library type.
         let files_by_lib_type = collections.into_group_map();
 
         let mut output_files = TxHashMap::default();
         for (library_type, input_files) in files_by_lib_type {
-            let path: SortedBarcodeCountFile = make_path(library_type).into();
+            let path = SortedBarcodeCountFile::from(make_path(library_type));
             // Optimization - if we only have one input file, there's no neeed to merge.
             // Hardlink the file into the output path, falling back to copy if
             // unsupported.
-            let output_file = if input_files.len() == 1 {
-                hardlink_with_fallback(&input_files[0], &path)?;
+            let output_file = if let [input_file] = input_files.as_slice() {
+                hard_link_file(input_file, &path)?;
                 path
             } else {
                 // Merge-stream the input files.
-                MergeSortedCounts::from_readers(
-                    input_files
-                        .into_iter()
-                        .map(|f| f.lazy_reader())
-                        .try_collect()?,
-                )
-                .process_results(|counts_iter| write_sorted_count_file(counts_iter, &path))??
+                merge_sorted_counts_files(&input_files, &path)?
             };
             output_files.insert(library_type, output_file);
         }
         Ok(Self(output_files))
     }
 
+    /// Return the underlying file map.
     pub fn files(&self) -> &TxHashMap<LibraryType, SortedBarcodeCountFile> {
         &self.0
-    }
-}
-
-fn merge_sorted_readers<R>(readers: Vec<R>) -> impl Iterator<Item = Result<(Barcode, usize)>>
-where
-    R: Iterator<Item = Result<(Barcode, usize)>> + 'static,
-{
-    readers
-        .into_iter()
-        .kmerge_by(merge_results_by_key(|(bc, _count)| *bc))
-}
-
-/// Return a closure suitable to pass to Itertools::kmerge_by that handles merging
-/// a stream of Result<T> by:
-///     - always sorting Err to the front of the line
-///     - uses the key projection function F to get a key value for each item
-///         to use for sorting. The key function should be cheap to call.
-pub fn merge_results_by_key<F, T, K, E>(
-    get_key: F,
-) -> impl FnMut(&Result<T, E>, &Result<T, E>) -> bool
-where
-    F: Fn(&T) -> K,
-    K: Ord,
-{
-    move |a, b| match (a, b) {
-        (Err(_), _) => true,
-        (_, Err(_)) => false,
-        (Ok(a), Ok(b)) => get_key(a) < get_key(b),
     }
 }
 
@@ -255,80 +184,7 @@ pub fn dedup_results<T: Eq, E>(a: &Result<T, E>, b: &Result<T, E>) -> bool {
     }
 }
 
-/// An iterator that merges multiple fallible streams of sorted barcode counts.
-pub struct MergeSortedCounts {
-    #[allow(clippy::type_complexity)]
-    merged_reader: Peekable<Box<dyn Iterator<Item = Result<(Barcode, usize)>>>>,
-}
-
-impl MergeSortedCounts {
-    /// Create a count merger from a collection of individually sorted readers.
-    pub fn from_readers<T>(readers: Vec<T>) -> Self
-    where
-        T: Iterator<Item = Result<(Barcode, usize)>> + 'static,
-    {
-        Self {
-            merged_reader: (Box::new(merge_sorted_readers(readers))
-                as Box<dyn Iterator<Item = Result<(Barcode, usize)>>>)
-                .peekable(),
-        }
-    }
-
-    /// Create a count merger from a single sorted reader.
-    pub fn new<T>(sorted_reader: T) -> Self
-    where
-        T: Iterator<Item = Result<(Barcode, usize)>> + 'static,
-    {
-        Self {
-            merged_reader: (Box::new(sorted_reader)
-                as Box<dyn Iterator<Item = Result<(Barcode, usize)>>>)
-                .peekable(),
-        }
-    }
-}
-
-// It would be nice to use Itertools::chunk_by but the fact that we get a stream
-// of Result makes this rather unwieldly without consuming the entire iterator
-// using process_results. This is essentially a hand-rolled version of that
-// operation, but that handles Result in a straightforward fashion, assuming that
-// we want to terminate promptly on any error.
-impl Iterator for MergeSortedCounts {
-    type Item = Result<(Barcode, usize)>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        // Get the first item in the next group.
-        let (barcode, mut count) = match self.merged_reader.next() {
-            None => {
-                // End of iteration.
-                return None;
-            }
-            Some(Err(err)) => {
-                // Encountered an error.
-                return Some(Err(err));
-            }
-            Some(Ok(item)) => item,
-        };
-
-        // Consume items as long as they match the current barcode, or are errors.
-        while let Some(next_result) = self.merged_reader.next_if(|next_result| match next_result {
-            Ok((next_barcode, _)) => *next_barcode == barcode,
-            Err(_) => true,
-        }) {
-            match next_result {
-                Err(err) => {
-                    return Some(Err(err));
-                }
-                Ok((_, next_count)) => {
-                    count += next_count;
-                }
-            }
-        }
-
-        Some(Ok((barcode, count)))
-    }
-}
-
-martian_filetype!(BarcodeIndexFile, "bi");
+/// Martian file type for a binary barcode index.
 pub type BarcodesFormat = BinaryFormat<BarcodeIndexFile, Vec<Barcode>>;
 
 /// On-disk representation of the BarcodeIndex.
@@ -450,6 +306,7 @@ impl BarcodeIndex {
 
 /// Data structure returned after construction of BarcodeIndex.
 /// Includes the total number of barcodes in the index.
+#[expect(missing_docs)]
 #[derive(Clone, Serialize, Deserialize, MartianStruct)]
 pub struct BarcodeIndexOutput {
     pub index: BarcodeIndexFormat,
@@ -459,8 +316,8 @@ pub struct BarcodeIndexOutput {
 impl BarcodeIndexOutput {
     /// Hardlink or copy this output into a new path.
     pub fn hardlink_or_copy(&self, path: &Path) -> Result<Self> {
-        let path: BarcodesFormat = path.into();
-        hardlink_with_fallback(&self.index, &path)?;
+        let path = BarcodesFormat::from(path);
+        hard_link_file(self.index.as_ref(), &path)?;
         Ok(Self {
             index: BarcodeIndexFormat(path),
             num_barcodes: self.num_barcodes,
@@ -472,6 +329,7 @@ impl BarcodeIndexOutput {
 mod tests {
     use super::*;
     use barcode::BcSeq;
+    use metric::Histogram;
     use same_file::is_same_file;
 
     fn bc(seq: &[u8]) -> Barcode {

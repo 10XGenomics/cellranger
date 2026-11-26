@@ -1,6 +1,7 @@
 #
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
+"""Parse and represent V(D)J reference sequences and annotations."""
 
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ class VDJReferenceConstructionError(Exception):
 
 
 class VdjAnnotationFeature(NamedTuple):
+    """A single annotated V(D)J reference segment."""
+
     feature_id: int
     record_id: bytes
     display_name: bytes
@@ -35,6 +38,8 @@ class VdjAnnotationFeature(NamedTuple):
 
 
 class GtfEntry(NamedTuple):
+    """A single parsed row of a GTF file."""
+
     chrom: str
     source: str
     feature: str
@@ -76,14 +81,16 @@ ENSEMBL_VDJ_BIOTYPES = {
 }
 
 
-def get_vdj_reference_fasta(reference_path):
+def get_vdj_reference_fasta(reference_path):  # noqa: ANN001, ANN201
+    """Return the path to the V(D)J reference FASTA, or `/dev/null` if no reference is given."""
     if reference_path is not None:
         return os.path.join(reference_path, vdj_constants.REFERENCE_FASTA_PATH)
     else:
         return "/dev/null"
 
 
-def infer_ensembl_vdj_feature_type(feature, biotype):
+def infer_ensembl_vdj_feature_type(feature, biotype):  # noqa: ANN001, ANN201
+    """Map an ENSEMBL GTF feature and biotype to a V(D)J region type, or None if not a V(D)J feature."""
     if feature == ENSEMBL_FIVE_PRIME_UTR_FEATURE:
         return "5'UTR"
 
@@ -104,6 +111,7 @@ def infer_ensembl_vdj_feature_type(feature, biotype):
 
 
 def standardize_ensembl_gene_name(gene_name: str) -> str | None:
+    """Uppercase an ENSEMBL gene name and rename TCR-* genes to the standard TR* form."""
     if gene_name is None:
         return gene_name
 
@@ -115,29 +123,33 @@ def standardize_ensembl_gene_name(gene_name: str) -> str | None:
     return gene_name
 
 
-def infer_ensembl_vdj_chain_type(gene_name):
+def infer_ensembl_vdj_chain_type(gene_name):  # noqa: ANN001, ANN201
     """Infer e.g., TR or IG from the ensembl gene name."""
     return bytes(gene_name[0:2], "utf-8")
 
 
-def infer_ensembl_vdj_chain(gene_name):
+def infer_ensembl_vdj_chain(gene_name):  # noqa: ANN001, ANN201
     """Infer e.g., TRA or IGH from the ensembl gene name."""
     return gene_name[0:3]
 
 
-def infer_ensembl_isotype(gene_name):
+def infer_ensembl_isotype(gene_name):  # noqa: ANN001, ANN201
     """Infer e.g., E from IGHE."""
     if len(gene_name) <= 3:
         return None
     return gene_name[3:]
 
 
-def get_duplicate_feature_key(f):
+def get_duplicate_feature_key(f):  # noqa: ANN001, ANN201
     return (f.display_name, f.region_type, f.sequence, f.chain_type, f.chain, f.isotype)
 
 
-def build_reference_fasta_from_fasta(
-    fasta_path, reference_path, reference_name, ref_version, mkref_version
+def build_reference_fasta_from_fasta(  # noqa: ANN201
+    fasta_path,  # noqa: ANN001
+    reference_path,  # noqa: ANN001
+    reference_name,  # noqa: ANN001
+    ref_version,  # noqa: ANN001
+    mkref_version,  # noqa: ANN001
 ):
     """Create cellranger-compatible vdj reference files from a.
 
@@ -156,20 +168,20 @@ def build_reference_fasta_from_fasta(
 
             # Enforce unique feature IDs
             if feat.feature_id in seen_ids:
-                raise VDJReferenceConstructionError(
+                raise VDJReferenceConstructionError(  # noqa: TRY003
                     f"Duplicate feature ID found in input FASTA: {feat.feature_id}."
                 )
             # Sanity check values
             if b" " in feat.region_type:
-                raise VDJReferenceConstructionError(
+                raise VDJReferenceConstructionError(  # noqa: TRY003
                     f'Spaces not allowed in region type: "{feat.region_type}"'
                 )
             if b" " in feat.gene_name:
-                raise VDJReferenceConstructionError(
+                raise VDJReferenceConstructionError(  # noqa: TRY003
                     f'Spaces not allowed in gene name: "{feat.gene_name}"'
                 )
             if b" " in feat.record_id:
-                raise VDJReferenceConstructionError(
+                raise VDJReferenceConstructionError(  # noqa: TRY003
                     f'Spaces not allowed in record ID: "{feat.record_id}"'
                 )
 
@@ -221,7 +233,7 @@ def build_reference_fasta_from_fasta(
     print("...done.\n")
 
     if len(seen_features) == 0:
-        raise VDJReferenceConstructionError(
+        raise VDJReferenceConstructionError(  # noqa: TRY003
             "An empty constant regions file was "
             "generated/detected for your custom species. "
             "Please check if there are hits to the IMGT database "
@@ -263,7 +275,7 @@ def make_display_name(gene_name: str | None, allele_name: str | None) -> str | N
         return gene_name + "*" + allele_name
 
 
-def convert_vdj_feature_to_fasta_entry(feature):
+def convert_vdj_feature_to_fasta_entry(feature):  # noqa: ANN001, ANN201
     """Generate a fasta entry from a VdjAnnotationFeature."""
     fasta_fields = [getattr(feature, f) for f in REF_FASTA_FIELDS]
     aux_fields = [getattr(feature, f) for f in REF_FASTA_AUX_FIELDS]
@@ -282,7 +294,7 @@ def parse_fasta_entry(header: bytes, sequence: bytes) -> VdjAnnotationFeature:
 
     # Check the header
     if len(words) != 2:
-        raise VDJReferenceConstructionError(
+        raise VDJReferenceConstructionError(  # noqa: TRY003
             f'Expected two strings separated by a space in FASTA header. Found "{header}"'
         )
 
@@ -311,33 +323,33 @@ def parse_fasta_entry(header: bytes, sequence: bytes) -> VdjAnnotationFeature:
         )
 
     fields = {}
-    fields.update(dict(zip(REF_FASTA_FIELDS, values1)))
-    fields.update(dict(zip(REF_FASTA_AUX_FIELDS, values2)))
+    fields.update(dict(zip(REF_FASTA_FIELDS, values1, strict=False)))
+    fields.update(dict(zip(REF_FASTA_AUX_FIELDS, values2, strict=False)))
 
     # Validate the feature ID
     feature_id = fields.pop("feature_id")
     try:
         feature_id = int(feature_id)
         if feature_id < 1:
-            raise ValueError()
-    except ValueError:
-        raise VDJReferenceConstructionError(
+            raise ValueError()  # noqa: TRY301
+    except ValueError as exc:
+        raise VDJReferenceConstructionError(  # noqa: TRY003
             f'The feature ID must be an integer greater than 0. Found: "{feature_id!s}"'
-        )
+        ) from exc
     fields["sequence"] = sequence
 
     return VdjAnnotationFeature(feature_id=feature_id, **fields)
 
 
-def get_feature_id_from_aligned_ref_name(ref_name):
+def get_feature_id_from_aligned_ref_name(ref_name):  # noqa: ANN001, ANN201
     """Parse an aligned ref name (i.e. from a BAM file)."""
     # There should only be 1 word, but split just in case
     words = ref_name.split(" ")
-    fields = dict(zip(REF_FASTA_FIELDS, words[0].split("|")))
+    fields = dict(zip(REF_FASTA_FIELDS, words[0].split("|"), strict=False))
     return int(fields["feature_id"])
 
 
-def get_vdj_feature_iter(reference_path):
+def get_vdj_feature_iter(reference_path):  # noqa: ANN001, ANN201
     """Yield vdj features from a vdj reference fasta file."""
     if reference_path is None:
         return
@@ -348,6 +360,8 @@ def get_vdj_feature_iter(reference_path):
 
 
 class VdjAnnotationFeatureDict(TypedDict):
+    """Dict representation of a `VdjAnnotationFeature`, keyed by feature ID."""
+
     display_name: bytes
     feature_id: int
     chain: bytes | None
@@ -373,7 +387,7 @@ def convert_dict_to_vdj_feature(
     return reference.get_feature_by_id(d["feature_id"])
 
 
-def create_dummy_feature(display_name, region_type, sequence):
+def create_dummy_feature(display_name, region_type, sequence):  # noqa: ANN001, ANN201
     """Create a "feature" that does not correspond to an actual reference segment."""
     display_name = ensure_binary(display_name)
     region_type = ensure_binary(region_type)
@@ -394,16 +408,17 @@ def create_dummy_feature(display_name, region_type, sequence):
 unannotated_feature = create_dummy_feature(b"UNANNOTATED", b"UNANNOTATED", None)
 
 
-class VdjReference:
+class VdjReference:  # pylint: disable=too-few-public-methods
     """Represents a set of V(D)J reference sequences."""
 
-    def __init__(self, reference_path):
+    def __init__(self, reference_path):  # noqa: ANN001, ANN204
         self.features: dict[int, VdjAnnotationFeature] = {}
 
         for feature in get_vdj_feature_iter(reference_path):
             self.features[feature.feature_id] = feature
 
     def get_feature_by_id(self, feature_id: int) -> VdjAnnotationFeature:
+        """Return the feature with the given ID, or the dummy unannotated feature for ID 0."""
         if feature_id == 0:
             return unannotated_feature
         else:

@@ -1,5 +1,4 @@
 //! cr_vdj
-#![deny(missing_docs)]
 
 use anyhow::Result;
 use docopt::Docopt;
@@ -34,29 +33,31 @@ fn main() -> Result<()> {
         .unwrap_or_else(|e| e.exit());
 
     let (stage_registry, mro_registry) = martian_stages![
-        cr_vdj::copy_vdj_reference::CopyVdjReference,
-        cr_vdj::summarize_vdj_filters::SummarizeVdjFilters,
-        cr_vdj::create_barcode_csv::CreateBarcodeCsv,
-        cr_vdj::make_vdj_plots::MakeVdjPlots,
+        cr_vdj::CopyVdjReference,
+        cr_vdj::SummarizeVdjFilters,
+        cr_vdj::SummarizeInsertPriming,
+        cr_vdj::CreateBarcodeCsv,
+        cr_vdj::MakeVdjPlots,
         clonotype_assigner::Assigner,
-        clonotype_assigner::write_clonotype_outs::WriteClonotypeOuts,
-        clonotype_assigner::fill_clonotype_info::FillClonotypeInfo,
-        clonotype_assigner::handle_no_clonotyping::HandleNoClonotyping,
-        clonotype_assigner::write_concat_ref_outs::WriteConcatRefOuts,
-        clonotype_assigner::write_consensus_bam::WriteConsensusBam,
-        clonotype_assigner::write_consensus_txt::WriteConsensusTxt,
+        clonotype_assigner::WriteClonotypeOuts,
+        clonotype_assigner::FillClonotypeInfo,
+        clonotype_assigner::HandleNoClonotyping,
+        clonotype_assigner::WriteConcatRefOuts,
+        clonotype_assigner::WriteConsensusBam,
+        clonotype_assigner::WriteConsensusTxt,
         vdj_asm_asm::Assembly,
-        vdj_asm_asm::asm_call_cells::AsmCallCells,
-        vdj_asm_asm::make_exact_clonotypes::MakeExactClonotypes,
-        vdj_asm_asm::filter_exact_clonotypes::FilterExactClonotypes,
-        vdj_asm_asm::airrfilter::AirrFilter,
-        vdj_asm_asm::write_contig_outs::WriteContigOuts,
-        vdj_asm_asm::filter_sample_specific::FilterSampleSpecific,
-        vdj_asm_asm::make_filter_switch::MakeFilterSwitch,
-        vdj_asm_asm::merge_per_sample_annotations::MergePerSampleAnnotations,
-        vdj_asm_asm::write_ann_csv::WriteAnnCsv,
-        vdj_asm_asm::subset_assembly_outs::SubsetAssemblyOuts,
-        vdj_asm_asm::asm_metrics::AsmMetrics,
+        vdj_asm_asm::SplitContigBam,
+        vdj_asm_asm::AsmCallCells,
+        vdj_asm_asm::MakeExactClonotypes,
+        vdj_asm_asm::FilterExactClonotypes,
+        vdj_asm_asm::AirrFilter,
+        vdj_asm_asm::WriteContigOuts,
+        vdj_asm_asm::FilterSampleSpecific,
+        vdj_asm_asm::MakeFilterSwitch,
+        vdj_asm_asm::MergePerSampleAnnotations,
+        vdj_asm_asm::WriteAnnCsv,
+        vdj_asm_asm::SubsetAssemblyOuts,
+        vdj_asm_asm::AsmMetrics,
     ];
 
     if args.cmd_martian {

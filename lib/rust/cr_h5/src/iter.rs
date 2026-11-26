@@ -1,7 +1,6 @@
 //! A generalized approach for streaming 1D data from HDF5 using chunked reads.
 //!
 //! Variants are provided for doing the reading synchronously or using a thread.
-#![deny(missing_docs)]
 
 use anyhow::Result;
 use hdf5::{Dataset, H5Type};
@@ -26,6 +25,19 @@ impl<T: H5Type> H5Buffer<T> {
     }
 }
 
+/// Return the buffer size to use for chunked reads of `dataset`, at least `requested` elements.
+///
+/// Some HDF5 files (e.g. produced by external tools) store a dataset as a
+/// single chunk spanning most or all of its length. HDF5's chunk cache
+/// defaults to 1 MiB, far smaller than such a chunk, so reading it in small
+/// slices forces the entire chunk to be decompressed from scratch on every
+/// read. Sizing the read buffer to cover at least one on-disk chunk ensures
+/// each chunk is decompressed only once.
+pub fn streaming_buf_size(dataset: &Dataset, requested: usize) -> usize {
+    let chunk_elems: usize = dataset.chunk().map_or(0, |c| c.iter().product());
+    requested.max(chunk_elems)
+}
+
 /// A chunked-loading iterator over a single HDF5 dataset.
 pub struct H5Iterator<T: H5Type> {
     buf: Option<H5Buffer<T>>,
@@ -41,8 +53,10 @@ pub struct H5Iterator<T: H5Type> {
 }
 
 impl<T: H5Type> H5Iterator<T> {
-    /// Create an iterator over the provided dataset, loading chunk_size elements at a time.
+    /// Create an iterator over the provided dataset, loading chunk_size elements
+    /// (or the dataset's on-disk chunk size, whichever is larger) at a time.
     pub fn new(dataset: Dataset, chunk_size: usize) -> Self {
+        let chunk_size = streaming_buf_size(&dataset, chunk_size);
         let size = dataset.size();
         Self {
             buf: None,
@@ -147,7 +161,10 @@ pub struct ThreadedH5Iterator<T: H5Type + Send> {
 }
 
 impl<T: H5Type + Send> ThreadedH5Iterator<T> {
+    /// Create an iterator over the provided dataset, loading chunk_size elements
+    /// (or the dataset's on-disk chunk size, whichever is larger) at a time.
     pub fn new(dataset: Dataset, chunk_size: usize, max_chunks: usize) -> Self {
+        let chunk_size = streaming_buf_size(&dataset, chunk_size);
         let size = dataset.size();
         Self {
             dataset,
@@ -218,6 +235,7 @@ impl<T: H5Type + Clone + Send> Iterator for ThreadedH5Iterator<T> {
 mod test {
     use super::*;
     use hdf5::File;
+    use itertools::Itertools;
     use std::path::Path;
 
     #[test]
@@ -227,7 +245,7 @@ mod test {
         let file = File::open(path)?;
 
         let items: Vec<_> =
-            H5Iterator::<u64>::new(file.dataset("barcode_idx")?, 1024).collect::<Result<_>>()?;
+            H5Iterator::<u64>::new(file.dataset("barcode_idx")?, 1024).try_collect()?;
 
         assert_eq!(items.len(), 4303635);
 
@@ -243,8 +261,8 @@ mod test {
 
         let file = File::open(path)?;
 
-        let items: Vec<_> = ThreadedH5Iterator::<u64>::new(file.dataset("barcode_idx")?, 1024, 1)
-            .collect::<Result<_>>()?;
+        let items: Vec<_> =
+            ThreadedH5Iterator::<u64>::new(file.dataset("barcode_idx")?, 1024, 1).try_collect()?;
 
         assert_eq!(items.len(), 4303635);
 

@@ -16,7 +16,6 @@
 //! In the above diagram,
 //! - `Length` is an unsigned 32 bit integer stored in **Big endian** order.
 //! - If there are multiple messages, they are stored consecutively following the same format.
-#![expect(missing_docs)]
 
 use crate::types::{Clonotype, EncloneOutputs};
 use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
@@ -50,12 +49,14 @@ pub struct ProtoWriter<W: Write> {
 }
 
 impl<W: Write> ProtoWriter<W> {
+    /// Create a new ProtoWriter wrapping the given writer.
     pub fn with_writer(writer: W) -> Self {
         ProtoWriter {
             encode_buffer: Vec::with_capacity(BUFFER_CAPACITY),
             writer,
         }
     }
+
     /// Writes a single message in length delimited format. Returns the total number
     /// of bytes written
     pub fn encode_and_write<M>(&mut self, message: M) -> Result<usize, Error>
@@ -86,6 +87,7 @@ pub struct ProtoReader<R: Read> {
 }
 
 impl<R: Read> ProtoReader<R> {
+    /// Create a new ProtoReader wrapping the given reader.
     pub fn from_reader(reader: R) -> Self {
         ProtoReader {
             decode_buffer: Vec::with_capacity(BUFFER_CAPACITY),
@@ -108,12 +110,15 @@ impl<R: Read> ProtoReader<R> {
         }
         Ok(())
     }
-    // Skip a message from the underlying reader
+
+    /// Skip a message from the underlying reader.
     pub fn skip(&mut self) -> Result<(), Error> {
         self.read_exact(4)?;
         let decoded_len = self.decode_buffer.as_slice().read_u32::<BigEndian>()?;
         self.read_exact(decoded_len as usize)
     }
+
+    /// Read and decode a message from the underlying reader.
     pub fn read_and_decode<M>(&mut self) -> Result<M, Error>
     where
         M: Message + Default,
@@ -158,7 +163,7 @@ impl<R: Read> ProtoReader<R> {
 ///     +------------+----------------------------------------+
 /// ```
 /// The newlines are only showed for illustration
-pub fn write_proto(enclone_outputs: EncloneOutputs, path: impl AsRef<Path>) -> Result<(), Error> {
+pub fn write_proto(enclone_outputs: EncloneOutputs, path: &Path) -> Result<(), Error> {
     let writer = BufWriter::new(File::create(path)?);
     let mut proto_writer = ProtoWriter::with_writer(writer);
 
@@ -181,7 +186,7 @@ pub fn write_proto(enclone_outputs: EncloneOutputs, path: impl AsRef<Path>) -> R
 /// A read that mirrors the write above. The fields until the list of clonotypes are read here.
 /// The clonotypes are assigned an empty vector.
 pub fn read_proto_until_clonotypes(
-    path: impl AsRef<Path>,
+    path: &Path,
 ) -> Result<(EncloneOutputs, ProtoReader<impl Read>), Error> {
     let reader = BufReader::new(File::open(path)?);
     let mut proto_reader = ProtoReader::from_reader(reader);
@@ -212,7 +217,7 @@ pub fn read_proto_until_clonotypes(
 
 /// A read that mirrors the write above. It is possible to stream through the
 /// clonotypes instead of loading everything into memory.
-pub fn read_proto(path: impl AsRef<Path>) -> Result<EncloneOutputs, Error> {
+pub fn read_proto(path: &Path) -> Result<EncloneOutputs, Error> {
     let (mut output, mut proto_reader) = read_proto_until_clonotypes(path)?;
     let mut clonotypes = Vec::new();
     for _ in 0..output.num_clonotypes {
@@ -230,12 +235,14 @@ pub struct ClonotypeIter<R: Read> {
 }
 
 impl ClonotypeIter<BufReader<File>> {
-    pub fn from_file(file: impl AsRef<Path>) -> Result<Self, Error> {
+    /// Create an iterator from a file path.
+    pub fn from_file(file: &Path) -> Result<Self, Error> {
         ClonotypeIter::from_reader(BufReader::new(File::open(file)?))
     }
 }
 
 impl<R: Read> ClonotypeIter<R> {
+    /// Create an iterator from a reader.
     pub fn from_reader(reader: R) -> Result<Self, Error> {
         let mut proto_reader = ProtoReader::from_reader(reader);
         // Skip version, metadata, universal reference, donor reference

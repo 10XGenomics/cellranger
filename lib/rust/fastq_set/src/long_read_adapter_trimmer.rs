@@ -1,22 +1,23 @@
 //! Identifies canonical adapter configurations in long-read sequencing data
 //! and uses flanking adapters to extract 10x library constructs.
+
 use crate::WhichRead;
-use crate::adapter_trimmer::{Adapter, AdapterTrimmer};
+use crate::adapter_trimmer::Adapter;
 use crate::adapters::AdapterKind;
 use crate::read_pair::{
     MAX_READ_HEAD, MAX_READ_LEN, MutReadPair, PushReadError, ReadHeader, ReadPair,
     ReadPairR1OnlyWrapper, ReadPairStorage, ReadPart,
 };
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow, ensure};
 use bio::alphabets::dna;
 use bytes::BytesMut;
 use fastq::{OwnedRecord, Record};
+use itertools::{Itertools, chain};
 use martian_derive::{MartianStruct, MartianType};
 use memchr::memmem;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 use std::ops::Range;
-use std::str::FromStr;
 
 const MIN_ADAPTER_LENGTH: usize = 10;
 
@@ -176,7 +177,7 @@ impl AdapterSearchStrategy {
     fn terminal_5p_adapter(&self) -> &AdapterKind {
         self.forward.first().unwrap()
     }
-    fn contains(&self, adapters: &[AdapterKind]) -> bool {
+    fn contains_valid(&self, adapters: &[AdapterKind]) -> bool {
         if adapters == self.forward {
             return true;
         }
@@ -211,53 +212,22 @@ impl AdapterSearchStrategy {
 #[derive(Clone)]
 pub struct LongReadTrimmer {
     strategy: AdapterSearchStrategy,
-    trimmers: Vec<AdapterTrimmer>,
+    /// Myers bit-parallel matchers, one per searched adapter (adapter-major order)
+    matchers: Vec<crate::bitap::BitapMatcher>,
 }
 
 impl LongReadTrimmer {
     /// Initialize a long read trimmer with the provided canonical adapter configs.
     fn new(strategy: AdapterSearchStrategy) -> Self {
-        let trimmers = strategy
-            .adapters
-            .iter()
-            .cloned()
-            .map(AdapterTrimmer::new)
-            .collect();
-        LongReadTrimmer { strategy, trimmers }
+        let matchers =
+            crate::bitap::build_matchers(&strategy.adapters, strategy.lib_config.is_directional);
+        LongReadTrimmer { strategy, matchers }
     }
 
-    fn trim_adapter_recursive(
-        read: &[u8],
-        trimmer: &AdapterTrimmer,
-        adapter_pos: &mut Vec<(AdapterKind, Range<usize>)>,
-    ) {
-        const MAX_LIMIT: usize = 100; // Max number of adapter searches in a read
-        let mut start_pos = 0;
-        let mut search_count = 0;
-
-        while search_count < MAX_LIMIT {
-            let seq = &read[start_pos..];
-            if let Some(trim_result) = trimmer.find(seq) {
-                adapter_pos.push((
-                    AdapterKind::from_str(trimmer.adapter_name()).unwrap(),
-                    Range {
-                        start: trim_result.adapter_range.start + start_pos,
-                        end: trim_result.adapter_range.end + start_pos,
-                    },
-                ));
-                start_pos += trim_result.adapter_range.end;
-                search_count += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
+    /// Run the bit-vector (Myers) matcher over `read`, returning the raw per-adapter
+    /// match list (adapter-major order) prior to the boundary-detection collapse.
     fn find_adapters(&self, read: &[u8]) -> Vec<(AdapterKind, Range<usize>)> {
-        self.trimmers.iter().fold(Vec::default(), |mut acc, t| {
-            Self::trim_adapter_recursive(read, t, &mut acc);
-            acc
-        })
+        crate::bitap::find_adapters(&self.matchers, read)
     }
 
     /// Returns the position of the rightmost match (first found from the 3' end),
@@ -275,23 +245,40 @@ impl LongReadTrimmer {
     }
 
     /// Detect canonical insert configurations in a read.
-    pub fn boundary_detection(&self, read: &[u8]) -> (Vec<InsertDefinition>, Vec<AdapterKind>) {
-        let adapters = {
-            let mut a = self.find_adapters(read);
-            a.sort_by_key(|(_, range)| range.start);
+    pub fn boundary_detection(
+        &self,
+        read: &[u8],
+    ) -> (Vec<InsertDefinition>, Vec<AdapterKind>, bool) {
+        self.collapse(read, self.find_adapters(read))
+    }
 
-            // Add a symbolic End adapter to enable extracting incomplete inserts,
-            // when sequencing does not reach the end of the construct.
-            a.insert(0, (AdapterKind::End, 0..0));
-            a.push((AdapterKind::End, read.len()..read.len()));
-            a
-        };
+    /// Collapse a raw list of adapter matches into canonical insert configurations.
+    ///
+    /// This is the downstream logic [`Self::boundary_detection`] applies to the
+    /// output of [`Self::find_adapters`], factored out so the matcher and the
+    /// collapse can be exercised independently. `adapters` is the raw (unsorted)
+    /// match list in the same adapter-major order `find_adapters` produces; the
+    /// stable sort by start position below preserves that order for equal-start ties.
+    fn collapse(
+        &self,
+        read: &[u8],
+        adapters: Vec<(AdapterKind, Range<usize>)>,
+    ) -> (Vec<InsertDefinition>, Vec<AdapterKind>, bool) {
+        // Add a symbolic End adapter to enable extracting incomplete inserts,
+        // when sequencing does not reach the end of the construct.
+        let adapters: Vec<(AdapterKind, Range<usize>)> = chain!(
+            [(AdapterKind::End, 0..0)],
+            adapters.into_iter().sorted_by_key(|(_, range)| range.start),
+            [(AdapterKind::End, read.len()..read.len())]
+        )
+        .collect();
 
+        let mut found_split_site = false;
         let configs: Vec<InsertDefinition> = adapters
             .windows(self.strategy.forward.len())
             .filter_map(|window| {
                 let adapter_kinds: Vec<AdapterKind> =
-                    window.iter().map(|(kind, _)| *kind).collect();
+                    window.iter().map(|&(kind, _)| kind).collect();
                 let orientation =
                     if self.strategy.terminal_5p_adapter() == &window.first().unwrap().0 {
                         Orientation::Forward
@@ -304,11 +291,16 @@ impl LongReadTrimmer {
                     orientation,
                 )
                 .ok()?;
-                if !self.strategy.contains(&adapter_kinds) {
+
+                let is_valid = self.strategy.contains_valid(&adapter_kinds);
+                let is_truncated = self.strategy.contains_truncated(&adapter_kinds);
+                // Discard immediately if it's completely invalid garbage
+                if !is_valid && !is_truncated {
                     return None;
                 }
 
-                let intermediate = match &self.strategy.lib_config.splitting_strategy {
+                // We know it's either valid OR a recognized truncation, so evaluate location of R1/R2 split
+                let intermediate_opt = match &self.strategy.lib_config.splitting_strategy {
                     ReadSplittingStrategy::AdapterLocated {} => {
                         let target_prefix = self.strategy.target_prefix_adapter()?;
                         window
@@ -329,7 +321,17 @@ impl LongReadTrimmer {
                     ReadSplittingStrategy::FixedOffset { offset } => {
                         boundary.infer_split_at_offset(*offset)
                     }
-                }?;
+                };
+
+                if intermediate_opt.is_some() {
+                    found_split_site = true;
+                }
+
+                // If it was not a valid construct, discard it.
+                if !is_valid {
+                    return None;
+                }
+                let intermediate = intermediate_opt?;
 
                 let mut last_adapter = window.last().unwrap().clone();
 
@@ -364,7 +366,7 @@ impl LongReadTrimmer {
 
         let raw_adapters = adapters.iter().map(|(kind, _)| *kind).collect();
 
-        (configs, raw_adapters)
+        (configs, raw_adapters, found_split_site)
     }
 
     /// Trim a single-ended ReadPair into a pseudo-R1-R2 read.
@@ -380,7 +382,7 @@ impl LongReadTrimmer {
             .get(WhichRead::R1, ReadPart::Seq)
             .ok_or_else(|| anyhow!("read has no R1 sequence"))?;
         // TODO: decide if we want to use more than the first config or not
-        let (configs, raw_adapter_config) = self.boundary_detection(seq);
+        let (configs, raw_adapter_config, found_split_site) = self.boundary_detection(seq);
         let config = configs.into_iter().next();
         let is_truncated = if let Some(config) = &config {
             config.is_truncated()
@@ -393,9 +395,7 @@ impl LongReadTrimmer {
                 ReadSplittingStrategy::AdapterLocated {} => {
                     self.strategy.contains_truncated(&raw_adapter_config)
                 }
-                ReadSplittingStrategy::FixedOffset { .. } => todo!(
-                    "Cannot infer truncated status when allow_truncated_constructs is false and the location of the R1/R2 split is inferred based on a fixed offset"
-                ),
+                ReadSplittingStrategy::FixedOffset { .. } => found_split_site,
             }
         };
         visitor.visit_trimmed_read(config.as_ref(), is_truncated);
@@ -436,22 +436,22 @@ struct BoundaryDefinition {
 
 impl BoundaryDefinition {
     fn new(first: Range<usize>, last: Range<usize>, orientation: Orientation) -> Result<Self> {
-        if last.end <= first.end {
-            bail!(
-                "Invalid adapter definition: last adapter ({}..{}) must end after first adapter ({}..{})",
-                last.start,
-                last.end,
-                first.start,
-                first.end
-            );
-        }
-        if (orientation == Orientation::Forward && first.len() < MIN_ADAPTER_LENGTH)
-            || (orientation == Orientation::Reverse && last.len() < MIN_ADAPTER_LENGTH)
-        {
-            bail!(
-                "Invalid adapter definition: Adapter sequence in gel-beads must be at least {MIN_ADAPTER_LENGTH} bases"
-            );
-        }
+        ensure!(
+            last.end > first.end,
+            "Invalid adapter definition: last adapter ({}..{}) must end after first adapter ({}..{})",
+            last.start,
+            last.end,
+            first.start,
+            first.end
+        );
+        ensure!(
+            match orientation {
+                Orientation::Forward => first.len() >= MIN_ADAPTER_LENGTH,
+                Orientation::Reverse => last.len() >= MIN_ADAPTER_LENGTH,
+            },
+            "Invalid adapter definition: Adapter sequence in gel-beads must be at least \
+             {MIN_ADAPTER_LENGTH} bases"
+        );
         Ok(BoundaryDefinition {
             first,
             last,
@@ -507,7 +507,7 @@ impl SegmentDefinition {
                     .iter()
                     .copied()
                     .rev()
-                    .collect::<Vec<_>>(),
+                    .collect(),
                 sep: None,
             }
         } else {
@@ -599,10 +599,10 @@ impl InsertDefinition {
         );
         let mut rp = MutReadPair::empty(&mut buffer).storage(ReadPairStorage::SharedBuffer);
         rp.push_read(&r1, WhichRead::R1)
-            .map_err(PushReadError::basic_id_mismatch)
+            .map_err(PushReadError::into_anyhow)
             .unwrap();
         rp.push_read(&r2, WhichRead::R2)
-            .map_err(PushReadError::basic_id_mismatch)
+            .map_err(PushReadError::into_anyhow)
             .unwrap();
         Some(rp.freeze(header_handling))
     }
@@ -714,7 +714,7 @@ mod tests {
     }
 
     fn find_configs(read: &[u8], lib_config: TrimmerConfig) -> (Vec<InsertDefinition>, String) {
-        let (configs, raw_adapters) = trimmer(lib_config).boundary_detection(read);
+        let (configs, raw_adapters, _) = trimmer(lib_config).boundary_detection(read);
         let raw_adapter_config = raw_adapters
             .iter()
             .map(|a| format!("{a}"))
@@ -1048,5 +1048,19 @@ mod tests {
             rp.get(WhichRead::R2, ReadPart::Seq).unwrap(),
             b"CCCCCGATCTCCCATATAAGAAA"
         );
+    }
+
+    #[test]
+    fn test_boundary_detection_found_intermediate_adapter_for_truncated_fixed_offset() {
+        // R1 (22 bases) found, followed by enough bases (>= offset of 4) to
+        // fully extract the barcode+UMI region, but terminal_3p (R2Rc) never
+        // appears in the read -- no config is produced (RT_FRAG doesn't
+        // allow truncated constructs), but the intermediate (fixed-offset)
+        // split point was still locatable.
+        let read = b"CTACACGACGCTCTTCCGATCT|TTCCAAAA";
+        let (configs, _, found_intermediate_adapter) =
+            trimmer(RT_FRAG).boundary_detection(&clean_read(read));
+        assert!(configs.is_empty());
+        assert!(found_intermediate_adapter);
     }
 }

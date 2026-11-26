@@ -1,7 +1,3 @@
-// TODO: fix these.
-#![expect(missing_docs)]
-#![allow(clippy::needless_range_loop)]
-
 use crate::filter_barcode_level::BarcodeCellInfo;
 use crate::filter_log::{
     AsmCellFilter, FilterLogEntry, FilterLogger, FilterSwitch, IndelErrorMode,
@@ -9,17 +5,17 @@ use crate::filter_log::{
 use crate::pack_dna::unpack_bases_80;
 use barcode::{Barcode, BcSeq};
 use debruijn::dna_string::DnaString;
-use fastq_set::sseq::{HammingIterOpt, InsertionIterOpt};
-use itertools::Itertools;
+use fastq_set::{HammingIterOpt, InsertionIterOpt};
+use itertools::{Itertools, zip_eq};
 use std::cmp::{max, min};
 use std::collections::{HashMap, HashSet};
-use vdj_asm_utils::barcode_data::ContigChimeraData;
-use vdj_asm_utils::exact_clonotyping::{BarcodeContigUMI, ProductiveContig};
+use vdj_asm_utils::{BarcodeContigUMI, ContigChimeraData, ProductiveContig};
 use vector_utils::{
     bin_member, bin_position, bin_position1_3, erase_if, lower_bound, next_diff, next_diff1_2,
     next_diff1_5, reverse_sort, unique_sort, upper_bound,
 };
 
+/// Return the barcodes deemed gel-bead indel contamination, logging each one
 pub fn whitelist_indel_filter(
     exact_contigs: HashMap<ProductiveContig, Vec<BarcodeContigUMI>>,
     mut filter_logger: Option<&mut FilterLogger>,
@@ -191,9 +187,8 @@ pub fn whitelist_indel_filter(
 // ANALYZE BRIEF BARCODE DATA
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
-// Identify productive pairs that should be untrusted based on their relationship
-// to large clones.
-
+/// Identify productive pairs that should be untrusted based on their relationship
+/// to large clones, appending untrusted barcodes/contigs to `kills`/`killsc` and logging each
 pub fn analyze_barcode_data_brief(
     d: &[BarcodeCellInfo],
     FilterSwitch {
@@ -255,8 +250,8 @@ fn junction_filters(
     // 77225.  Compare replicate 77226;
     // also matched PBMC 77223,77224 and matched splenocytes 77221,77222.
     let mut all = Vec::<([u8; 20], u16, bool, usize, usize)>::new();
-    for i in 0..d.len() {
-        for (j, jundata) in d[i].jundata.iter().enumerate() {
+    for (i, d_i) in d.iter().enumerate() {
+        for (j, jundata) in d_i.jundata.iter().enumerate() {
             // (junction segment of contig, #umis, confident, index)
             all.push((jundata.jxn_seq, jundata.umis, jundata.high_confidence, i, j));
         }
@@ -420,10 +415,8 @@ fn chimeric_filters(
     // contigs.  If one has collective support at least 100 times greater than another, then
     // untrust the weaker contigs.
     const CHIM_RATIO: usize = 100;
-    let mut all_chimdata = d
-        .iter()
-        .flat_map(|bc| bc.chimdata.clone())
-        .collect::<Vec<ContigChimeraData>>();
+    let mut all_chimdata: Vec<ContigChimeraData> =
+        d.iter().flat_map(|bc| bc.chimdata.clone()).collect();
     all_chimdata.sort();
     let mut i = 0;
     while i < all_chimdata.len() {
@@ -435,16 +428,16 @@ fn chimeric_filters(
             j += 1;
         };
         let mut vu = Vec::<(usize, usize)>::new();
-        for k in i..j {
-            vu.push((all_chimdata[k].v_ref_id, all_chimdata[k].umi_count));
+        for all_chimdata_x in &all_chimdata[i..j] {
+            vu.push((all_chimdata_x.v_ref_id, all_chimdata_x.umi_count));
         }
         let mut uv = Vec::<(usize, usize)>::new();
         let mut r = 0;
         while r < vu.len() {
             let s = next_diff1_2(&vu, r);
             let mut numi = 0;
-            for m in r..s {
-                numi += vu[m].1;
+            for vu_x in &vu[r..s] {
+                numi += vu_x.1;
             }
             uv.push((numi, vu[r].0));
             r = s;
@@ -491,14 +484,14 @@ fn common_clone_filters(
 ) {
     // Find two-chain productive pairs and their frequency.
     let mut pairs = Vec::<([u8; 20], [u8; 20])>::new();
-    for i in 0..d.len() {
-        if d[i].jundata.len() != 2 || !(d[i].paired && d[i].now_a_cell) {
+    for d_x in d {
+        if d_x.jundata.len() != 2 || !(d_x.paired && d_x.now_a_cell) {
             continue;
         }
-        if d[i].jundata[0].jxn_seq <= d[i].jundata[1].jxn_seq {
-            pairs.push((d[i].jundata[0].jxn_seq, d[i].jundata[1].jxn_seq));
+        if d_x.jundata[0].jxn_seq <= d_x.jundata[1].jxn_seq {
+            pairs.push((d_x.jundata[0].jxn_seq, d_x.jundata[1].jxn_seq));
         } else {
-            pairs.push((d[i].jundata[1].jxn_seq, d[i].jundata[0].jxn_seq));
+            pairs.push((d_x.jundata[1].jxn_seq, d_x.jundata[0].jxn_seq));
         }
     }
     pairs.sort_unstable();
@@ -535,8 +528,8 @@ fn common_clone_filters(
             }
             j += 1;
         }
-        for k in i..j - 1 {
-            to_delete[k] = true;
+        for to_delete_x in &mut to_delete[i..j - 1] {
+            *to_delete_x = true;
         }
         i = j;
     }
@@ -544,20 +537,19 @@ fn common_clone_filters(
     // Make list of the junction segments for the case where there are two or more
     // confident contigs.
     let mut bigs = Vec::<Vec<[u8; 20]>>::new();
-    for i in 0..d.len() {
-        let x = &d[i];
-        let mut jundata = x.jundata.clone();
+    for d_x in d {
+        let mut jundata = d_x.jundata.clone();
         let mut to_delete = vec![false; jundata.len()];
-        for i in 0..jundata.len() {
-            if !jundata[i].high_confidence {
-                to_delete[i] = true;
+        for (jundata_x, to_delete_x) in zip_eq(&jundata, &mut to_delete) {
+            if !jundata_x.high_confidence {
+                *to_delete_x = true;
             }
         }
         erase_if(&mut jundata, &to_delete);
         if jundata.len() >= 2 {
             let mut big = Vec::<[u8; 20]>::new();
-            for i in 0..jundata.len() {
-                big.push(jundata[i].jxn_seq);
+            for jundata_x in &jundata {
+                big.push(jundata_x.jxn_seq);
             }
             big.sort_unstable();
             bigs.push(big);
@@ -569,15 +561,14 @@ fn common_clone_filters(
     const MIN_RATIO: i32 = 10;
     const MIN_RATIO_BIG: i32 = 50;
     const ALLOWED_DIFFS: i32 = 10;
-    for i in 0..d.len() {
+    for d_x in d {
         // Remove the low-confidence contigs.  Ignore after that if only one contig is left.
 
-        let x = &d[i];
-        let mut jundata = x.jundata.clone();
+        let mut jundata = d_x.jundata.clone();
         let mut to_delete = vec![false; jundata.len()];
-        for i in 0..jundata.len() {
-            if !jundata[i].high_confidence {
-                to_delete[i] = true;
+        for (jundata_x, to_delete_x) in zip_eq(&jundata, &mut to_delete) {
+            if !jundata_x.high_confidence {
+                *to_delete_x = true;
             }
         }
         erase_if(&mut jundata, &to_delete);
@@ -590,8 +581,8 @@ fn common_clone_filters(
 
         if jundata.len() >= 2 {
             let mut big = Vec::<[u8; 20]>::new();
-            for i in 0..jundata.len() {
-                big.push(jundata[i].jxn_seq);
+            for jundata_x in &jundata {
+                big.push(jundata_x.jxn_seq);
             }
             big.sort_unstable();
             let low = lower_bound(&bigs, &big);
@@ -599,8 +590,8 @@ fn common_clone_filters(
             let mut max_freq = 0_i32;
             let mut best_l = -1_i32;
             let mut best_j = -1_i32;
-            for j in 0..jundata.len() {
-                let l = bin_position1_3(&u, &jundata[j].jxn_seq);
+            for (j, jundata_x) in jundata.iter().enumerate() {
+                let l = bin_position1_3(&u, &jundata_x.jxn_seq);
                 if l >= 0 && u[l as usize].1 > max_freq {
                     max_freq = u[l as usize].1;
                     best_l = l;
@@ -630,17 +621,17 @@ fn common_clone_filters(
                     }
                 }
                 if !protected {
-                    for j in 0..x.jundata.len() {
-                        if x.jundata[j].high_confidence {
-                            println!("{}: contig {}", x.barcode, j + 1);
+                    for j in 0..d_x.jundata.len() {
+                        if d_x.jundata[j].high_confidence {
+                            println!("{}: contig {}", d_x.barcode, j + 1);
                         }
-                        killsc.push(format!("{}_contig_{}", x.barcode, j + 1));
+                        killsc.push(format!("{}_contig_{}", d_x.barcode, j + 1));
                     }
-                    kills.push(x.barcode.clone());
-                    println!("{}", x.barcode);
+                    kills.push(d_x.barcode.clone());
+                    println!("{}", d_x.barcode);
                     if let Some(ref mut logger) = *filter_logger {
                         logger.log(&FilterLogEntry::cell_calling(
-                            x.barcode.clone(),
+                            d_x.barcode.clone(),
                             AsmCellFilter::CommonCloneShadow {
                                 multiplicity: mult as usize,
                                 max_multiplicity: max_freq as usize,
@@ -671,8 +662,8 @@ fn common_clone_filters(
             continue;
         }
         let (mut max_alt_freq, mut min_alt_freq) = (0_i32, 1000000000_i32);
-        for j in 0..2 {
-            let l = bin_position1_3(&u, &jundata[j].jxn_seq);
+        for jundata_x in &jundata[0..2] {
+            let l = bin_position1_3(&u, &jundata_x.jxn_seq);
             if l >= 0 {
                 max_alt_freq = max(max_alt_freq, u[l as usize].1);
                 min_alt_freq = min(min_alt_freq, u[l as usize].1);
@@ -683,16 +674,16 @@ fn common_clone_filters(
         // floats into a GEM.
 
         if max_alt_freq >= MIN_RATIO * max(1, freq) && min_umis == 1 {
-            for j in 0..x.jundata.len() {
-                if x.jundata[j].umis <= 1 && x.jundata[j].high_confidence {
-                    println!("{}: contig {}", x.barcode, j + 1);
-                    killsc.push(format!("{}_contig_{}", x.barcode, j + 1));
+            for j in 0..d_x.jundata.len() {
+                if d_x.jundata[j].umis <= 1 && d_x.jundata[j].high_confidence {
+                    println!("{}: contig {}", d_x.barcode, j + 1);
+                    killsc.push(format!("{}_contig_{}", d_x.barcode, j + 1));
                 }
             }
-            kills.push(x.barcode.clone());
+            kills.push(d_x.barcode.clone());
             if let Some(logger) = filter_logger {
                 logger.log(&FilterLogEntry::cell_calling(
-                    x.barcode.clone(),
+                    d_x.barcode.clone(),
                     AsmCellFilter::CommonCloneShadowSingleUmi {
                         multiplicity: freq as usize,
                         max_multiplicity: max_alt_freq as usize,
@@ -701,7 +692,7 @@ fn common_clone_filters(
                     },
                 ));
             }
-            println!("{}", x.barcode);
+            println!("{}", d_x.barcode);
         }
     }
 }
@@ -710,7 +701,6 @@ fn common_clone_filters(
 mod tests {
     use super::*;
     use std::str::FromStr;
-    use vdj_asm_utils::exact_clonotyping::ProductiveContig;
     use vdj_types::VdjChain;
 
     fn generate_data(

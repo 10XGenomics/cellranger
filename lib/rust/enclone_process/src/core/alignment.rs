@@ -4,7 +4,6 @@
 // Licensed under the MIT license (http://opensource.org/licenses/MIT)
 // This file may not be copied, modified, or distributed
 // except according to those terms.
-#![deny(missing_docs)]
 
 use bio::alignment::pairwise::{MIN_SCORE, MatchFunc, MatchParams, Scoring};
 use bio::alignment::{Alignment, AlignmentMode, AlignmentOperation};
@@ -12,33 +11,16 @@ use bio::utils::TextSlice;
 use std::cmp::max;
 
 /// Create new Scoring instance with given gap open, gap extend penalties
-/// match and mismatch scores. The clip penalties are set to `MIN_SCORE` by default
+/// match and mismatch scores. The clip penalties are set to `MIN_SCORE` by default.
+/// `gap_open` and `gap_extend` are unused by `custom_with_gap_fns` and are set to `MIN_SCORE`.
 ///
 /// # Arguments
 ///
-/// * `gap_open` - the score for opening a gap (should not be positive)
-/// * `gap_extend` - the score for extending a gap (should not be positive)
 /// * `match_score` - the score for a match
 /// * `mismatch_score` - the score for a mismatch
-pub fn scoring_from_scores(
-    gap_open: i32,
-    gap_extend: i32,
-    match_score: i32,
-    mismatch_score: i32,
-) -> Scoring<MatchParams> {
-    assert!(gap_open <= 0, "gap_open can't be positive");
-    assert!(gap_extend <= 0, "gap_extend can't be positive");
-
-    Scoring {
-        gap_open,
-        gap_extend,
-        match_fn: MatchParams::new(match_score, mismatch_score),
-        match_scores: Some((match_score, mismatch_score)),
-        xclip_prefix: MIN_SCORE,
-        xclip_suffix: MIN_SCORE,
-        yclip_prefix: MIN_SCORE,
-        yclip_suffix: MIN_SCORE,
-    }
+pub fn scoring_from_scores(match_score: i32, mismatch_score: i32) -> Scoring<MatchParams> {
+    // `gap_open` and `gap_extend` are unused by `custom_with_gap_fns`.
+    Scoring::from_scores(MIN_SCORE, MIN_SCORE, match_score, mismatch_score)
 }
 
 /// A generalized Smith-Waterman aligner.
@@ -80,7 +62,7 @@ pub fn scoring_from_scores(
 /// `traceback` - see [`bio::alignment::pairwise::TracebackCell`](struct.TracebackCell.html)
 ///
 /// `scoring` - see [`bio::alignment::pairwise::Scoring`](struct.Scoring.html)
-#[allow(non_snake_case)]
+#[expect(non_snake_case)]
 pub struct Aligner<F: MatchFunc> {
     I: [Vec<i32>; 2],
     D: [Vec<i32>; 2],
@@ -117,8 +99,6 @@ impl<F: MatchFunc> Aligner<F> {
     /// * `n` - the expected size of y
     /// * `scoring` - the scoring struct
     pub fn with_capacity_and_scoring(m: usize, n: usize, scoring: Scoring<F>) -> Self {
-        assert!(scoring.gap_open <= 0, "gap_open can't be positive");
-        assert!(scoring.gap_extend <= 0, "gap_extend can't be positive");
         assert!(
             scoring.xclip_prefix <= 0,
             "Clipping penalty (x prefix) can't be positive"
@@ -150,23 +130,15 @@ impl<F: MatchFunc> Aligner<F> {
 
     /// Modified version of the core function that allows gap open and gap extend penalties to
     /// be specified as a function of the position the second sequence y.  These functions are
-    /// one-based and specified as vectors that have y.len() + 1 elements.  In this form of the
-    /// function, the values of gap_open and gap_extend are ignored.
+    /// one-based and specified as vectors that have y.len() + 1 elements.
     ///
-    /// The code for this is a copy of the custom function, with each instance of gap_open and
-    /// gap_extend replaced by a function reference.
+    /// The code for this is a copy of the custom function, with gap_open and gap_extend replaced
+    /// by a function.
     ///
     /// It would be more appealing to provide equivalent functionality using bona fide functions
     /// (allowing for closures), but it is not clear how to do this without breaking existing
     /// functionality and possibly impacting performance in the case where the gap penalties
     /// are not functions.
-    ///
-    /// # Arguments
-    ///
-    /// * `x` - Textslice
-    /// * `y` - Textslice
-    /// * `gap_open_fn` - [i32]
-    /// * `gap_extend_fn` - [i32]
     pub fn custom_with_gap_fns(
         &mut self,
         x: TextSlice<'_>,
@@ -209,12 +181,12 @@ impl<F: MatchFunc> Aligner<F> {
                 let mut tb = TracebackCell::new();
                 tb.set_all(TB_START);
                 if i == 1 {
-                    self.I[k][i] = gap_open_fn[j] + gap_extend_fn[j];
+                    self.I[k][i] = gap_open_fn[j];
                     tb.set_i_bits(TB_START);
                 } else {
                     // Insert all i characters
-                    let i_score = gap_open_fn[j] + gap_extend_fn[j] * (i as i32);
-                    let c_score = self.scoring.xclip_prefix + gap_open_fn[j] + gap_extend_fn[j]; // Clip then insert
+                    let i_score = gap_open_fn[j] + gap_extend_fn[j] * (i as i32 - 1);
+                    let c_score = self.scoring.xclip_prefix + gap_open_fn[j]; // Clip then insert
                     if i_score > c_score {
                         self.I[k][i] = i_score;
                         tb.set_i_bits(TB_INS);
@@ -267,12 +239,12 @@ impl<F: MatchFunc> Aligner<F> {
                 self.I[curr][0] = MIN_SCORE;
 
                 if j == 1 {
-                    self.D[curr][0] = gap_open_fn[j] + gap_extend_fn[j];
+                    self.D[curr][0] = gap_open_fn[j];
                     tb.set_d_bits(TB_START);
                 } else {
                     // Delete all j characters
-                    let d_score = gap_open_fn[j] + gap_extend_fn[j] * (j as i32);
-                    let c_score = self.scoring.yclip_prefix + gap_open_fn[j] + gap_extend_fn[j];
+                    let d_score = gap_open_fn[j] + gap_extend_fn[j] * (j as i32 - 1);
+                    let c_score = self.scoring.yclip_prefix + gap_open_fn[j];
                     if d_score > c_score {
                         self.D[curr][0] = d_score;
                         tb.set_d_bits(TB_DEL);
@@ -310,7 +282,7 @@ impl<F: MatchFunc> Aligner<F> {
             let xclip_score = self.scoring.xclip_prefix
                 + max(
                     self.scoring.yclip_prefix,
-                    gap_open_fn[j] + gap_extend_fn[j] * (j as i32),
+                    gap_open_fn[j] + gap_extend_fn[j] * (j as i32 - 1),
                 );
             for i in 1..m + 1 {
                 let p = x[i - 1];
@@ -319,7 +291,7 @@ impl<F: MatchFunc> Aligner<F> {
                 let m_score = self.S[prev][i - 1] + self.scoring.match_fn.score(p, q);
 
                 let i_score = self.I[curr][i - 1] + gap_extend_fn[j];
-                let s_score = self.S[curr][i - 1] + gap_open_fn[j] + gap_extend_fn[j];
+                let s_score = self.S[curr][i - 1] + gap_open_fn[j];
                 let best_i_score;
                 if i_score > s_score {
                     best_i_score = i_score;
@@ -330,7 +302,7 @@ impl<F: MatchFunc> Aligner<F> {
                 }
 
                 let d_score = self.D[prev][i] + gap_extend_fn[j];
-                let s_score = self.S[prev][i] + gap_open_fn[j] + gap_extend_fn[j];
+                let s_score = self.S[prev][i] + gap_open_fn[j];
                 let best_d_score;
                 if d_score > s_score {
                     best_d_score = d_score;
@@ -364,7 +336,7 @@ impl<F: MatchFunc> Aligner<F> {
                 }
 
                 let yclip_score =
-                    self.scoring.yclip_prefix + gap_open_fn[j] + gap_extend_fn[j] * (i as i32);
+                    self.scoring.yclip_prefix + gap_open_fn[j] + gap_extend_fn[j] * (i as i32 - 1);
                 if yclip_score > best_s_score {
                     best_s_score = yclip_score;
                     tb.set_s_bits(TB_YCLIP_PREFIX);
@@ -410,7 +382,7 @@ impl<F: MatchFunc> Aligner<F> {
         for i in 1..=m {
             let j = n;
             let curr = j % 2;
-            let s_score = self.S[curr][i - 1] + gap_open_fn[j] + gap_extend_fn[j];
+            let s_score = self.S[curr][i - 1] + gap_open_fn[j];
             if s_score > self.I[curr][i] {
                 self.I[curr][i] = s_score;
                 let s_bit = self.traceback.get(i - 1, j).get_s_bits();
@@ -653,5 +625,25 @@ impl Traceback {
         self.rows = m + 1;
         self.cols = n + 1;
         self.matrix.resize(self.rows * self.cols, v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_gap_convention_position_dependent_penalties() {
+        // The only global alignment deletes the 3 C's.
+        // gap_open_fn: positions 1-3 = -1 (cheap), positions 4-8 = -100 (expensive).
+        // Expected score = gap(3, open=-1, ext=-1) + 5 matches = (-1 + -1*2) + 5 = 2.
+        let scoring = scoring_from_scores(1, -1);
+        let mut aligner = Aligner::with_scoring(scoring);
+        let x = b"AAAAA";
+        let y = b"CCCAAAAA";
+        let gap_open_fn = [-100, -1, -1, -1, -100, -100, -100, -100, -100];
+        let gap_extend_fn = vec![-1i32; y.len() + 1];
+        let al = aligner.custom_with_gap_fns(x, y, &gap_open_fn, &gap_extend_fn);
+        assert_eq!(al.score, 2);
     }
 }

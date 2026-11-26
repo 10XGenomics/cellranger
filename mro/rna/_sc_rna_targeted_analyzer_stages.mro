@@ -21,9 +21,8 @@ stage CALCULATE_TARGETED_METRICS(
 
 stage DISABLE_TARGETED_STAGES(
     in  csv  probe_set,
-    in  bool is_visium_hd,
+    in  h5   raw_probe_bc_matrix,
     out bool disable_targeted_gdna,
-    out bool disable_sampling_stages,
     src py   "stages/targeted/disable_targeted_stages",
 ) using (
     volatile = strict,

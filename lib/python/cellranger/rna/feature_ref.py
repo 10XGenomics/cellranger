@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 #
+"""RNA-specific helpers for building and serializing a FeatureReference."""
 
 from __future__ import annotations
 
@@ -33,6 +32,8 @@ from cellranger.reference_paths import get_reference_genomes
 
 
 class PatternEntry(NamedTuple):
+    """A feature barcode pattern, its compiled regex, and the barcode-to-feature lookup."""
+
     read: str
     regex_string: str
     regex: Pattern[bytes]
@@ -61,7 +62,7 @@ def convert_bool_tag(tagstr: str, tag_name: str) -> bool:
     if ntagstr == "false":
         return False
     elif ntagstr != "true":
-        raise FeatureDefException(
+        raise FeatureDefException(  # noqa: TRY003
             f"Feature reference column/tag {tag_name} should be TRUE or FALSE, but has unexpected value: {tagstr}"
         )
 
@@ -107,7 +108,9 @@ MULTI_UNICITY_CHECK = ["read", "pattern", "sequence"]
 class FeatureExtractor:
     """Store a list of features (genes, antibodies, etc) and extract feature barcodes from a read sequence."""
 
-    def __init__(self, feature_ref: FeatureReference, use_feature_types: list[str] | None = None):
+    def __init__(  # noqa: ANN204
+        self, feature_ref: FeatureReference, use_feature_types: list[str] | None = None
+    ):
         """Setup feature extraction.
 
         Args:
@@ -147,11 +150,11 @@ class FeatureExtractor:
             if not sequence:
                 continue
             if not pattern:
-                raise FeatureDefException(
+                raise FeatureDefException(  # noqa: TRY003
                     f"Feature definition for {fd.id} has a sequence but no pattern specifying how to extract it."
                 )
             if not read:
-                raise FeatureDefException(
+                raise FeatureDefException(  # noqa: TRY003
                     f"Feature definition for {fd.id} has a sequence but no read specifying where to extract it from."
                 )
 
@@ -164,7 +167,7 @@ class FeatureExtractor:
             entry = patterns[pattern_key]
 
             if sequence in entry.barcode_dict:
-                raise FeatureDefException(
+                raise FeatureDefException(  # noqa: TRY003
                     f'Found two feature definitions with the same read ("{read}"), pattern ("{pattern}") and barcode sequence ("{sequence}"). This combination of values must be unique for each row in the feature definition file.'
                 )
 
@@ -235,7 +238,7 @@ class FeatureExtractor:
         else:
             return FeatureMatchResult(None, None, [], [])
 
-    def has_features_to_extract(self):
+    def has_features_to_extract(self):  # noqa: ANN201
         """Does this class have any interesting work to do.
 
         Returns:
@@ -245,12 +248,13 @@ class FeatureExtractor:
 
     @staticmethod
     def get_feature_type(row: dict[str, str]) -> str:
+        """Return the feature type for a feature reference row, mapping FEATURETEST to Multiplexing."""
         if row["feature_type"] == rna_library.FEATURETEST_LIBRARY_TYPE:
             return rna_library.MULTIPLEXING_LIBRARY_TYPE
         return row["feature_type"]
 
 
-def save_features_tsv(feature_ref, base_dir, compress):
+def save_features_tsv(feature_ref, base_dir, compress):  # noqa: ANN001, ANN201
     """Save a FeatureReference to a tsv file."""
     out_features_fn = os.path.join(ensure_binary(base_dir), b"features.tsv")
     if compress:
@@ -267,7 +271,9 @@ def save_features_tsv(feature_ref, base_dir, compress):
 
 
 def from_transcriptome_and_csv(
-    gene_ref_path, feature_def_filename, target_features: dict[str, Iterable[int]] | None = None
+    gene_ref_path,  # noqa: ANN001
+    feature_def_filename,  # noqa: ANN001
+    target_features: dict[str, Iterable[int]] | None = None,
 ) -> FeatureReference:
     """Create a FeatureReference.
 
@@ -324,7 +330,7 @@ def from_transcriptome_and_csv(
     return FeatureReference(feature_defs, all_tag_keys, target_features)
 
 
-def check_crispr_target_gene_name(features: list[FeatureDef]):
+def check_crispr_target_gene_name(features: list[FeatureDef]):  # noqa: ANN201
     """Check that 'target_gene_name' and 'target_gene_id' fields specified on CRISPR.
 
     guides say exactly 'Non-Targeting', if applicable
@@ -351,7 +357,7 @@ def check_crispr_target_gene_name(features: list[FeatureDef]):
                 raise FeatureDefException(msg)
 
 
-def check_crispr_target_gene(
+def check_crispr_target_gene(  # noqa: ANN201
     features: list[FeatureDef],
     genes: list[FeatureDef],
     target_features: dict[str, Iterable[int]] | None = None,
@@ -421,20 +427,20 @@ def check_crispr_target_gene(
         raise FeatureDefException(msg)
 
 
-def validate_sequence(seq: str):
+def validate_sequence(seq: str):  # noqa: ANN201
     """Validate a feature barcode sequence."""
     if len(seq) == 0:
-        raise FeatureDefException("Feature sequence must be non-empty.")
+        raise FeatureDefException("Feature sequence must be non-empty.")  # noqa: TRY003
     if not re.match("^[ACGTN]+$", seq):
-        raise FeatureDefException(
+        raise FeatureDefException(  # noqa: TRY003
             f'Invalid sequence: "{seq}". The only allowed characters are A, C, G, T, and N.'
         )
 
 
-def compile_pattern(pattern_str, length: int):
+def compile_pattern(pattern_str, length: int):  # noqa: ANN001, ANN201
     """Compile a feature definition pattern into a regex."""
     if "(BC)" not in pattern_str:
-        raise FeatureDefException(
+        raise FeatureDefException(  # noqa: TRY003
             f'Invalid pattern: "{pattern_str}". The pattern must contain the string "(BC)".'
         )
 
@@ -450,7 +456,7 @@ def compile_pattern(pattern_str, length: int):
 
     check_pattern = re.sub(r"\(BC\)", "", pattern_str)
     if not re.match(r"^\^{0,1}[ACGTN]*\${0,1}$", check_pattern):
-        raise FeatureDefException(
+        raise FeatureDefException(  # noqa: TRY003
             f'Invalid pattern: "{input_pattern_str}". The pattern must optionally start with "5P", optionally end with "3P", contain exactly one instance of the string "(BC)" and otherwise contain only the characters A, C, G, T, and N.'
         )
 
@@ -462,10 +468,10 @@ def compile_pattern(pattern_str, length: int):
 
     try:
         regex = re.compile(regex_str)
-    except re.error:
-        raise FeatureDefException(
+    except re.error as exc:
+        raise FeatureDefException(  # noqa: TRY003
             f'Failed to compile the feature definition string "{regex_str}" into a regular expression: {re.error!s}.'
-        )
+        ) from exc
 
     return regex_str, regex
 
@@ -475,7 +481,10 @@ def get_required_csv_columns() -> list[str]:
     return BASE_FEATURE_FIELDS + REQUIRED_TAGS
 
 
-def parse_feature_def_file(filename, index_offset: int = 0) -> tuple[list[FeatureDef], list[str]]:
+def parse_feature_def_file(  # pylint: disable=too-many-locals
+    filename,  # noqa: ANN001
+    index_offset: int = 0,
+) -> tuple[list[FeatureDef], list[str]]:
     """Load a CSV feature definition file.
 
     Args:
@@ -499,7 +508,7 @@ def parse_feature_def_file(filename, index_offset: int = 0) -> tuple[list[Featur
 
     # generator to rewrite reader CSVParseException as FeatureDefException
     # to avoid the world's longest try block below
-    def feature_reader(reader):
+    def feature_reader(reader):  # noqa: ANN001, ANN202
         try:
             yield from reader
         except csv_utils.CSVParseException as exc:
@@ -547,7 +556,7 @@ def parse_feature_def_file(filename, index_offset: int = 0) -> tuple[list[Featur
             read_value = row.get("read")
             pattern_value = row.get("pattern")
             sequence_value = row.get("sequence")
-            raise FeatureDefException(
+            raise FeatureDefException(  # noqa: TRY003
                 f"Found two feature definitions with the same read ({read_value}), pattern ({pattern_value}) and barcode sequence ({sequence_value}). This combination of values must be unique for each row in the feature definition file."
             )
         seen_multi_unicity.add(multi_unicity)
@@ -559,7 +568,7 @@ def parse_feature_def_file(filename, index_offset: int = 0) -> tuple[list[Featur
         allowed_id_chars = set(string.printable) - set(string.whitespace) - set("/,'\"\\`")
 
         for idx, c in enumerate(row["id"]):
-            if not c in allowed_id_chars:
+            if c not in allowed_id_chars:
                 if c in string.whitespace:
                     raise FeatureDefException(
                         "Feature id field cannot contain whitespace: '{}'".format(row["id"])
@@ -579,7 +588,7 @@ def parse_feature_def_file(filename, index_offset: int = 0) -> tuple[list[Featur
         tags = OrderedDict()
         for key in tag_cols:
             if key in RESERVED_TAGS:
-                raise FeatureDefException(
+                raise FeatureDefException(  # noqa: TRY003
                     f'Found invalid column name "{key}." This name cannot be used as a custom feature tag because it is reserved for internal use.'
                 )
             elif key in TAGS_VALIDATION:

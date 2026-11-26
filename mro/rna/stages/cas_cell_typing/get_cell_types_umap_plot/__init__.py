@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2024 10X Genomics, Inc. All rights reserved.
 #
 
@@ -10,6 +8,8 @@ stage GET_CELL_TYPES_UMAP_PLOT(
     in  path   analysis,
     in  csv    cell_types,
     in  string pipestance_type,
+    in  csv    cloupe_projection,
+    in  string model_used,
     out json   cell_types_umap_plot,
     src py     "stages/cas_cell_typing/get_cell_types_umap_plot",
 ) using (
@@ -28,12 +28,12 @@ from cellranger.cell_typing.common_cell_typing import (
 )
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.cell_types:
         martian.clear(outs)
         return
 
-    analysis = args.analysis if args.analysis else None
+    analysis = args.analysis or None
 
     if (analysis and analysis_has_clustering(analysis)) or args.cloupe_projection:
         umap_plot = cell_type_umap(

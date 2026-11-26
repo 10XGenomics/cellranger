@@ -1,5 +1,4 @@
 //! Martian stage DETECT_CHEMISTRY
-#![deny(missing_docs)]
 
 use crate::barcode_overlap::FRPGemBarcodeOverlapRow;
 use crate::detect_chemistry::adapter_filter::preprocess_units;
@@ -17,18 +16,16 @@ use crate::detect_chemistry::probe_bc_pairing::{
 };
 use crate::detect_chemistry::whitelist_filter::WhitelistMatchFilter;
 use anyhow::{Context, Result, bail, ensure};
-use barcode::whitelist::BarcodeId;
-use cr_types::chemistry::adapter::trimmer_for_chemistry;
-use cr_types::chemistry::{
-    AutoChemistryName, AutoOrRefinedChemistry, ChemistryDef, ChemistryDefs, ChemistryName,
-    ChemistrySpecs, normalize_chemistry_def,
+use barcode::BarcodeId;
+use cr_types::{
+    AlignerParam, AlignerSettings, AutoChemistryName, AutoOrRefinedChemistry,
+    BarcodeMultiplexingType, ChemistryDef, ChemistryDefs, ChemistryDefsExt, ChemistryName,
+    ChemistrySpecs, FastqMode, FeatureConfig, FeatureReferencePath, LibraryType, ProbeSetReference,
+    ProbeSetReferenceMetadata, ReadLevel, SampleDef, SequencingPlatform, TargetSetPath,
+    is_supported_on_sbx, layouts_for_chemistry, normalize_chemistry_def, trimmer_for_chemistry,
+    trimmer_for_custom_chemistry, validate_layout_for_chemistry,
 };
-use cr_types::probe_set::ProbeSetReference;
-use cr_types::reference::feature_reference::{FeatureConfig, FeatureReferenceFile};
-use cr_types::reference::probe_set_reference::TargetSetFile;
-use cr_types::sample_def::SampleDef;
-use cr_types::{AlignerParam, BarcodeMultiplexingType, LibraryType, ReadLevel};
-use fastq_set::long_read_adapter_trimmer::{AdapterLayout, TrimmerConfig};
+use fastq_set::{AdapterLayout, TrimmerConfig};
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
@@ -36,8 +33,10 @@ use martian_filetypes::FileTypeWrite;
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::tabular_file::CsvFile;
 use metric::{TxHashMap, TxHashSet, join_metric_name};
-use multi::config::multiconst::DEFAULT_INCLUDE_INTRONS;
-use multi::config::{MultiConfigCsv, MultiConfigCsvFile, ProbeBarcodeIterationMode, SamplesCsv};
+use multi::{
+    DEFAULT_INCLUDE_INTRONS, GeneExpressionParams, MultiConfigCsv, MultiConfigCsvFile,
+    ProbeBarcodeIterationMode, SamplesCsv,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::default::Default;
@@ -53,7 +52,7 @@ const DEFAULT_MIN_MAJOR_PROBE_BC_FRAC: f64 = 0.7;
 pub struct DetectChemistryStageInputs {
     pub sample_def: Vec<SampleDef>,
     pub reference_path: Option<PathBuf>,
-    pub feature_reference: Option<FeatureReferenceFile>,
+    pub feature_reference: Option<FeatureReferencePath>,
     pub chemistry_specs: ChemistrySpecs,
     pub allowed_chems: Option<Vec<AutoOrRefinedChemistry>>,
     pub r1_length: Option<usize>,
@@ -62,7 +61,7 @@ pub struct DetectChemistryStageInputs {
     pub is_pd: bool,
     pub custom_chemistry_defs: ChemistryDefs,
     pub feature_config: Option<FeatureConfig>,
-    pub target_set: Option<TargetSetFile>,
+    pub target_set: Option<TargetSetPath>,
     pub is_spatial: bool,
     pub aligner: Option<AlignerParam>,
 }
@@ -86,7 +85,7 @@ struct Metadata<'a> {
     pub allowed_chems: Option<&'a [AutoOrRefinedChemistry]>,
     pub sample_defs: &'a [SampleDef],
     pub reference_path: Option<&'a Path>,
-    pub feature_reference: Option<&'a FeatureReferenceFile>,
+    pub feature_reference: Option<&'a FeatureReferencePath>,
     pub feature_config: Option<&'a FeatureConfig>,
     pub is_pd: bool,
     pub is_spatial: bool,
@@ -97,9 +96,16 @@ pub type DetectedProbeBarcodePairingFile = JsonFile<TxHashMap<BarcodeId, Barcode
 #[derive(Clone, Serialize, Deserialize, MartianStruct)]
 #[cfg_attr(test, derive(Debug))]
 pub struct DetectChemistryStageOutputs {
+    pub aligner_settings: AlignerSettings,
     pub chemistry_defs: ChemistryDefs,
     pub library_trimmers: TxHashMap<LibraryType, TrimmerConfig>,
     pub is_antibody_only: bool,
+    /// The sequencing platform used functionally for each library type — declared in the multi
+    /// config or otherwise implied by the FASTQ input mode.
+    pub config_inferred_platforms: TxHashMap<LibraryType, SequencingPlatform>,
+    /// The sequencing platform the user explicitly declared, per library type.
+    /// Library types without an explicit declaration are absent.
+    pub config_declared_platforms: TxHashMap<LibraryType, SequencingPlatform>,
     #[mro_retain]
     pub probe_barcode_overlap: Option<CsvFile<FRPGemBarcodeOverlapRow>>,
     #[mro_retain]
@@ -135,33 +141,110 @@ impl MartianMain for DetectChemistry {
             .iter()
             .all(|x| x.library_type == Some(LibraryType::Antibody));
 
+        // Resolve the aligner choice before building per-library trimmers, since
+        // `TrimmerConfig.max_r2_length` depends on the aligner. For multi runs
+        // aligner/minimap_preset live in the multi_config; for non-multi runs
+        // aligner specified as a CLI argument.
+        let (arg_aligner, arg_minimap_preset) = match multi_config_csv.as_ref() {
+            Some(cfg) => {
+                let gex = cfg.gene_expression.as_ref();
+                (
+                    gex.and_then(|g| g.aligner),
+                    gex.and_then(|g| g.minimap_preset),
+                )
+            }
+            None => (args.aligner, None),
+        };
+        let gex_is_rtl = chemistry_defs
+            .get(&LibraryType::Gex)
+            .and_then(ChemistryDef::is_rtl);
+        let gex_fastq_mode = units.get(&LibraryType::Gex).map(|u| u[0].0.fastq_mode);
+        let aligner = choose_aligner(
+            arg_aligner,
+            gex_is_rtl,
+            args.target_set.as_ref(),
+            gex_fastq_mode,
+        )?;
+        let minimap_preset = if aligner == AlignerParam::Minimap2 {
+            arg_minimap_preset.or_else(|| gex_fastq_mode.map(FastqMode::default_minimap_preset))
+        } else {
+            None
+        };
+        let aligner_settings = AlignerSettings {
+            aligner,
+            minimap_preset,
+            no_minimap: aligner != AlignerParam::Minimap2,
+        };
+
+        // The adapter layout must be one this chemistry / library type pair
+        // can legitimately produce. Applies to every platform that does
+        // adapter trimming; Illumina does not, so `selected_layouts` has no
+        // entry for it.
+        for (&lib_type, chem) in &chemistry_defs {
+            let fastq_mode = units[&lib_type][0].0.fastq_mode;
+            if fastq_mode.adapter_trimming_parameters(None).is_some() {
+                let layout = selected_layouts.get(&lib_type).unwrap_or_else(|| {
+                    panic!("No empirically determined adapter layout found for {lib_type}")
+                });
+                validate_layout_for_chemistry(chem.name, lib_type, layout)?;
+            }
+        }
+
         let library_trimmers: TxHashMap<LibraryType, TrimmerConfig> = chemistry_defs
             .iter()
             .filter_map(|(&lib_type, chem)| {
                 let params = units[&lib_type][0]
                     .0
                     .fastq_mode
-                    .adapter_trimming_parameters(args.aligner)?;
+                    .adapter_trimming_parameters(Some(aligner))?;
                 let layout = selected_layouts.get(&lib_type).cloned().unwrap_or_else(|| {
                     panic!("No empirically determined adapter layout found for {lib_type}")
                 });
                 Some((lib_type, chem, params, layout))
             })
             .map(|(lib_type, chem, params, layout)| {
-                let Some(trimmer) = trimmer_for_chemistry(chem, lib_type, layout, &params)? else {
-                    bail!(
-                        "unable to construct a read trimmer for {} {lib_type}",
-                        chem.name
-                    );
+                let trimmer = if chem.name == ChemistryName::Custom {
+                    trimmer_for_custom_chemistry(chem, lib_type, layout, &params, args.is_spatial)?
+                } else {
+                    let Some(trimmer) = trimmer_for_chemistry(chem, lib_type, layout, &params)?
+                    else {
+                        bail!(
+                            "unable to construct a read trimmer for {} {lib_type}",
+                            chem.name
+                        );
+                    };
+                    trimmer
                 };
                 anyhow::Ok((lib_type, trimmer))
             })
             .try_collect()?;
 
+        let config_declared_platforms = declared_platforms(
+            chemistry_defs.keys().copied(),
+            multi_config_csv.as_ref(),
+            &args.sample_def,
+        );
+
+        // The platform used for each library: the declared platform, falling back to the
+        // platform implied by the FASTQ input mode.
+        let config_inferred_platforms: TxHashMap<LibraryType, SequencingPlatform> = chemistry_defs
+            .keys()
+            .map(|&lib_type| {
+                let platform = config_declared_platforms
+                    .get(&lib_type)
+                    .copied()
+                    .unwrap_or_else(|| units[&lib_type][0].0.fastq_mode.sequencing_platform());
+                (lib_type, platform)
+            })
+            .collect();
+
         let mut outputs = DetectChemistryStageOutputs {
+            aligner_settings,
             library_trimmers,
             chemistry_defs,
             is_antibody_only,
+            config_inferred_platforms,
+            config_declared_platforms,
             probe_barcode_overlap: None,
             detected_probe_barcode_pairing: None,
         };
@@ -195,12 +278,29 @@ fn select_chemistries(
         units.values().map(Vec::len).sum::<usize>()
     );
 
-    let (units, selected_layouts) = load_reads(units, multi_config_csv)?;
+    let unpacked_specs = unpack_chemistry_specs(&args.chemistry_specs)?;
+
+    // A user-specified chemistry implies its adapter layout, so use that
+    // rather than detecting one from the reads. Where a chemistry sanctions
+    // more than one layout, the first is used.
+    let forced_layouts: TxHashMap<LibraryType, AdapterLayout> = match &unpacked_specs {
+        UnpackedChemistrySpecs::Manual(chems) => chems
+            .iter()
+            .filter_map(|(&lib_type, &chem)| {
+                let layout = layouts_for_chemistry(chem, lib_type)?.first()?;
+                Some((lib_type, layout.clone()))
+            })
+            .collect(),
+        UnpackedChemistrySpecs::Auto(_) => TxHashMap::default(),
+    };
+
+    let (units, selected_layouts) =
+        load_reads(units, multi_config_csv, args.is_spatial, &forced_layouts)?;
     ensure!(!units.is_empty(), "no reads loaded");
 
     let metadata = args.to_metadata();
     // Handle manually-specified chemistry.
-    let final_defs = match unpack_chemistry_specs(&args.chemistry_specs)? {
+    let final_defs = match unpacked_specs {
         UnpackedChemistrySpecs::Manual(chems) => use_manual_chemistries(
             &chems,
             &metadata,
@@ -265,13 +365,29 @@ fn select_chemistries(
                     .try_collect()?;
             assert!(!chems.is_empty());
 
+            // An auto-detected chemistry must be supported on-market for
+            // SBX. PD must remain able to use any chemistry, so this is
+            // skipped when `is_pd`.
+            if !metadata.is_pd {
+                for (&library_type, chem) in &chems {
+                    let fastq_mode = units[&library_type][0].0.fastq_mode;
+                    if fastq_mode == FastqMode::SBX && !is_supported_on_sbx(chem.name, library_type)
+                    {
+                        bail!(DetectChemistryErrors::SbxChemistryNotSupported {
+                            chemistry: chem.name,
+                            library_type,
+                        });
+                    }
+                }
+            }
+
             if let Some(config) = multi_config_csv
                 && let Some(gex_chem) = chems.get(&LibraryType::Gex)
                 && gex_chem.name.is_rtl() == Some(false)
             {
                 let gex = config.gene_expression.as_ref();
                 ensure!(
-                    gex.is_some_and(|gex| gex.reference_path.is_some()),
+                    gex.is_some_and(GeneExpressionParams::has_reference),
                     "A reference transcriptome is required to analyze a Gene Expression library."
                 );
             }
@@ -454,10 +570,13 @@ type CandidatesPerLibrary = HashMap<LibraryType, DetectChemistryCandidates>;
 /// Potentially perform post-processing of the reads if necessary for the
 /// sequencing platform in use. Returns the loaded units and the empirically
 /// selected adapter layout per library type (for libraries that require adapter
-/// trimming).
+/// trimming). A library type in `forced_layouts` uses that layout instead of
+/// one detected from the reads.
 fn load_reads(
     units: HashMap<LibraryType, Vec<DetectChemistryUnit>>,
     multi_config_csv: Option<&MultiConfigCsv>,
+    is_spatial: bool,
+    forced_layouts: &TxHashMap<LibraryType, AdapterLayout>,
 ) -> Result<(UnitsPerLibrary, AdaptersPerLibrary)> {
     // Check for duplicate R1 and R2 files amongst units.
     check_fastq_identity(units.values().flatten())?;
@@ -503,8 +622,15 @@ fn load_reads(
             };
 
             // We need to do adapter trimming on these units.
-            let (reloaded, selected_layout) =
-                preprocess_units(loaded, &trimmer_params, lib_type, sample_reads, total_reads)?;
+            let (reloaded, selected_layout) = preprocess_units(
+                loaded,
+                &trimmer_params,
+                lib_type,
+                sample_reads,
+                total_reads,
+                is_spatial,
+                forced_layouts.get(&lib_type),
+            )?;
 
             anyhow::Ok((lib_type, reloaded, Some(selected_layout)))
         })
@@ -751,17 +877,16 @@ fn validate_chemistry(
     multi_config_csv: Option<&MultiConfigCsv>,
     overhang_multiplexing: bool,
 ) -> Result<ChemistryDef> {
-    if chemistry.name == ChemistryName::ArcV1 {
-        bail!(
-            "Cell Ranger detected the chemistry {}, which may indicate a workflow \
-            error during sample preparation. Please check the reagents used to prepare this \
-            sample and contact 10x Genomics support for further assistance. If this workflow is \
-            intentional, you can force Cell Ranger to process this data by manually specifying \
-            the {} chemistry in your analysis configuration.",
-            chemistry.name,
-            chemistry.name
-        );
-    }
+    ensure!(
+        chemistry.name != ChemistryName::ArcV1,
+        "Cell Ranger detected the chemistry {}, which may indicate a workflow \
+         error during sample preparation. Please check the reagents used to prepare this \
+         sample and contact 10x Genomics support for further assistance. If this workflow is \
+         intentional, you can force Cell Ranger to process this data by manually specifying \
+         the {} chemistry in your analysis configuration.",
+        chemistry.name,
+        chemistry.name
+    );
 
     validate_rtl(multi_config_csv, &chemistry)?;
 
@@ -870,20 +995,16 @@ fn handle_probe_barcode_translation(
         .samples
         .as_ref()
         .map(SamplesCsv::get_translated_probe_barcodes)
-        .and_then(|pairing| {
-            if pairing.is_empty() {
-                None
-            } else {
-                Some(pairing)
-            }
-        });
+        .filter(|pairing| !pairing.is_empty());
 
     // Remap the probe barcode whitelist(s) if we have a probe barcode pairing.
     // Use the explicit pairing if one is provided.
     // Otherwise, use the detected pairing if there are any.
     if let Some(pairing) = explicit_pairing.or(detected_pairing_id_translation) {
-        // Use the GEX probe barcode whitelist as the target.
-        let target_probe_bc_whitelist = outputs.chemistry_defs[&LibraryType::Gex]
+        // Use the primary (GEX when present) probe barcode whitelist as the target.
+        let target_probe_bc_whitelist = outputs
+            .chemistry_defs
+            .primary()
             .barcode_whitelist_source()?
             .probe();
         for (&library_type, chemistry_def) in &mut outputs.chemistry_defs {
@@ -900,24 +1021,331 @@ fn handle_probe_barcode_translation(
     Ok(())
 }
 
+/// Choose an aligner based on chemistry and the input aligner argument.
+/// If `target_set` is null, default to `gex_fastq_mode`'s platform default when available,
+/// otherwise STAR. If inferred chemistry is RTL, default to Hurtle.
+fn choose_aligner(
+    arg_aligner: Option<AlignerParam>,
+    is_rtl: Option<bool>,
+    target_set: Option<&TargetSetPath>,
+    gex_fastq_mode: Option<FastqMode>,
+) -> Result<AlignerParam> {
+    use AlignerParam::{Hurtle, Minimap2, Star};
+    match target_set {
+        None => match (arg_aligner, gex_fastq_mode) {
+            (None, Some(fastq_mode)) => Ok(fastq_mode.default_aligner()),
+            (None, None) => Ok(Star),
+            (Some(Hurtle), _) => bail!("aligner=hurtle is incompatible with target_set=null"),
+            (Some(aligner), _) => Ok(aligner),
+        },
+        Some(target_set) => {
+            let is_probe_set =
+                ProbeSetReferenceMetadata::load_from(target_set)?.is_probe_set_metadata();
+
+            match (is_rtl.unwrap_or(is_probe_set), arg_aligner) {
+                (false, None) => Ok(Star),
+                (false, Some(Hurtle)) => {
+                    bail!("aligner=hurtle is incompatible with target_set={target_set}",)
+                }
+                (false, Some(aligner)) => Ok(aligner),
+                (true, None) => Ok(Hurtle),
+                (true, Some(Minimap2)) => bail!("aligner=minimap2 is incompatible with rtl"),
+                (true, Some(aligner)) => Ok(aligner),
+            }
+        }
+    }
+}
+
+/// The sequencing platform the user explicitly declared for each library type: from the
+/// multi config CSV, or otherwise from the `SampleDef`s (spatial libraries CSV / `--platform`).
+/// Library types without an explicit declaration are absent.
+fn declared_platforms(
+    library_types: impl Iterator<Item = LibraryType>,
+    multi_config_csv: Option<&MultiConfigCsv>,
+    sample_defs: &[SampleDef],
+) -> TxHashMap<LibraryType, SequencingPlatform> {
+    library_types
+        .filter_map(|lib_type| {
+            let platform = match multi_config_csv {
+                Some(mc) => mc.declared_library_platform(lib_type),
+                None => sample_defs
+                    .iter()
+                    .filter(|s| s.library_type.unwrap_or_default() == lib_type)
+                    .find_map(|s| s.declared_platform),
+            };
+            platform.map(|platform| (lib_type, platform))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cr_types::chemistry::adapter::{layouts, trimmer_for_chemistry};
-    use cr_types::chemistry::{ChemistryDefsExt, known_chemistry_defs};
-    use cr_types::reference::probe_set_reference::TargetSetFile;
-    use cr_types::sample_def::{FastqMode, SampleDefBuilder};
-    use cr_types::{BarcodeMultiplexingType, LibraryType, ReadLevel, SequencingPlatform};
-    use dui_tests::stage_test::StageFailTest;
-    use dui_tests::{DuiTest, stage_fail_dui_test};
-    use metric::set;
-    use multi::config::{
-        DataType, GeneExpressionParams, Lanes, LibrariesCsv, Library, SampleBarcodeColumn,
-        SampleRow,
+    use cr_types::{
+        BarcodeMultiplexingType, DataType, FastqMode, Lanes, Library, LibraryType, ReadLevel,
+        SampleDefBuilder, SequencingPlatform, TargetSetPath, known_chemistry_defs, layouts,
+        trimmer_for_chemistry,
     };
+    use dui_tests::{DuiTest, StageFailTest, stage_fail_dui_test};
+    use metric::set;
+    use multi::{GeneExpressionParams, LibrariesCsv, SampleBarcodeColumn, SampleRow};
     use std::io::Write;
     use std::path::Path;
     use std::string::ToString;
+    use universal_io::UniversalPath;
+
+    #[test]
+    fn test_declared_platforms_multi() {
+        let config = |platform_declared| MultiConfigCsv {
+            libraries: LibrariesCsv::new(
+                vec![Library {
+                    read_path: UniversalPath::default(),
+                    physical_library_id: String::default(),
+                    feature_type: LibraryType::Gex,
+                    subsample_rate: None,
+                    chemistry: None,
+                    data_type: DataType::BclProcessor {
+                        sample_indices: Vec::default(),
+                        lanes: Lanes::Any,
+                    },
+                    platform: SequencingPlatform::Illumina,
+                }],
+                platform_declared,
+            ),
+            gene_expression: Some(gex_params(vec![], DEFAULT_INCLUDE_INTRONS)),
+            feature: None,
+            vdj: None,
+            samples: None,
+            antigen_specificity: None,
+            functional_map: None,
+        };
+        let declared = config(true);
+        assert_eq!(
+            declared_platforms([LibraryType::Gex].into_iter(), Some(&declared), &[]),
+            [(LibraryType::Gex, SequencingPlatform::Illumina)]
+                .into_iter()
+                .collect()
+        );
+        let undeclared = config(false);
+        assert!(
+            declared_platforms([LibraryType::Gex].into_iter(), Some(&undeclared), &[]).is_empty()
+        );
+    }
+
+    #[test]
+    fn test_declared_platforms_from_sample_defs() {
+        let sample_def = |library_type, platform| {
+            SampleDefBuilder::new(FastqMode::ILMN_BCL2FASTQ, "/fastqs".into())
+                .library_type(library_type)
+                .declared_platform(platform)
+                .build()
+        };
+        let sample_defs = [
+            // The first GEX row declares nothing; a later row does.
+            sample_def(LibraryType::Gex, None),
+            sample_def(LibraryType::Gex, Some(SequencingPlatform::Illumina)),
+            sample_def(LibraryType::Antibody, None),
+        ];
+        let declared = declared_platforms(
+            [LibraryType::Gex, LibraryType::Antibody].into_iter(),
+            None,
+            &sample_defs,
+        );
+        assert_eq!(
+            declared,
+            [(LibraryType::Gex, SequencingPlatform::Illumina)]
+                .into_iter()
+                .collect()
+        );
+    }
+
+    #[test]
+    fn test_choose_aligner() -> Result<()> {
+        use AlignerParam::{Hurtle, Minimap2, Star};
+        use cr_types::ChemistryName::{MFRP_RNA, SpatialThreePrimeV1, ThreePrimeV3PolyA};
+
+        let hybcap_file: TargetSetPath =
+            "test/target_panels/Immunology_targeting_hybrid.csv".into();
+        let hybcap = Some(&hybcap_file);
+        let rtl_file: TargetSetPath =
+            "test/target_panels/Immunology_targeting_templated_ligation.csv".into();
+        let rtl = Some(&rtl_file);
+
+        let ilmn = Some(FastqMode::ILMN_BCL2FASTQ);
+        let ont = Some(FastqMode::ONT);
+        let sbx = Some(FastqMode::SBX);
+
+        // Aligner and target_set=null (Illumina / short-read default).
+        assert_eq!(choose_aligner(None, None, None, ilmn)?, Star);
+        assert!(choose_aligner(Some(Hurtle), None, None, ilmn).is_err());
+        assert_eq!(choose_aligner(Some(Star), None, None, ilmn)?, Star);
+
+        // Aligner and target_set=null with long-read input — default flips to Minimap2.
+        assert_eq!(choose_aligner(None, None, None, ont)?, Minimap2);
+        assert_eq!(choose_aligner(None, None, None, sbx)?, Minimap2);
+        assert_eq!(choose_aligner(Some(Star), None, None, ont)?, Star);
+        assert!(choose_aligner(Some(Hurtle), None, None, ont).is_err());
+
+        // No GEX library (FB-only run) — falls through to the Illumina default.
+        assert_eq!(choose_aligner(None, None, None, None)?, Star);
+
+        // Aligner and target_panel_file_format.
+        assert_eq!(choose_aligner(None, None, hybcap, ilmn)?, Star);
+        assert!(choose_aligner(Some(Hurtle), None, hybcap, ilmn).is_err());
+        assert_eq!(choose_aligner(Some(Star), None, hybcap, ilmn)?, Star);
+
+        // Aligner and probe_set_file_format.
+        assert_eq!(choose_aligner(None, None, rtl, ilmn)?, Hurtle);
+        assert_eq!(choose_aligner(Some(Hurtle), None, rtl, ilmn)?, Hurtle);
+        assert_eq!(choose_aligner(Some(Star), None, rtl, ilmn)?, Star);
+
+        // Chemistry-driven is_rtl + target_panel (non-RTL).
+        let spatial_is_rtl = SpatialThreePrimeV1.is_rtl();
+        assert_eq!(
+            choose_aligner(None, ThreePrimeV3PolyA.is_rtl(), hybcap, ilmn)?,
+            Star
+        );
+        assert!(choose_aligner(Some(Hurtle), None, hybcap, ilmn).is_err());
+        assert_eq!(choose_aligner(None, spatial_is_rtl, hybcap, ilmn)?, Star);
+
+        // Chemistry-driven is_rtl + probe_set.
+        assert_eq!(
+            choose_aligner(None, ThreePrimeV3PolyA.is_rtl(), rtl, ilmn)?,
+            Star
+        );
+        assert_eq!(choose_aligner(None, MFRP_RNA.is_rtl(), rtl, ilmn)?, Hurtle);
+        assert_eq!(choose_aligner(None, spatial_is_rtl, rtl, ilmn)?, Hurtle);
+
+        Ok(())
+    }
+
+    /// Gene-expression parameters with only a probe set and include-introns set.
+    fn gex_params(probe_set: Vec<TargetSetPath>, include_introns: bool) -> GeneExpressionParams {
+        let mut params = GeneExpressionParams::default();
+        params.probe_set = probe_set;
+        params.include_introns = include_introns;
+        params
+    }
+
+    fn paired_probe_barcode_config(pairing: &str) -> MultiConfigCsv {
+        let row: SampleRow = serde_json::from_value(serde_json::json!({
+            "sample_id": "Test1",
+            "probe_barcode_ids": [pairing],
+            "description": "",
+        }))
+        .unwrap();
+        MultiConfigCsv {
+            libraries: LibrariesCsv::new(vec![], false),
+            gene_expression: None,
+            feature: None,
+            vdj: None,
+            samples: Some(SamplesCsv {
+                rows: vec![row],
+                multiplexing_type: BarcodeMultiplexingType::ReadLevel(ReadLevel::RTL),
+                sample_barcode_column_name: SampleBarcodeColumn::ProbeBarcodeIds,
+            }),
+            antigen_specificity: None,
+            functional_map: None,
+        }
+    }
+
+    fn translate_probe_barcodes(
+        config: &MultiConfigCsv,
+        chemistry_names: &[(LibraryType, ChemistryName)],
+        files_dir: &Path,
+    ) -> Result<DetectChemistryStageOutputs> {
+        let rover = MartianRover::new(files_dir, Resource::new().mem_gb(1).vmem_gb(1).threads(1));
+        let mut outputs = DetectChemistryStageOutputs {
+            aligner_settings: AlignerSettings {
+                aligner: AlignerParam::Star,
+                minimap_preset: None,
+                no_minimap: true,
+            },
+            chemistry_defs: chemistry_names
+                .iter()
+                .map(|&(library_type, name)| (library_type, name.def()))
+                .collect(),
+            library_trimmers: TxHashMap::default(),
+            is_antibody_only: false,
+            config_declared_platforms: TxHashMap::default(),
+            config_inferred_platforms: TxHashMap::default(),
+            probe_barcode_overlap: None,
+            detected_probe_barcode_pairing: None,
+        };
+        handle_probe_barcode_translation(&rover, config, &HashMap::default(), &mut outputs)?;
+        Ok(outputs)
+    }
+
+    fn translated_probe_barcode_ids(
+        outputs: &DetectChemistryStageOutputs,
+        library_type: LibraryType,
+    ) -> Vec<BarcodeId> {
+        outputs.chemistry_defs[&library_type]
+            .barcode_whitelist_source()
+            .unwrap()
+            .probe()
+            .as_raw_seq_to_id()
+            .unwrap()
+            .into_values()
+            .collect()
+    }
+
+    #[test]
+    fn test_probe_barcode_translation_without_gex() {
+        let config = paired_probe_barcode_config("C-E03+A-A01");
+        let tmpdir = tempfile::tempdir().unwrap();
+        let outputs = translate_probe_barcodes(
+            &config,
+            &[(LibraryType::VdjAuto, ChemistryName::Flex_v2_Ab_R2_64)],
+            tmpdir.path(),
+        )
+        .unwrap();
+        let ids = translated_probe_barcode_ids(&outputs, LibraryType::VdjAuto);
+        let source = BarcodeId::pack("A-A01");
+        let target = BarcodeId::pack("C-E03");
+        assert!(!ids.contains(&source));
+        assert_eq!(ids.iter().filter(|&&id| id == target).count(), 2);
+    }
+
+    #[test]
+    fn test_probe_barcode_translation_with_gex() {
+        let config = paired_probe_barcode_config("C-E03+A-A01");
+        let tmpdir = tempfile::tempdir().unwrap();
+        let outputs = translate_probe_barcodes(
+            &config,
+            &[
+                (LibraryType::Gex, ChemistryName::Flex_v2_RNA_R2),
+                (LibraryType::Antibody, ChemistryName::Flex_v2_Ab_R2_64),
+            ],
+            tmpdir.path(),
+        )
+        .unwrap();
+        for library_type in [LibraryType::Gex, LibraryType::Antibody] {
+            let ids = translated_probe_barcode_ids(&outputs, library_type);
+            assert!(!ids.contains(&BarcodeId::pack("A-A01")));
+            assert_eq!(
+                ids.iter()
+                    .filter(|&&id| id == BarcodeId::pack("C-E03"))
+                    .count(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "no chemistry def found for primary library type")]
+    fn test_probe_barcode_translation_without_gex_multiple_libraries() {
+        let config = paired_probe_barcode_config("C-E03+A-A01");
+        let tmpdir = tempfile::tempdir().unwrap();
+        let _ = translate_probe_barcodes(
+            &config,
+            &[
+                (LibraryType::Antibody, ChemistryName::Flex_v2_Ab_R2_64),
+                (LibraryType::Crispr, ChemistryName::Flex_v2_CRISPR_R2_1),
+            ],
+            tmpdir.path(),
+        );
+    }
 
     #[test]
     fn test_validate_rtl() {
@@ -926,7 +1354,7 @@ mod tests {
         assert!(validate_rtl(None, &ThreePrimeV3PolyA.def()).is_ok());
 
         let gex_library = Library {
-            read_path: PathBuf::default(),
+            read_path: UniversalPath::default(),
             physical_library_id: String::default(),
             feature_type: LibraryType::Gex,
             subsample_rate: None,
@@ -939,7 +1367,7 @@ mod tests {
         };
 
         let antibody_library = Library {
-            read_path: PathBuf::default(),
+            read_path: UniversalPath::default(),
             physical_library_id: String::default(),
             feature_type: LibraryType::Antibody,
             subsample_rate: None,
@@ -952,12 +1380,8 @@ mod tests {
         };
 
         let gex_without_probe_set = MultiConfigCsv {
-            libraries: LibrariesCsv::new(vec![gex_library]),
-            gene_expression: Some(GeneExpressionParams {
-                probe_set: vec![],
-                include_introns: DEFAULT_INCLUDE_INTRONS,
-                ..GeneExpressionParams::default()
-            }),
+            libraries: LibrariesCsv::new(vec![gex_library], false),
+            gene_expression: Some(gex_params(vec![], DEFAULT_INCLUDE_INTRONS)),
             feature: None,
             vdj: None,
             samples: None,
@@ -969,11 +1393,10 @@ mod tests {
         assert!(validate_rtl(Some(&gex_without_probe_set), &ThreePrimeV3PolyA.def()).is_ok());
 
         let gex_with_probe_set = MultiConfigCsv {
-            gene_expression: Some(GeneExpressionParams {
-                probe_set: vec![TargetSetFile::from("probe_set")],
-                include_introns: DEFAULT_INCLUDE_INTRONS,
-                ..GeneExpressionParams::default()
-            }),
+            gene_expression: Some(gex_params(
+                vec![TargetSetPath::from("probe_set.csv")],
+                DEFAULT_INCLUDE_INTRONS,
+            )),
             ..gex_without_probe_set
         };
         assert!(validate_rtl(Some(&gex_with_probe_set), &MFRP_RNA.def()).is_ok());
@@ -981,12 +1404,8 @@ mod tests {
         assert!(validate_rtl(Some(&gex_with_probe_set), &ThreePrimeV3PolyA.def()).is_ok()); // to aggr with RTL
 
         let antibody_only = MultiConfigCsv {
-            libraries: LibrariesCsv::new(vec![antibody_library]),
-            gene_expression: Some(GeneExpressionParams {
-                probe_set: vec![],
-                include_introns: DEFAULT_INCLUDE_INTRONS,
-                ..GeneExpressionParams::default()
-            }),
+            libraries: LibrariesCsv::new(vec![antibody_library], false),
+            gene_expression: Some(gex_params(vec![], DEFAULT_INCLUDE_INTRONS)),
             feature: None,
             vdj: None,
             samples: None,
@@ -1002,12 +1421,11 @@ mod tests {
         assert!(validate_rtl(Some(&antibody_only), &ThreePrimeV3CS1.def()).is_ok());
 
         let include_introns_false = MultiConfigCsv {
-            gene_expression: Some(GeneExpressionParams {
-                probe_set: vec![TargetSetFile::from("probe_set")],
-                include_introns: false,
-                ..GeneExpressionParams::default()
-            }),
-            libraries: LibrariesCsv::new(vec![]),
+            gene_expression: Some(gex_params(
+                vec![TargetSetPath::from("probe_set.csv")],
+                false,
+            )),
+            libraries: LibrariesCsv::new(vec![], false),
             feature: None,
             vdj: None,
             samples: None,
@@ -1035,7 +1453,7 @@ mod tests {
         ($val: expr) => {{
             let outs = DetectChemistry.test_run_tmpdir($val);
             if let Err(err) = &outs {
-                let e = format!("{:#}", err);
+                let e = format!("{err:#}");
                 insta::assert_snapshot!(e);
             };
             assert!(outs.is_err());
@@ -1056,7 +1474,7 @@ mod tests {
         sample_names: Vec<&str>,
     ) -> DetectChemistryStageInputs {
         let mut builder =
-            SampleDefBuilder::new(FastqMode::ILMN_BCL2FASTQ, fastq_path.as_ref().to_path_buf())
+            SampleDefBuilder::new(FastqMode::ILMN_BCL2FASTQ, fastq_path.as_ref().into())
                 .sample_names(sample_names);
         if let Some(lanes) = lanes {
             builder = builder.lanes(lanes);
@@ -1961,8 +2379,7 @@ mod tests {
         let args = DetectChemistryStageInputs {
             sample_def: vec![SampleDefBuilder::new(
                 FastqMode::ILMN_BCL2FASTQ,
-                "../dui_tests/test_resources/cellranger-count/RTL_single_sample_probe_bcs_mixture"
-                    .into(),
+                "../dui_tests/test_resources/cellranger-count/RTL_single_sample_probe_bcs_mixture".into(),
             ).sample_names(vec!["test_sample"]).build()],
             chemistry_specs: specs_input_gex(AutoChemistryName::Count),
             ..Default::default()
@@ -1976,8 +2393,7 @@ mod tests {
         let args = DetectChemistryStageInputs {
             sample_def: vec![SampleDefBuilder::new(
                 FastqMode::ILMN_BCL2FASTQ,
-                "../dui_tests/test_resources/cellranger-count/RTL_single_sample_probe_bcs_mixture"
-                    .into(),
+                "../dui_tests/test_resources/cellranger-count/RTL_single_sample_probe_bcs_mixture".into(),
             )
             .sample_names(vec!["test_sample"])
             .library_type(LibraryType::Gex)
@@ -2049,6 +2465,9 @@ mod tests {
                     .build(),
             ],
             chemistry_specs: specs_input_gex(AutoChemistryName::Count),
+            // RT-based / Universal 3'-5' chemistries are not supported
+            // on-market for SBX, so this capability is internal-only.
+            is_pd: true,
             ..Default::default()
         };
         let outs = DetectChemistry.test_run_tmpdir(args).unwrap();
@@ -2059,7 +2478,7 @@ mod tests {
             trimmer_for_chemistry(
                 chem,
                 LibraryType::Gex,
-                layouts::FIVE_PRIME_GEX,
+                layouts::UNIVERSAL_GEX,
                 &FastqMode::SBX.adapter_trimming_parameters(None).unwrap()
             )
             .unwrap()
@@ -2076,6 +2495,9 @@ mod tests {
                     .build(),
             ],
             chemistry_specs: specs_input_gex(AutoChemistryName::Count),
+            // RT-based / Universal 3'-5' chemistries are not supported
+            // on-market for SBX, so this capability is internal-only.
+            is_pd: true,
             ..Default::default()
         };
         let outs = DetectChemistry.test_run_tmpdir(args).unwrap();
@@ -2086,7 +2508,7 @@ mod tests {
             trimmer_for_chemistry(
                 chem,
                 LibraryType::Gex,
-                layouts::FIVE_PRIME_GEX,
+                layouts::UNIVERSAL_GEX,
                 &FastqMode::SBX.adapter_trimming_parameters(None).unwrap()
             )
             .unwrap()
@@ -2096,7 +2518,7 @@ mod tests {
     }
 
     #[test]
-    fn test_auto_chemistry_spec_flex_sbx() {
+    fn test_auto_chemistry_spec_flex_v2_sbx() {
         let multi_config = b"\
             [gene-expression]\n\
             ref,/ref\n\
@@ -2113,7 +2535,8 @@ mod tests {
         multi_config_csv.as_file().write_all(multi_config).unwrap();
         let args = DetectChemistryStageInputs {
             sample_def: vec![
-                SampleDefBuilder::new(FastqMode::SBX, "test/fastq/sbx/sbx_flex_gex".into()).build(),
+                SampleDefBuilder::new(FastqMode::SBX, "test/fastq/sbx/sbx_flex_v2_gex".into())
+                    .build(),
             ],
             chemistry_specs: specs_input_gex(AutoChemistryName::Count),
             multi_config: Some(MultiConfigCsvFile::from(multi_config_csv.path())),
@@ -2127,7 +2550,7 @@ mod tests {
             trimmer_for_chemistry(
                 chem,
                 LibraryType::Gex,
-                layouts::FLEX_GEX,
+                layouts::FLEX_V2_GEX,
                 &FastqMode::SBX.adapter_trimming_parameters(None).unwrap()
             )
             .unwrap()
@@ -2136,13 +2559,96 @@ mod tests {
         assert!(!outs.is_antibody_only);
     }
 
+    #[test]
+    fn test_auto_chemistry_spec_flex_v1_sbx() {
+        let multi_config = b"\
+            [gene-expression]\n\
+            ref,/ref\n\
+            probe-set,foobar.csv\n\
+            create-bam,false\n\
+            [libraries]\n\
+            fastq_id,fastqs,feature_types\n\
+            rtl,/fastqs,Gene Expression\n\
+            [samples]\n\
+            sample_id,probe_barcode_ids
+            test,BC001
+            ";
+        let multi_config_csv = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
+        multi_config_csv.as_file().write_all(multi_config).unwrap();
+        let args = DetectChemistryStageInputs {
+            sample_def: vec![
+                SampleDefBuilder::new(FastqMode::SBX, "test/fastq/sbx/sbx_flex_v1_gex".into())
+                    .build(),
+            ],
+            chemistry_specs: specs_input_gex(AutoChemistryName::Count),
+            multi_config: Some(MultiConfigCsvFile::from(multi_config_csv.path())),
+            ..Default::default()
+        };
+        let outs = DetectChemistry.test_run_tmpdir(args).unwrap();
+        let chem = outs.chemistry_defs.primary();
+        assert_eq!(chem.name, ChemistryName::MFRP_RNA_R1);
+        assert_eq!(
+            outs.library_trimmers[&LibraryType::Gex],
+            trimmer_for_chemistry(
+                chem,
+                LibraryType::Gex,
+                layouts::FLEX_V1_GEX,
+                &FastqMode::SBX.adapter_trimming_parameters(None).unwrap()
+            )
+            .unwrap()
+            .unwrap()
+        );
+        assert!(!outs.is_antibody_only);
+    }
+
+    #[test]
+    // A user-specified chemistry dictates the adapter layout, even when the
+    // reads would empirically select a different one.
+    fn test_sbx_forced_chemistry_forces_layout() {
+        let args = DetectChemistryStageInputs {
+            sample_def: vec![
+                SampleDefBuilder::new(FastqMode::SBX, "test/fastq/sbx/sbx_flex_v1_gex".into())
+                    .build(),
+            ],
+            chemistry_specs: specs_input_gex(ChemistryName::Flex_v2_R1),
+            is_pd: true,
+            ..Default::default()
+        };
+        let outs = DetectChemistry.test_run_tmpdir(args).unwrap();
+        assert_eq!(
+            outs.library_trimmers[&LibraryType::Gex].layout,
+            layouts::FLEX_V2_GEX
+        );
+    }
+
+    #[test]
+    // The CS-launch-scope check is CS-gated: a chemistry outside SBX launch
+    // scope must still be usable when `is_pd` is true. `FivePrimeR2V3` is
+    // auto-detected here and has no `cs_supported` row in the SBX support
+    // table.
+    fn test_sbx_chemistry_outside_launch_scope_allowed_for_pd() {
+        let args = DetectChemistryStageInputs {
+            sample_def: vec![
+                SampleDefBuilder::new(FastqMode::SBX, "test/fastq/sbx/sbx_fiveprime_frag".into())
+                    .build(),
+            ],
+            chemistry_specs: specs_input_gex(AutoChemistryName::Count),
+            is_pd: true,
+            ..Default::default()
+        };
+        let outs = DetectChemistry.test_run_tmpdir(args).unwrap();
+        assert_eq!(
+            outs.chemistry_defs.primary().name,
+            ChemistryName::FivePrimeR2V3
+        );
+    }
+
     #[cfg(feature = "slow_tests")]
     mod tests_requiring_alignment {
         use super::*;
-        use cr_types::sample_def::FastqMode;
-        use dui_tests::stage_test::StageFailTest;
-        use dui_tests::{DuiTest, stage_fail_dui_test};
-        use test_refdata::{refdata_path, sere_path, testdata_path};
+        use cr_types::FastqMode;
+        use dui_tests::{DuiTest, StageFailTest, stage_fail_dui_test};
+        use test_refdata::{refdata_path, testdata_path};
 
         #[test]
         fn test_auto_chemistry_spec_3pv2() {
@@ -2305,7 +2811,7 @@ mod tests {
                 sample_def: vec![
                     SampleDefBuilder::new(
                         FastqMode::ILMN_BCL2FASTQ,
-                        sere_path("vdj_nextgem_hs_pbmc3_5gex_protein/vdj_nextgem_hs_pbmc3_5gex_protein_antibody"),
+                        testdata_path("fastqs/cellranger/sc5p-r2/vdj_nextgem_hs_pbmc3_5gex_protein/vdj_nextgem_hs_pbmc3_5gex_protein_antibody"),
                     )
                     .sample_names(vec!["vdj_nextgem_hs_pbmc3_5gex_protein_antibody"])
                     .lanes(vec![1])
@@ -2313,7 +2819,7 @@ mod tests {
                     .build(),
                     SampleDefBuilder::new(
                         FastqMode::ILMN_BCL2FASTQ,
-                        sere_path("vdj_nextgem_hs_pbmc3_5gex_protein/vdj_nextgem_hs_pbmc3_5gex_protein_gex"),
+                        testdata_path("fastqs/cellranger/sc5p-r2/vdj_nextgem_hs_pbmc3_5gex_protein/vdj_nextgem_hs_pbmc3_5gex_protein_gex"),
                     )
                     .sample_names(vec!["vdj_nextgem_hs_pbmc3_5gex_protein_gex"])
                     .lanes(vec![1])
@@ -2488,7 +2994,7 @@ mod tests {
 
         #[test]
         fn test_per_lib_chem_mfrp() {
-            let args = DetectChemistryStageInputs{
+            let args = DetectChemistryStageInputs {
                 sample_def: vec![
                     SampleDefBuilder::new(
                         FastqMode::ILMN_BCL2FASTQ,
@@ -2693,6 +3199,38 @@ mod tests {
             assert_eq!(
                 outs.chemistry_defs.primary().name,
                 ChemistryName::ThreePrimeV4PolyA
+            );
+        }
+        #[test]
+        fn test_sbx_gab_flex_v2() {
+            let args = DetectChemistryStageInputs {
+                sample_def: vec![
+                    SampleDefBuilder::new(
+                        FastqMode::SBX,
+                        testdata_path("fastqs/cellranger/multi/flexv2_sbx_gex_ab/ab"),
+                    )
+                    .library_type(LibraryType::Antibody)
+                    .build(),
+                    SampleDefBuilder::new(
+                        FastqMode::SBX,
+                        testdata_path("fastqs/cellranger/multi/flexv2_sbx_gex_ab/gex"),
+                    )
+                    .library_type(LibraryType::Gex)
+                    .build(),
+                ],
+                multi_config: Some("../dui_tests/test_resources/cellranger-multi/1869509_flexv2_sbx_gex_ab.csv".into()),
+                feature_reference: Some("../dui_tests/test_resources/reference/feature/TotalseqC_Mouse_Universal_v1_20230308.csv".into()),
+                chemistry_specs: specs_input_gex(AutoChemistryName::Count),
+                ..Default::default()
+            };
+            let outs = DetectChemistry.test_run_tmpdir(args).unwrap();
+            assert_eq!(
+                outs.chemistry_defs[&LibraryType::Gex].name,
+                ChemistryName::Flex_v2_R1
+            );
+            assert_eq!(
+                outs.chemistry_defs[&LibraryType::Antibody].name,
+                ChemistryName::Flex_v2_R1
             );
         }
     }

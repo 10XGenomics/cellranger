@@ -1,7 +1,6 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
 //! Based on the number of cells in each column, decide which exact subclonotypes
 //! look like junk.  Preliminary heuristic.
-#![deny(missing_docs)]
 
 use crate::core::barcode_fate::BarcodeFate;
 use crate::core::defs::{CloneInfo, EncloneControl, ExactClonotype};
@@ -10,7 +9,7 @@ use crate::process::define_mat::{define_mat, setup_define_mat};
 use qd::Double;
 use rayon::prelude::*;
 use std::collections::HashMap;
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 use vector_utils::erase_if;
 
 #[derive(Default)]
@@ -19,7 +18,7 @@ struct Result {
     f2: Vec<usize>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn weak_chains(
     candidate_clonotypes: &mut Vec<CandidateClonotype>,
     to_bc: &HashMap<(usize, usize), Vec<String>>,
@@ -101,13 +100,13 @@ pub(crate) fn weak_chains(
     }
     dels.sort_unstable();
     for cc in candidate_clonotypes.iter_mut() {
-        let del = cc
+        let del: Vec<_> = cc
             .iter()
             .map(|&oj| {
                 let id = info[oj as usize].clonotype_index;
                 to_delete[id]
             })
-            .collect::<Vec<_>>();
+            .collect();
         erase_if(cc, &del);
     }
 }

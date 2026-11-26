@@ -53,7 +53,7 @@ class JibesError(Exception):
     """
 
 
-def make_model_results_list(name, samp_id, assigner):
+def make_model_results_list(name, samp_id, assigner):  # noqa: ANN001, ANN201
     """Make a list of list with results in it.
 
     :param name: Sample Name
@@ -99,7 +99,7 @@ def make_model_results_list(name, samp_id, assigner):
 PARAM_RESULTS_HEADER = ["samp_name", "ID", "feature", "background", "foreground", "variance"]
 
 
-def make_parameter_results_list(jibes_fit, sample_id, samp_name):
+def make_parameter_results_list(jibes_fit, sample_id, samp_name):  # noqa: ANN001, ANN201
     """Returns a list of list giving the estimated parameters for each tag.
 
     :param jibes_fit: instance of JibesEM
@@ -113,12 +113,16 @@ def make_parameter_results_list(jibes_fit, sample_id, samp_name):
     return [PARAM_RESULTS_HEADER] + [
         [samp_name, sample_id, name, b, f, v]
         for (name, b, f, v) in zip(
-            cols, jibes_fit.model.background, jibes_fit.model.foreground, jibes_fit.model.std_devs
+            cols,
+            jibes_fit.model.background,
+            jibes_fit.model.foreground,
+            jibes_fit.model.std_devs,
+            strict=False,
         )
     ]
 
 
-def make_parameter_table_rows(jibes_fit: jibes.JibesEM, output_json) -> None:
+def make_parameter_table_rows(jibes_fit: jibes.JibesEM, output_json) -> None:  # noqa: ANN001
     """Get a jibes parameter table.
 
     Generates the table in a form that Rust can read as rows of the table.
@@ -132,7 +136,6 @@ def make_parameter_table_rows(jibes_fit: jibes.JibesEM, output_json) -> None:
     assert len(cols) == len(jibes_fit.model.background)
     res = []
     for i, name in enumerate(cols):
-        # pylint: disable=invalid-name
         b = jibes_fit.model.background[i]
         f = jibes_fit.model.foreground[i]
         v = jibes_fit.model.std_devs[i]
@@ -152,7 +155,6 @@ def make_parameter_table_rows(jibes_fit: jibes.JibesEM, output_json) -> None:
 class FitStatus(Enum):
     """Specifies the status of a fit."""
 
-    # pylint:disable=invalid-name
     NotStarted = 0
     Finished = 1
     FailedToConverge = 2
@@ -166,14 +168,14 @@ class JibesTagAssigner(cr_fa.TagAssigner):
     background, not directly infer the multiplet and blanks state as the JIBES caller does.
     """
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
-        matrix,
-        tag_calls_fn,
-        library_type=rna_library.MULTIPLEXING_LIBRARY_TYPE,
-        n_gems=N_G,
-        confidence=JIBES_MIN_CONFIDENCE,
-        exclude_blanks_from_posterior=True,
+        matrix,  # noqa: ANN001
+        tag_calls_fn,  # noqa: ANN001
+        library_type=rna_library.MULTIPLEXING_LIBRARY_TYPE,  # noqa: ANN001
+        n_gems=N_G,  # noqa: ANN001
+        confidence=JIBES_MIN_CONFIDENCE,  # noqa: ANN001
+        exclude_blanks_from_posterior=True,  # noqa: ANN001
     ):
         """A Tag Assigner class based on the JIBES model.
 
@@ -231,7 +233,12 @@ Contact support@10xgenomics.com for additional help with this error."""
         self.non_singlet_barcodes = None
         self.confidence = confidence
 
-    def _load_preliminary_assignments(self, tag_calls_fn: str, data, n_gems):
+    def _load_preliminary_assignments(  # noqa: ANN202
+        self,
+        tag_calls_fn: str,
+        data,  # noqa: ANN001
+        n_gems,  # noqa: ANN001
+    ):
         prelim_assignments = pd.read_csv(
             tag_calls_fn,
             converters={
@@ -243,7 +250,7 @@ Contact support@10xgenomics.com for additional help with this error."""
         # Now remove near-zero barcodes from initial calls made upstream
         # keeping these two stages in sync is a bit of a pain.
         all_bcs = prelim_assignments[cr_fa.CELL_BARCODE_COL].astype("S")
-        mask = np.fromiter((not (bc in self.near_zero_data.barcodes) for bc in all_bcs), dtype=bool)
+        mask = np.fromiter((bc not in self.near_zero_data.barcodes for bc in all_bcs), dtype=bool)
         prelim_assignments = prelim_assignments[mask]
         init_data = data.subset_to_barcodes(all_bcs[mask])
         del mask
@@ -256,7 +263,7 @@ Contact support@10xgenomics.com for additional help with this error."""
             return None
 
     # pylint: disable=too-many-locals
-    def get_tag_assignments(self):
+    def get_tag_assignments(self):  # noqa: ANN201
         """Get Tag assignments for this dataset after running fitting.
 
         There is some nuance in how these values are computed for the JIBES caller as oppposed
@@ -304,7 +311,7 @@ Contact support@10xgenomics.com for additional help with this error."""
         # X is dimensions n_latent_states x n_tags
         mutiplet_latent_states = self.fitter.X[multiplet_latent_state_cols, 1:]
 
-        def get_most_likely_multiplet_state(row_index):
+        def get_most_likely_multiplet_state(row_index):  # noqa: ANN001, ANN202
             max_prob_index = np.argmax(multiplet_posterior[row_index, :])
             latent_states = mutiplet_latent_states[max_prob_index, :]
             return latent_states
@@ -355,7 +362,7 @@ Contact support@10xgenomics.com for additional help with this error."""
         self.assignments = assignments
         return assignments
 
-    def compute_assignment_metadata(self):
+    def compute_assignment_metadata(self):  # noqa: ANN201
         """Compute assignment metadata for Tag library."""
         assignment_metadata = self.compute_generic_assignment_metadata()
         freqs_df = self.compute_assignment_freqs(assignment_metadata.num_cells_without_features)
@@ -377,7 +384,7 @@ Contact support@10xgenomics.com for additional help with this error."""
 
         return assignment_metadata
 
-    def _compute_no_tag_metric(self, report_prefix="", depth_suffix=""):
+    def _compute_no_tag_metric(self, report_prefix="", depth_suffix=""):  # noqa: ANN001, ANN202
         return {
             f"{report_prefix}frac_no_tag_assigned{depth_suffix}": self.assignment_metadata.frac_cells_without_features,
             f"{report_prefix}observed_num_no_tag_assigned{depth_suffix}": self.assignment_metadata.num_cells_without_features,
@@ -387,7 +394,7 @@ Contact support@10xgenomics.com for additional help with this error."""
             f"{report_prefix}observed_num_unassigned{depth_suffix}": self.assignment_metadata.num_cells_unassigned,
         }
 
-    def prepare_for_pickle(self):
+    def prepare_for_pickle(self):  # noqa: ANN201
         """Until pickle is no longer used, will convert fitter object.
 
         Fitter object is either a lightweight rust class or a heavy weight
@@ -399,13 +406,13 @@ Contact support@10xgenomics.com for additional help with this error."""
         self.fitter = jibes.FitterPickle(self.fitter)
 
 
-def run_assignment_stage(
-    filtered_matrix,
-    marginal_tag_calls_per_cell,
-    library_type=rna_library.MULTIPLEXING_LIBRARY_TYPE,
-    throughput="MT",
-    confidence=None,
-    exclude_blanks_from_posterior=False,
+def run_assignment_stage(  # noqa: ANN201
+    filtered_matrix,  # noqa: ANN001
+    marginal_tag_calls_per_cell,  # noqa: ANN001
+    library_type=rna_library.MULTIPLEXING_LIBRARY_TYPE,  # noqa: ANN001
+    throughput="MT",  # noqa: ANN001
+    confidence=None,  # noqa: ANN001
+    exclude_blanks_from_posterior=False,  # noqa: ANN001
 ):
     """Runs the assignment stage.
 

@@ -1,11 +1,12 @@
 //! Martian stage MAKE_CORRECTION_MAP
-#![deny(missing_docs)]
 
 use anyhow::Result;
 use barcode::BarcodeConstruct;
 use barcode_extensions::{CorrectionMap, CorrectionMapBuilder};
-use cr_types::chemistry::{BarcodeExtraction, ChemistryDef, ChemistryDefs, ChemistryDefsExt};
-use cr_types::{BcSegmentCountFormat, LibraryType};
+use cr_types::{
+    BarcodeExtraction, BcSegmentCountFormat, ChemistryDef, ChemistryDefs, ChemistryDefsExt,
+    LibraryType,
+};
 use itertools::Itertools;
 use martian::{MartianRover, MartianStage, MartianVoid, Resource, StageDef};
 use martian_derive::{MartianStruct, make_mro, martian_filetype};
@@ -18,23 +19,32 @@ martian_filetype!(CorrectionMapFile, "cmf");
 pub type CorrectionMapFormat =
     BinaryFormat<CorrectionMapFile, TxHashMap<LibraryType, BarcodeConstruct<CorrectionMap>>>;
 
+/// Inputs to MAKE_CORRECTION_MAP.
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
 pub struct MakeCorrectionMapStageInputs {
-    chemistry_defs: ChemistryDefs,
+    /// Per-library chemistry definitions (used to detect the two-part spatial
+    /// construct and read its per-segment whitelists).
+    pub chemistry_defs: ChemistryDefs,
 
     /// Counts of uncorrected valid segments per library type
     pub barcode_segment_counts: BcSegmentCountFormat,
 }
 
+/// Outputs of MAKE_CORRECTION_MAP.
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
 pub struct MakeCorrectionMapStageOutputs {
-    correction_map: Option<CorrectionMapFormat>,
+    /// The per-library, per-segment FST correction map for a two-part spatial
+    /// (Visium HD) chemistry; `None` for every other chemistry.
+    pub correction_map: Option<CorrectionMapFormat>,
 }
 
 /// Martian stage MAKE_CORRECTION_MAP
 pub struct MakeCorrectionMap;
 
-fn is_two_part_joint_extraction(chemistry_def: &ChemistryDef) -> bool {
+/// True for a two-segment Visium HD chemistry corrected via a `JointBc1Bc2` +
+/// `CorrectionMap` scheme — i.e. exactly when a per-segment `CorrectionMap` must be
+/// built.
+pub fn is_two_part_joint_extraction(chemistry_def: &ChemistryDef) -> bool {
     if !matches!(
         chemistry_def.barcode_extraction(),
         Some(BarcodeExtraction::JointBc1Bc2 { .. })
@@ -43,7 +53,7 @@ fn is_two_part_joint_extraction(chemistry_def: &ChemistryDef) -> bool {
     }
 
     match chemistry_def.barcode_construct() {
-        BarcodeConstruct::SpatialSegmented(segments) if segments.is_two_part() => {
+        BarcodeConstruct::SpatialSegmented(segments) => {
             let slide_names: Vec<_> = segments
                 .into_iter()
                 .filter_map(|s| s.whitelist().slide_name())
@@ -106,10 +116,12 @@ impl MartianStage for MakeCorrectionMap {
             });
         }
 
-        rayon::ThreadPoolBuilder::new()
+        // Initialize the global rayon pool for the FST build, tolerating a pool that
+        // is already initialized in this process — the build is deterministic
+        // regardless of thread count.
+        let _ = rayon::ThreadPoolBuilder::new()
             .num_threads(rover.get_threads())
-            .build_global()
-            .unwrap();
+            .build_global();
 
         let correction_map_builders = chemistry_def.barcode_construct().map_result(|bc| {
             bc.whitelist()
@@ -131,7 +143,6 @@ impl MartianStage for MakeCorrectionMap {
                     .map(|data| (lib_type, data))
             })
             .try_collect()?;
-        #[allow(clippy::drop_non_drop)]
         drop(correction_map_builders);
 
         correction_map.write(&per_lib_segment_fst)?;

@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use crate::websummary::{HeroMetric, PrettyMetric, Threshold};
 use serde::{Deserialize, Serialize};
 

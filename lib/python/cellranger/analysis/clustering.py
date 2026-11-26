@@ -1,7 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
+"""Data structures and I/O helpers for secondary analysis clustering results."""
+
 from __future__ import annotations
 
 import os
@@ -16,7 +16,7 @@ import cellranger.analysis.io as analysis_io
 if TYPE_CHECKING:
     from cellranger.wrapped_tables import tables
 
-    class NamedTupleProtocol(Protocol):
+    class NamedTupleProtocol(Protocol):  # pylint: disable=too-few-public-methods
         _fields: ClassVar[Sequence[str]]
 
 
@@ -36,6 +36,8 @@ CLUSTER_TYPE_CELLTYPES = "celltype"
 
 
 class CLUSTERING(NamedTuple):
+    """A clustering result: per-barcode cluster labels and summary metadata."""
+
     clusters: np.ndarray[int, np.dtype[np.int64]]
     num_clusters: np.int64
     cluster_score: np.float64
@@ -44,12 +46,12 @@ class CLUSTERING(NamedTuple):
     description: np.bytes_
 
 
-def format_legacy_clustering_key(cluster_type: str, cluster_param: int):
+def format_legacy_clustering_key(cluster_type: str, cluster_param: int):  # noqa: ANN201
     assert cluster_type == CLUSTER_TYPE_KMEANS
     return f"_{cluster_param}"
 
 
-def format_clustering_key(cluster_type: str, cluster_param: int):
+def format_clustering_key(cluster_type: str, cluster_param: int):  # noqa: ANN201
     """Generate a machine-readable string that describes a particular clustering."""
     if cluster_type == CLUSTER_TYPE_KMEANS:
         return f"{GEX_PREFIX}_{CLUSTER_TYPE_KMEANS}_{cluster_param}_clusters"
@@ -66,10 +68,10 @@ def format_clustering_key(cluster_type: str, cluster_param: int):
     ):
         return cluster_type
     else:
-        raise ValueError(f"Unsupported cluster type: {cluster_type}")
+        raise ValueError(f"Unsupported cluster type: {cluster_type}")  # noqa: TRY003
 
 
-def _parse_number_of_clusters(clustering_key: str):
+def _parse_number_of_clusters(clustering_key: str):  # noqa: ANN202
     """Given clustering keys, output the integer number of clusters.
 
     Keys are of a form like _antibody_capture_kmeans_10_clusters or
@@ -83,11 +85,11 @@ def _parse_number_of_clusters(clustering_key: str):
     5
     """
     n_clusters = filter(str.isdigit, clustering_key)
-    n_clusters = "".join([s for s in n_clusters])
+    n_clusters = "".join(n_clusters)
     return int(n_clusters)
 
 
-def parse_clustering_key(clustering_key: str):
+def parse_clustering_key(clustering_key: str):  # noqa: ANN201
     """Parse the output of format_clustering_key()."""
     if clustering_key in (
         CLUSTER_TYPE_GRAPHCLUST,
@@ -113,10 +115,12 @@ def parse_clustering_key(clustering_key: str):
     elif clustering_key == CLUSTER_TYPE_CELLTYPES:
         return (clustering_key, 0)
     else:
-        raise ValueError(f"Unsupported clustering type for clustering key: {clustering_key}")
+        raise ValueError(  # noqa: TRY003
+            f"Unsupported clustering type for clustering key: {clustering_key}"
+        )
 
 
-def humanify_clustering_key(clustering_key: str):
+def humanify_clustering_key(clustering_key: str):  # noqa: ANN201
     """Make a cluster_key string human-readable."""
     cluster_type, cluster_param = parse_clustering_key(clustering_key)
     if cluster_type == CLUSTER_TYPE_GRAPHCLUST:
@@ -134,13 +138,13 @@ def humanify_clustering_key(clustering_key: str):
     elif cluster_type == CLUSTER_TYPE_CELLTYPES:
         return "Celltypes"
     else:
-        raise ValueError(
+        raise ValueError(  # noqa: TRY003
             f"Unsupported clustering type {cluster_type} for clustering key: {clustering_key}"
         )
 
 
 def relabel_by_size(
-    labels: np.ndarray[int, np.dtype[np._IntType]]
+    labels: np.ndarray[int, np.dtype[np._IntType]],
 ) -> np.ndarray[int, np.dtype[np._IntType]]:
     """Relabel clusters so they are sorted by number of members, descending.
 
@@ -151,9 +155,10 @@ def relabel_by_size(
     return 1 + order[labels]
 
 
-def save_clustering_csv(
+def save_clustering_csv(  # noqa: ANN201
     base_dir: str, clustering_key: str, labels: Iterable[int], barcodes: Iterable[bytes]
 ):
+    """Write per-barcode cluster labels to a CSV file under `base_dir/clustering_key`."""
     out_dir = os.path.join(base_dir, clustering_key)
     os.makedirs(out_dir, exist_ok=True)
 
@@ -163,12 +168,12 @@ def save_clustering_csv(
     analysis_io.save_matrix_csv(clusters_fn, labels, header, barcodes)
 
 
-def create_legacy_kmeans_nodes(
+def create_legacy_kmeans_nodes(  # noqa: ANN201
     f: tables.File,
-    new_group_name,
+    new_group_name,  # noqa: ANN001
     legacy_group_name: str,
     namedtuple: NamedTupleProtocol,
-    clustering_key,
+    clustering_key,  # noqa: ANN001
 ):
     """Soft-link a legacy-structured (CR 1.2) kmeans subgroup (dest) to a new-style (CR 1.3) subgroup (src).
 
@@ -194,7 +199,7 @@ def create_legacy_kmeans_nodes(
             )
 
 
-def subselect_barcodes(clustering: CLUSTERING, bc_indices: Sequence[int]):
+def subselect_barcodes(clustering: CLUSTERING, bc_indices: Sequence[int]):  # noqa: ANN201
     """Select a subset of barcodes from a clustering object.
 
     Args:
@@ -210,16 +215,16 @@ def subselect_barcodes(clustering: CLUSTERING, bc_indices: Sequence[int]):
     )
 
 
-def get_cluster_sizes(clustering):
+def get_cluster_sizes(clustering):  # noqa: ANN001, ANN201
     """Returns a numpy array containing cell-counts for each cluster."""
     return np.bincount(clustering.clusters)[1:]
 
 
-def sort_clusterings(clusterings):
+def sort_clusterings(clusterings):  # noqa: ANN001, ANN201
     return sorted(clusterings, key=lambda x: x.global_sort_key)
 
 
-def create_clustering(
+def create_clustering(  # noqa: ANN201
     clusters: np.ndarray[int, np.dtype[np.int64]] | Sequence[int],
     num_clusters: int,
     cluster_score: float,

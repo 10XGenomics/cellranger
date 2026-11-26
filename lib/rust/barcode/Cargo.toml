@@ -11,8 +11,8 @@ path = '../barcodes_folder'
 [dependencies.fastq_set]
 path = '../fastq_set'
 
-[dependencies.flate2]
-workspace = true
+[dependencies.io]
+path = '../io'
 
 [dependencies.itertools]
 workspace = true

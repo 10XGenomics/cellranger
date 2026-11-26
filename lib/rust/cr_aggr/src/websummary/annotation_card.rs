@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use crate::websummary::{GenericTable, PrettyMetric, TableRow, TermDesc, TitleWithTermDesc};
 use serde::{Deserialize, Serialize};
 

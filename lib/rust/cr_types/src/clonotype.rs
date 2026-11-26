@@ -1,13 +1,17 @@
-#![expect(missing_docs)]
+//! Clonotype identification types.
+
 use anyhow::{Context, Result};
 
 const CLONOTYPE_PREFIX: &str = "clonotype";
 const CONSENSUS_PREFIX: &str = "consensus";
 const CONCAT_REF: &str = "concat_ref";
 
+/// A clonotype identifier.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ClonotypeId<'a> {
+    /// The numeric clonotype ID.
     pub id: usize,
+    /// The optional sample ID prefix.
     pub sample_id: Option<&'a str>,
 }
 
@@ -47,9 +51,12 @@ fn parse_clonotype_number(s: &str) -> Result<usize> {
 }
 
 impl ClonotypeId<'_> {
+    /// Generate the consensus name for this clonotype.
     pub fn consensus_name(&self, consensus_index: usize) -> String {
         format!("{self}_{CONSENSUS_PREFIX}_{consensus_index}")
     }
+
+    /// Generate the concatenated reference name for this clonotype.
     pub fn concat_ref_name(&self, concat_ref_index: usize) -> String {
         format!("{self}_{CONCAT_REF}_{concat_ref_index}")
     }

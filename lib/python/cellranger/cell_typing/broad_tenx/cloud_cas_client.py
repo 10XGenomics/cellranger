@@ -1,5 +1,3 @@
-#!/usr/bin/python3
-#
 # Copyright (c) 2024 10X Genomics, Inc. All rights reserved.
 #
 
@@ -78,7 +76,7 @@ class AnnotationModelDescription:
     """Annotation model description."""
 
     name: str
-    displayName: str  # pylint: disable=invalid-name
+    displayName: str  # noqa: N815
     description: str
     date: str
     genomes: list[str]
@@ -88,16 +86,20 @@ class AnnotationModelDescription:
 class AnnotationParams:
     """Parameters for invoking the annotation analysis."""
 
-    pipelineName: str  # pylint: disable=invalid-name
-    pipelineVersion: str  # pylint: disable=invalid-name
+    pipelineName: str  # noqa: N815
+    pipelineVersion: str  # noqa: N815
     model: str
 
 
-def _format_headers(headers):
+def _format_headers(headers):  # noqa: ANN001, ANN202
     return "\n".join(f"{k}: {v}" for k, v in headers.items())
 
 
-def print_roundtrip(response, *args, **kwargs):
+def print_roundtrip(  # noqa: ANN201
+    response,  # noqa: ANN001
+    *args,  # noqa: ANN002, ARG001 FIXME
+    **kwargs,  # noqa: ANN003
+):
     """Print request and response."""
     reqbody = response.request.body
     if reqbody and len(reqbody) > 100:
@@ -105,8 +107,7 @@ def print_roundtrip(response, *args, **kwargs):
 
     print(f" kwargs: {kwargs}")
     print(
-        textwrap.dedent(
-            """
+        textwrap.dedent("""
         ---------------- request ----------------
         {req.method} {req.url}
         {reqhdrs}
@@ -117,8 +118,7 @@ def print_roundtrip(response, *args, **kwargs):
         {reshdrs}
 
         {res.text}
-        """
-        ).format(
+        """).format(
             req=response.request,
             req_body=reqbody,
             res=response,
@@ -130,7 +130,7 @@ def print_roundtrip(response, *args, **kwargs):
 
 def md5sum_file(file_path: str, chunk_size: int = 8192) -> str:
     """Get file md5 checksum."""
-    md5 = hashlib.md5()
+    md5 = hashlib.md5()  # noqa: S324
     with open(file_path, "rb") as f:
         while chunk := f.read(chunk_size):
             md5.update(chunk)
@@ -138,13 +138,13 @@ def md5sum_file(file_path: str, chunk_size: int = 8192) -> str:
     return md5.hexdigest()
 
 
-def check_api_errors(r):
+def check_api_errors(r):  # noqa: ANN001, ANN201
     """Check for http response error."""
     http_error_msg = ""
     reason = r.reason
 
     if 400 <= r.status_code < 500:
-        try:
+        try:  # noqa: SIM105
             reason = r.json()
         except requests.exceptions.JSONDecodeError:
             # use default reason if failed to parse error response
@@ -158,11 +158,11 @@ def check_api_errors(r):
         raise CloudAPIError(r.status_code, http_error_msg)
 
 
-def http_json_response(func):
+def http_json_response(func):  # noqa: ANN001, ANN201
     """Wrapper to return json response."""
 
     @functools.wraps(func)
-    def wrapper(*args, **kwargs):
+    def wrapper(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
         try:
             resp = func(*args, **kwargs)
             check_api_errors(resp)
@@ -184,7 +184,7 @@ class CloudSessionStats:
 
     operations = (OP_CONNECT, OP_UPLOAD, OP_ANALYZE, OP_DOWNLOAD)
 
-    def __init__(self):
+    def __init__(self):  # noqa: ANN204
         """Initialize operation counters and other base statistics."""
         self._counts = defaultdict(lambda: 0)
         self._successes = defaultdict(lambda: False)
@@ -200,37 +200,37 @@ class CloudSessionStats:
         self._total_time = 0
         self._failure_mode = ""
 
-    def __incr(self, operation):
+    def __incr(self, operation):  # noqa: ANN001, ANN202
         """Indicate that an operation was tried."""
         self._counts[operation] += 1
 
-    def __succeed(self, operation):
+    def __succeed(self, operation):  # noqa: ANN001, ANN202
         """Indicate that an operation succeeded."""
         self._successes[operation] = True
 
-    def __fail(self, operation):
+    def __fail(self, operation):  # noqa: ANN001, ANN202
         """Indicate that an operation failed."""
         self._successes[operation] = False
 
-    def __start(self, operation):
+    def __start(self, operation):  # noqa: ANN001, ANN202
         """Indicate that an operation started."""
         self._starts[operation] = time.time()
 
-    def __end(self, operation):
+    def __end(self, operation):  # noqa: ANN001, ANN202
         """Indicate that an operation ended."""
         self._times[operation] = time.time() - self._starts[operation]
 
-    def start(self, operation):
+    def start(self, operation):  # noqa: ANN001, ANN201
         """Start and count an operation."""
         self.__incr(operation)
         self.__start(operation)
 
-    def passed(self, operation):
+    def passed(self, operation):  # noqa: ANN001, ANN201
         """End and mark an operation as successful."""
         self.__end(operation)
         self.__succeed(operation)
 
-    def failed(self, operation, reason: str | None = None):
+    def failed(self, operation, reason: str | None = None):  # noqa: ANN001, ANN201
         """End and mark an operation as failed.  Failure mode will be set."""
         self.__end(operation)
         self.__fail(operation)
@@ -239,18 +239,18 @@ class CloudSessionStats:
         else:
             self._failure_mode = reason
 
-    def __stat(self, operation):
+    def __stat(self, operation):  # noqa: ANN001, ANN202
         return {
             "tries": self._counts[operation],
             "success": self._successes[operation],
             "duration": self._times[operation],
         }
 
-    def mark_successful(self):
+    def mark_successful(self):  # noqa: ANN201
         self._complete_success = True
         self._total_time = time.time() - self._start_time
 
-    def mark_failure(self, reason: str):
+    def mark_failure(self, reason: str):  # noqa: ANN201
         """Set the recorded failure mode to the specified explicit reason.
 
         This may not pertain to a particular operation.  This will also
@@ -263,7 +263,7 @@ class CloudSessionStats:
     @property
     def stats(self) -> dict:
         """Return statistics about cloud operations as a dictionary."""
-        base_stats = dict()
+        base_stats = {}
         # need to flatten the operation-level statistics for metrics consumption
         for operation in self.__class__.operations:
             op_stat = self.__stat(operation)
@@ -284,12 +284,12 @@ class CloudSessionStats:
 class CloudAPIClient:
     """API Client to access 10X Cloud."""
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
         server_url: str,
         api_token: str,
         cfa_tokens: dict | None = None,
-        headers=None,
+        headers=None,  # noqa: ANN001
         verbosity: int = 0,
     ):
         self._base_url = server_url
@@ -301,7 +301,7 @@ class CloudAPIClient:
         self.urls = {k: urljoin(self._base_url, v) for (k, v) in cloud_analysis_endpoints.items()}
 
         if not api_token:
-            raise ValueError("api_token not provided")
+            raise ValueError("api_token not provided")  # noqa: TRY003
 
         self.cookies = {"session_id": api_token}
 
@@ -323,12 +323,12 @@ class CloudAPIClient:
         if verbosity > 2:
             self._session.hooks["response"].append(print_roundtrip)
 
-    def __enter__(self):
+    def __enter__(self):  # noqa: ANN204
         self.session_stats = CloudSessionStats()
         self.session_stats.server_url = self._base_url
         return self
 
-    def __exit__(self, *args):
+    def __exit__(self, *args):  # noqa: ANN002, ANN204
         self.session_stats = None
         self._session.close()
 
@@ -343,7 +343,12 @@ class CloudAPIClient:
 
     @http_json_response
     def _create_file_upload(
-        self, input_file: str, file_name: str, file_size: int, md5: str, metadata=None
+        self,
+        input_file: str,
+        file_name: str,
+        file_size: int,
+        md5: str,
+        metadata=None,  # noqa: ANN001
     ) -> requests.Response:
         """Create a file upload."""
         body = {
@@ -462,8 +467,10 @@ class CloudAPIClient:
             args["modelName"] = cell_annotation_model
         return self._session.post(f"{annotation_url}/defaults", json=args)
 
-    def _part_upload(self, upload_id: str, file_id: str, part: str, chunk_data: bytes):
-        md5 = hashlib.md5(chunk_data)
+    def _part_upload(  # noqa: ANN202
+        self, upload_id: str, file_id: str, part: str, chunk_data: bytes
+    ):
+        md5 = hashlib.md5(chunk_data)  # noqa: S324
         md5base64 = base64.b64encode(md5.digest()).decode("utf-8")
         if self.verbosity:
             logging.debug(
@@ -519,7 +526,7 @@ class CloudAPIClient:
             if cloud_err.status_code == 400:
                 return False, None
             else:
-                raise AnnotationError(
+                raise AnnotationError(  # noqa: TRY003
                     "API error while looking up annotation pipeline defaults"
                 ) from cloud_err
         # probably won't hit this error case, but to cover the bases...
@@ -527,7 +534,7 @@ class CloudAPIClient:
             if error.response.status_code == 400:
                 return False, None
             else:
-                raise AnnotationError(
+                raise AnnotationError(  # noqa: TRY003
                     "HTTP error while looking up annotation pipeline defaults"
                 ) from error
 
@@ -560,7 +567,9 @@ class CloudAPIClient:
         if status == "SKIP":
             return file_id
         if status != "READY":
-            raise AnnotationError(f"input file is in unexpected cloud state: {status}")
+            raise AnnotationError(  # noqa: TRY003
+                f"input file is in unexpected cloud state: {status}"
+            )
 
         upload = self._start_file_multiupload(
             blob_id=blob_id,
@@ -590,11 +599,11 @@ class CloudAPIClient:
         resp = self._get_analysis(annotation_id)
         runs = resp["analysisRuns"]
         if len(runs) == 0:
-            raise AnnotationError(f"analysis {annotation_id} has no runs")
+            raise AnnotationError(f"analysis {annotation_id} has no runs")  # noqa: TRY003
 
         run = runs[0]
         state = run["status"]
-        return not state in ("INPROGRESS", "NEW")
+        return state not in ("INPROGRESS", "NEW")
 
     def get_available_models(self) -> list[AnnotationModelDescription]:
         """Return the list of available models.
@@ -608,7 +617,7 @@ class CloudAPIClient:
         ]
         return models
 
-    def annotate_file(  # pylint: disable=too-many-arguments, too-many-positional-arguments
+    def annotate_file(
         self,
         h5_filepath: str,
         pipestance_type: str,
@@ -638,7 +647,7 @@ class CloudAPIClient:
             str: unique annotation request id.
         """
         if not os.path.exists(h5_filepath):
-            raise AnnotationError(f"input file {h5_filepath} does not exist")
+            raise AnnotationError(f"input file {h5_filepath} does not exist")  # noqa: TRY003
 
         _, num_bcs, _ = cr_matrix.CountMatrix.load_dims_from_h5(h5_filepath)
 
@@ -663,12 +672,9 @@ class CloudAPIClient:
             raise AnnotationError(err_msg) from error
 
         alphabet = string.ascii_lowercase + string.digits
-        analysis_name = "".join(random.choices(alphabet, k=8))
+        analysis_name = "".join(random.choices(alphabet, k=8))  # noqa: S311
 
-        if os.environ.get("TENX_CLOUD_ENV", "") == "true":
-            analysis_source = "cloud"
-        else:
-            analysis_source = "local"
+        analysis_source = "cloud" if os.environ.get("TENX_CLOUD_ENV", "") == "true" else "local"
 
         req = {
             "analysisName": analysis_name,
@@ -728,7 +734,7 @@ class CloudAPIClient:
                 return AnnotationStatus(annotation_id, state, None)
 
         else:
-            raise AnnotationError("analysis has no runs")
+            raise AnnotationError("analysis has no runs")  # noqa: TRY003
 
     def get_output_download_url(self, file: AnnotationOutput) -> str:
         """Retrieve Presigned URL to download file.
@@ -741,7 +747,7 @@ class CloudAPIClient:
         download = self._create_file_download(file.file_id)
         return download["downloadURL"]
 
-    def preflight_check(self):
+    def preflight_check(self):  # noqa: ANN201
         """Preflight check."""
         # TODO to update
         self._get_current_user()

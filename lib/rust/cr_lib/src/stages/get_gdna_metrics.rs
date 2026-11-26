@@ -1,10 +1,9 @@
 //! Martian stage GET_GDNA_METRICS
-#![deny(missing_docs)]
 
 use crate::gdna_utils::compute_gdna_metrics;
+use crate::probe_barcode_matrix::read_umis_per_probe_in_cells;
 use anyhow::Result;
-use cr_types::H5File;
-use cr_types::reference::probe_set_reference::TargetSetFile;
+use cr_types::{H5File, TargetSetPath};
 use martian::{MartianMain, MartianRover};
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::FileTypeWrite;
@@ -28,8 +27,8 @@ pub struct GdnaPlottingSummary {
 
 #[derive(Clone, Deserialize, MartianStruct)]
 pub struct GetGdnaMetricsStageInputs {
-    pub molecule_info: H5File,
-    pub probe_set: TargetSetFile,
+    pub raw_probe_bc_matrix: H5File,
+    pub probe_set: TargetSetPath,
 }
 
 #[derive(Serialize, Deserialize, MartianStruct)]
@@ -41,13 +40,16 @@ pub struct GetGdnaMetricsStageOutputs {
 /// Martian stage GET_GDNA_METRICS
 pub struct GetGdnaMetrics;
 
-#[make_mro(mem_gb = 4, volatile = strict)]
+#[make_mro(mem_gb = 2, volatile = strict)]
 impl MartianMain for GetGdnaMetrics {
     type StageInputs = GetGdnaMetricsStageInputs;
     type StageOutputs = GetGdnaMetricsStageOutputs;
 
     fn main(&self, args: Self::StageInputs, rover: MartianRover) -> Result<Self::StageOutputs> {
-        let gdna_metrics = compute_gdna_metrics(&args.molecule_info, &args.probe_set)?;
+        let gdna_metrics = compute_gdna_metrics(
+            &read_umis_per_probe_in_cells(&args.raw_probe_bc_matrix)?,
+            &args.probe_set,
+        )?;
 
         let summary: JsonFile<_> = rover.make_path("summary");
         summary.write(&GdnaMetric {

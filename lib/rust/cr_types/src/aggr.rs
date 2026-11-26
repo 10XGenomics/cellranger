@@ -1,18 +1,21 @@
 //! Types used in aggr pipelines
-#![expect(missing_docs)]
 
 use martian_derive::MartianType;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Sample definition for count aggregation
 #[derive(Serialize, Deserialize, Clone, PartialOrd, PartialEq, Eq, Debug, MartianType)]
+#[expect(missing_docs)]
 pub struct CountAggrSampleDef {
     pub library_id: String,
     pub molecule_h5: PathBuf,
 }
 
+/// Library information for aggregation
 #[derive(Serialize, Deserialize, Clone, PartialOrd, PartialEq, Debug, MartianType, Ord, Eq)]
-pub struct LibraryInfo {
+#[expect(missing_docs)]
+pub struct AggrLibraryInfo {
     pub aggr_id: String,
     pub batch_id: u16,
     pub batch_name: String,

@@ -1,5 +1,4 @@
 // Copyright (c) 2021 10x Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 use crate::core::defs::{CloneInfo, EncloneControl, ExactClonotype};
 use crate::core::enclone_structs::CandidateClonotype;
@@ -7,11 +6,11 @@ use crate::process::define_mat::{define_mat, setup_define_mat};
 use equiv::EquivRel;
 use qd::Double;
 use std::collections::HashMap;
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 use vector_utils::{bin_position, unique_sort};
 
 /// Check for disjoint candidate clonotypes.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn split_candidate_clonotypes(
     candidate_clonotypes: &mut Vec<CandidateClonotype>,
     to_bc: &HashMap<(usize, usize), Vec<String>>,
@@ -119,8 +118,8 @@ pub(crate) fn split_candidate_clonotypes(
             }
             lists[bin_position(&matu, &m) as usize].push(u);
         }
-        for (l1, eqm) in lists.iter().zip(eqm.into_iter()) {
-            for (l2, eqm) in lists.iter().zip(eqm.into_iter()) {
+        for (l1, eqm) in lists.iter().zip(eqm) {
+            for (l2, eqm) in lists.iter().zip(eqm) {
                 if eqm {
                     let u1 = l1[0];
                     for &u2 in l2 {

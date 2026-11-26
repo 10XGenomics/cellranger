@@ -20,6 +20,9 @@ path = '../enclone_process'
 [dependencies.enclone_proto]
 path = '../enclone_proto'
 
+[dependencies.io]
+path = '../io'
+
 [dependencies.martian]
 workspace = true
 
@@ -52,6 +55,9 @@ path = '../vdj_filter_barcodes'
 
 [dependencies.vdj_reference]
 path = '../vdj_reference'
+
+[dependencies.vdj_types]
+path = '../vdj_types'
 
 [dependencies.vector_utils]
 path = '../vector_utils'

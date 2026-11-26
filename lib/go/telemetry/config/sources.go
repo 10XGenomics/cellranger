@@ -62,6 +62,9 @@ func (fc *FileContentConfig) compile() (ValueExtractor, error) {
 	if err != nil {
 		return nil, err
 	}
+	if fc.Stdin && (fc.Cgroup != "" || fc.Flag != "" || len(fc.Path) != 0 || fc.StageRel) {
+		return nil, errors.New("stdin cannot be combined with path, flag, cgroup or stage_relative")
+	}
 	if fc.Cgroup != "" {
 		if len(fc.Path) == 0 {
 			return nil, errors.New("cgroup requres path")
@@ -103,6 +106,9 @@ func (fc *FileContentConfig) compile() (ValueExtractor, error) {
 		if err != nil {
 			return nil, err
 		}
+	}
+	if fc.Stdin {
+		return collector.MakeStdin(conv, filter), nil
 	}
 	if fc.Flag != "" {
 		if len(fc.Path) != 0 {

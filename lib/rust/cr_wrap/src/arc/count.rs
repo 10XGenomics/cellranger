@@ -1,4 +1,3 @@
-#![expect(missing_docs)]
 use crate::arc::types::{
     ForceCellsArgs, MAX_CLUSTERS_RANGE, MinCounts, validate_distance, validate_strict_fraction,
 };
@@ -7,13 +6,13 @@ use crate::fastqs::FastqArgs;
 use crate::mrp_args::MrpArgs;
 use crate::utils::{CliPath, validate_id};
 use anyhow::{Result, bail, ensure};
-use clap::{self, Parser, value_parser};
+use clap::{Parser, value_parser};
 use cloud_utils;
-use cr_types::LibraryType;
-use cr_types::sample_def::SampleDef;
+use cr_types::{LibraryType, SampleDef};
 use ordered_float::NotNan;
-use serde::{self, Serialize};
+use serde::Serialize;
 use std::collections::HashMap;
+use universal_io::{CliUniversalPath, UniversalPath};
 
 /// A subcommand for controlling testing
 #[derive(Parser, Debug, Clone)]
@@ -65,7 +64,7 @@ pub struct CountArgs {
 
     /// The path to the 10x Cloud Analysis user token used to enable cell annotation. If not provided, will default to the location stored through cellranger-arc cloud auth setup
     #[clap(long, value_name = "PATH")]
-    tenx_cloud_token_path: Option<CliPath>,
+    tenx_cloud_token_path: Option<CliUniversalPath>,
 
     /// Cell annotation model to use. Valid model names can be viewed by running `cellranger-arc cloud annotation models` or on the 10x Genomics Support site.
     /// If this option is omitted or set to "auto", uses the default model for the species. If a cloud token is not available or the --disable-cell-annotation flag is used, cloud cell annotation will not be performed.
@@ -126,11 +125,13 @@ pub struct CountArgs {
     #[clap(long)]
     pub dry: bool,
 
+    /// Martian parameters
     #[clap(flatten)]
     pub mrp: MrpArgs,
 }
 
 impl CountArgs {
+    /// Create the Martian MRO parameters.
     pub fn to_mro_args(&self) -> Result<CountMro> {
         use LibraryType::{Atac, GeneExpression};
 
@@ -154,7 +155,7 @@ impl CountArgs {
 
         for l in libraries {
             let fq = FastqArgs {
-                fastqs: vec![CliPath::from(l.fastqs)],
+                fastqs: vec![CliUniversalPath::from(l.fastqs)],
                 project: l.project,
                 sample: Some(vec![l.sample]),
                 lanes: None,
@@ -162,12 +163,10 @@ impl CountArgs {
             match l.library_type {
                 Atac => seen_atac = true,
                 GeneExpression => seen_gex = true,
-                library_type => {
-                    bail!(
-                        "Invalid value in library_type column {library_type}: cellranger-arc count \
-                         is only compatible with `{GeneExpression}` and `{Atac}` libraries.",
-                    );
-                }
+                library_type => bail!(
+                    "Invalid value in library_type column {library_type}: cellranger-arc count \
+                     is only compatible with `{GeneExpression}` and `{Atac}` libraries.",
+                ),
             };
             sample_defs.extend(fq.get_sample_defs(l.library_type)?);
         }
@@ -183,12 +182,11 @@ impl CountArgs {
 
         // if the token path is not supplied, default to the value expected by
         // cellranger-arc cloud auth setup, which is $HOME/.config/txg/credentials
-        let mut tenx_cloud_token_path = c.tenx_cloud_token_path.clone();
+        let mut tenx_cloud_token_path = c.tenx_cloud_token_path.clone().map(UniversalPath::from);
         if tenx_cloud_token_path.is_none() && !c.skip_cell_annotation {
             match cloud_utils::default_token_path() {
                 Ok(default_token_path) => {
-                    tenx_cloud_token_path =
-                        Some(CliPath::from(std::path::PathBuf::from(default_token_path)));
+                    tenx_cloud_token_path = Some(UniversalPath::from(default_token_path));
                 }
                 Err(_) => {
                     eprintln!("{}", cloud_utils::cell_annotation_homedir_msg());
@@ -238,7 +236,7 @@ pub struct CountMro {
     pub no_secondary_analysis: bool,
     pub rna_r1_length: Option<usize>,
     pub rna_r2_length: Option<usize>,
-    pub tenx_cloud_token_path: Option<CliPath>,
+    pub tenx_cloud_token_path: Option<UniversalPath>,
     pub cell_annotation_model: Option<String>,
     pub skip_cell_annotation: bool,
 }

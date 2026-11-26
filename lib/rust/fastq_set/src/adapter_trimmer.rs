@@ -15,7 +15,7 @@
 //! A 5' adapter can be treated as a 3' adapter with
 //! the read reversed. Perhaps it makes sense to use
 //! this symmetry in the algorithm?
-#![expect(missing_docs)]
+
 use crate::WhichEnd;
 use crate::read_pair::WhichRead;
 use bio::alignment::pairwise::{self, MatchParams, Scoring};
@@ -92,7 +92,7 @@ const MIN_PATH_SCORE: i32 = -5;
 /// Hence, in order to deserialize from a JSON file/string for example, make sure
 /// you use the snake case
 /// ```rust
-/// use fastq_set::adapter_trimmer::AdapterLoc;
+/// use fastq_set::AdapterLoc;
 /// assert_eq!(serde_json::from_str::<AdapterLoc>(r#""anywhere""#).unwrap(), AdapterLoc::Anywhere);
 /// assert_eq!(serde_json::from_str::<AdapterLoc>(r#""non_internal""#).unwrap(), AdapterLoc::NonInternal);
 /// assert_eq!(serde_json::from_str::<AdapterLoc>(r#""anchored""#).unwrap(), AdapterLoc::Anchored);
@@ -124,7 +124,7 @@ pub enum AdapterLoc {
 /// # Example
 /// The example below shows how you can create an `Adapter` from a JSON string
 /// ```rust
-/// use fastq_set::adapter_trimmer::{Adapter, AdapterLoc};
+/// use fastq_set::{Adapter, AdapterLoc};
 /// use fastq_set::WhichEnd;
 /// let adapter_json_str = r#"{
 ///     "name": "spacer",
@@ -141,9 +141,13 @@ pub enum AdapterLoc {
 ///
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Adapter {
+    /// Name of the adapter.
     pub name: String,
+    /// Which end of the read the adapter is on.
     pub end: WhichEnd,
+    /// Location of the adapter.
     pub location: AdapterLoc,
+    /// Adapter sequence.
     pub seq: String,
 }
 
@@ -158,7 +162,7 @@ impl Adapter {
     ///
     /// # Example
     /// ```rust
-    /// use fastq_set::adapter_trimmer::{Adapter, AdapterLoc};
+    /// use fastq_set::{Adapter, AdapterLoc};
     /// use fastq_set::WhichEnd;
     /// let adapter = Adapter::new("custom_primer", WhichEnd::ThreePrime, AdapterLoc::Anywhere, "ACCGGTAACCGTTTAGC");
     /// ```
@@ -190,7 +194,7 @@ type Kmer = [u8; KMER_LEN];
 /// The following example demonstates how to trim an adapter from a single read
 ///
 /// ```rust
-/// use fastq_set::adapter_trimmer::{Adapter, AdapterLoc, AdapterTrimmer};
+/// use fastq_set::{Adapter, AdapterLoc, AdapterTrimmer};
 /// use fastq_set::WhichEnd;
 /// // Define the adapter
 /// let adapter = Adapter::new("my_primer",
@@ -236,7 +240,7 @@ impl AdapterTrimmer {
         );
 
         let cut_scores = CutScores::new(adapter.end, adapter.location);
-        let scoring = Scoring::from_scores(0, EDIT_SCORE, MATCH_SCORE, EDIT_SCORE)
+        let scoring = Scoring::from_scores(EDIT_SCORE, EDIT_SCORE, MATCH_SCORE, EDIT_SCORE)
             .xclip_prefix(cut_scores.read_prefix)
             .xclip_suffix(cut_scores.read_suffix)
             .yclip_prefix(cut_scores.adapter_prefix)
@@ -699,6 +703,7 @@ fn compute_path(
     })
 }
 
+/// A catalog of adapter trimmers for R1 and R2 reads.
 #[derive(Default)]
 pub struct ReadAdapterCatalog {
     adapter_names: HashSet<String>,
@@ -707,6 +712,7 @@ pub struct ReadAdapterCatalog {
 }
 
 impl ReadAdapterCatalog {
+    /// Create a new catalog from a map of adapters.
     pub fn new<S: BuildHasher>(adapter_map: &HashMap<WhichRead, Vec<Adapter>, S>) -> Self {
         let mut catalog = Self::default();
         for (read, adapters) in adapter_map {
@@ -717,6 +723,7 @@ impl ReadAdapterCatalog {
         catalog
     }
 
+    /// Add a trimmer to the catalog.
     pub fn push_trimmer(&mut self, read: WhichRead, trimmer: AdapterTrimmer) {
         assert!(
             self.adapter_names.insert(trimmer.adapter.name.clone()),
@@ -731,10 +738,12 @@ impl ReadAdapterCatalog {
         }
     }
 
+    /// Add an adapter to the catalog.
     pub fn add_adapter(&mut self, read: WhichRead, adapter: Adapter) {
         self.push_trimmer(read, AdapterTrimmer::new(adapter));
     }
 
+    /// Get the trimmers for the given read.
     pub fn get_trimmers(&self, read: WhichRead) -> &[AdapterTrimmer] {
         match read {
             WhichRead::R1 => &self.read1_trimmers,

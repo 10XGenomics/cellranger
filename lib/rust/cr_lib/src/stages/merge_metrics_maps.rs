@@ -1,6 +1,5 @@
 //! Martian stage MERGE_METRICS_MAPS
 //! Merge metrics JSON files.
-#![deny(missing_docs)]
 
 use anyhow::Result;
 use cr_types::MetricsFile;

@@ -1,8 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
 #
-
+"""Stage CLOUPE_PREPROCESS: build a cloupe file for Loupe Browser."""
 
 import os
 import shutil
@@ -44,11 +42,10 @@ stage CLOUPE_PREPROCESS(
     in  json     cells_per_sample,
     in  json     cells_per_tag,
     in  json     cells_per_protospacer,
-    in  json     cells_per_batch,
     in  csv      spatial_enrichment,
     in  path     spatial_deconvolution_path,
     in  bool     disable_cloupe,
-    in  str      matrix_type,
+    in  string   matrix_type,
     in  h5       spatial_cell_segment_mask,
     in  geojson  spatial_cell_segment_geojson,
     out cloupe   output_for_cloupe,
@@ -61,7 +58,7 @@ stage CLOUPE_PREPROCESS(
 """
 
 
-def get_gem_group_index_json(args, outs) -> str | None:
+def get_gem_group_index_json(args, outs) -> str | None:  # noqa: ANN001
     """Return the path of the gem_group_index.json file or None."""
     if args.gem_group_index_json:
         shutil.copy(args.gem_group_index_json, outs.gem_group_index_json)
@@ -76,12 +73,12 @@ def get_gem_group_index_json(args, outs) -> str | None:
             return None
 
 
-def get_analysis_h5_path(args) -> str:
+def get_analysis_h5_path(args) -> str:  # noqa: ANN001
     """Return the path of the analysis.h5 file."""
     return os.path.join(args.analysis, "analysis.h5")
 
 
-def do_not_make_cloupe(args) -> bool:
+def do_not_make_cloupe(args) -> bool:  # noqa: ANN001
     """Return True when this stage should not attempt to generate a cloupe file.
 
     #General:
@@ -112,7 +109,7 @@ def do_not_make_cloupe(args) -> bool:
         )
         return True
     # Spatial specific
-    if args.product_type == cr_constants.SPATIAL_PRODUCT_TYPE:
+    if args.product_type == cr_constants.SPATIAL_PRODUCT_TYPE:  # noqa: SIM102
         # Single sample cases
         if args.aggregation_csv is None:
             # Case4
@@ -133,7 +130,7 @@ def do_not_make_cloupe(args) -> bool:
     return False
 
 
-def split(args):
+def split(args):  # noqa: ANN001, ANN201
     if do_not_make_cloupe(args):
         return {"chunks": []}
 
@@ -153,7 +150,7 @@ def split(args):
     }
 
 
-def join(args, outs, _chunk_defs, _chunk_outs):
+def join(args, outs, _chunk_defs, _chunk_outs):  # noqa: ANN001, ANN201
     if do_not_make_cloupe(args):
         martian.clear(outs)
         return

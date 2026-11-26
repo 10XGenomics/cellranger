@@ -1,9 +1,6 @@
-#![expect(missing_docs)]
-use anyhow::{Context, Result, bail};
-use cr_types::reference::feature_reference::{
-    FeatureDef, FeatureReference, FeatureType, REQUIRED_FEATURE_TAGS, TargetSet,
-};
-use fastq_set::read_pair::WhichRead;
+use anyhow::{Context, Result, bail, ensure};
+use cr_types::{FeatureDef, FeatureReference, FeatureType, REQUIRED_FEATURE_TAGS, TargetSet};
+use fastq_set::WhichRead;
 use hdf5::Group;
 use hdf5::types::FixedAscii;
 use itertools::Itertools;
@@ -14,7 +11,7 @@ use std::str::FromStr;
 use transcriptome::Gene;
 
 /// Write the feature reference to an HDF5 group. For use in the matrix.h5 and molecule_info.h5
-pub fn to_h5(featref: &FeatureReference, group: &mut Group) -> Result<()> {
+pub fn feature_reference_to_h5(featref: &FeatureReference, group: &mut Group) -> Result<()> {
     let mut all_tag_keys = vec!["genome"];
 
     let have_feature_bc_cols = featref.feature_defs.iter().any(|x| !x.sequence.is_empty());
@@ -152,11 +149,13 @@ fn mk_byte_col<'a, F: (Fn(&'a FeatureDef) -> &'a [u8])>(
     Ok(())
 }
 
-pub fn from_h5(group: &Group) -> Result<FeatureReference> {
+/// Read a feature reference from an HDF5 group.
+pub fn feature_reference_from_h5(group: &Group) -> Result<FeatureReference> {
     let id = require_string_dataset(group, "id")?;
-    if id.is_empty() {
-        bail!("Couldn't find 'id' dataset in molecule_info.h5 file")
-    }
+    ensure!(
+        !id.is_empty(),
+        "Couldn't find 'id' dataset in molecule_info.h5 file"
+    );
 
     let name = require_string_dataset(group, "name")?;
     let feature_types: Vec<FeatureType> =
@@ -293,8 +292,10 @@ pub fn encode_ascii_xml(s: &str) -> Cow<'_, str> {
     Cow::Owned(t)
 }
 
+/// Length of the fixed ASCII string for feature IDs and names.
 pub const FA_LEN: usize = 256;
 const FA_ERR: &str = "Error saving gene / feature information. All gene and features names and ids must be less than 256 characters";
+/// Create a fixed ASCII string from a string slice.
 #[inline]
 pub fn make_fixed_ascii(s: &str) -> Result<FixedAscii<FA_LEN>> {
     let s = encode_ascii_xml(s);
@@ -364,7 +365,7 @@ fn get_extra_tags(all_tag_keys: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cr_types::reference::feature_reference::FeatureReferenceFile;
+    use cr_types::FeatureReferencePath;
     use hdf5::File;
     use pretty_assertions::assert_eq;
     use regex::Regex;
@@ -406,7 +407,7 @@ mod tests {
 
         if showroom_available() {
             let file = File::open(mat_path)?;
-            let fr_mat = from_h5(&file.group("matrix/features")?)?;
+            let fr_mat = feature_reference_from_h5(&file.group("matrix/features")?)?;
             compare_feature_refs(&fr_new, &fr_mat);
         }
 
@@ -414,9 +415,9 @@ mod tests {
         let tmp = NamedTempFile::new_in(".")?;
         let out_file = File::create(tmp.path())?;
         let mut group = out_file.create_group("features")?;
-        to_h5(&fr_new, &mut group)?;
+        feature_reference_to_h5(&fr_new, &mut group)?;
         // read it back in
-        let fr_roundtrip = from_h5(&group)?;
+        let fr_roundtrip = feature_reference_from_h5(&group)?;
 
         compare_feature_refs(&fr_roundtrip, &fr_new);
         Ok(())
@@ -439,10 +440,12 @@ mod tests {
         test_feature_io("test/feature/extra_commas.csv", None)
     }
 
-    fn test_feature_io(feature_csv: impl AsRef<Path>, legacy_mat_h5: Option<&str>) -> Result<()> {
+    fn test_feature_io(feature_csv: &str, legacy_mat_h5: Option<&str>) -> Result<()> {
         let fr_new = FeatureReference::from_paths(
             None,
-            Some(&FeatureReferenceFile::from(feature_csv.as_ref())),
+            Some(&FeatureReferencePath::from(
+                Path::new(feature_csv).with_extension("csv"),
+            )),
             None,
             None,
             None,
@@ -455,7 +458,7 @@ mod tests {
 
             if mat_path.exists() {
                 let file = File::open(mat_path)?;
-                let fr_mat = from_h5(&file.group("matrix/features")?)?;
+                let fr_mat = feature_reference_from_h5(&file.group("matrix/features")?)?;
                 compare_feature_refs(&fr_new, &fr_mat);
             }
         }
@@ -464,10 +467,10 @@ mod tests {
         let tmp = NamedTempFile::new_in(".")?;
         let out_file = File::create(tmp.path())?;
         let mut group = out_file.create_group("features")?;
-        to_h5(&fr_new, &mut group)?;
+        feature_reference_to_h5(&fr_new, &mut group)?;
 
         // read it back in
-        let fr_roundtrip = from_h5(&group)?;
+        let fr_roundtrip = feature_reference_from_h5(&group)?;
 
         compare_feature_refs(&fr_roundtrip, &fr_new);
         Ok(())
@@ -487,9 +490,9 @@ mod tests {
         // read from reference path
         let fr_orig = FeatureReference::from_paths(
             Some(&refdata_path("GRCh38-3.0.0/")),
-            Some(&FeatureReferenceFile::from(Path::new(
+            Some(&FeatureReferencePath::from(
                 "test/feature/crispr_features.csv",
-            ))),
+            )),
             None,
             None,
             None,
@@ -500,10 +503,10 @@ mod tests {
         let tmp = NamedTempFile::new_in(".")?;
         let out_file = File::create(tmp.path())?;
         let mut group = out_file.create_group("features")?;
-        to_h5(&fr_orig, &mut group)?;
+        feature_reference_to_h5(&fr_orig, &mut group)?;
 
         // read it back in
-        let fr_roundtrip = from_h5(&group)?;
+        let fr_roundtrip = feature_reference_from_h5(&group)?;
 
         compare_feature_refs(&fr_roundtrip, &fr_orig);
         Ok(())

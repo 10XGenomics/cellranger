@@ -1,4 +1,3 @@
-#![deny(missing_docs)]
 use crate::transcriptome::Exon;
 use anyhow::Result;
 use bio::io::fasta::IndexedReader;
@@ -102,7 +101,7 @@ mod test {
                 assert!(
                     &loaded_tx_seq == real_seq,
                     "tx_id: {} gencode: {} me: {}",
-                    &tx.id,
+                    tx.id,
                     std::str::from_utf8(real_seq).unwrap(),
                     std::str::from_utf8(&loaded_tx_seq).unwrap()
                 );
@@ -113,7 +112,7 @@ mod test {
 
         println!(
             "tried to validate {}, not found: {}",
-            &txome.transcripts.len(),
+            txome.transcripts.len(),
             not_found
         );
 

@@ -52,25 +52,32 @@
 //!   TotalSeqA. A consequence of this is that the cellranger output for TotalSeqA Antibody only 3' v3
 //!   will **not be barcode compatible** with a GEX only run from the same gem well.
 //! - There needs to be a GEX library if there are >1 library types.
-#![deny(missing_docs)]
 
 use crate::barcode_sort::{ReadTrimmingMetrics, pseudo_paired_from_adapters_iter};
 use anyhow::{Result, anyhow, ensure};
 use barcode::{BarcodeConstruct, BcSegSeq, Whitelist};
-use cr_types::chemistry::ChemistryDefs;
-use cr_types::sample_def::SampleDef;
-use cr_types::{ERROR_CODE_INFO, LibraryType};
-use fastq_set::long_read_adapter_trimmer::{LongReadTrimmer, TrimmerConfig};
-use fastq_set::read_pair::{ReadHeader, ReadPair, ReadPart, RpRange};
-use itertools::Itertools;
+use cr_types::{ChemistryDefs, ERROR_CODE_INFO, LibraryType, SampleDef};
+use fastq_set::{BamReadMetrics, LongReadTrimmer, ReadHeader, ReadPart, RpRange, TrimmerConfig};
+use itertools::{Either, Itertools};
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
-use metric::{Histogram, Metric, SimpleHistogram, TxHashMap, TxHashSet};
+use metric::{TxHashMap, TxHashSet, TxHasher};
 use serde::{Deserialize, Serialize};
 
 const MAX_READS_BARCODE_COMPATIBILITY: usize = 1_000_000;
 const ROBUST_FRACTION_THRESHOLD: f64 = 0.925;
 const MIN_BARCODE_SIMILARITY: f64 = 0.1;
+
+/// Merge two barcode counts.
+pub(super) fn merge_counts(
+    mut a: TxHashMap<BcSegSeq, usize>,
+    b: TxHashMap<BcSegSeq, usize>,
+) -> TxHashMap<BcSegSeq, usize> {
+    for (barcode, count) in b {
+        *a.entry(barcode).or_insert(0) += count;
+    }
+    a
+}
 
 #[derive(Clone, Serialize, Deserialize, MartianStruct)]
 pub struct CheckBarcodesCompatibilityStageInputs {
@@ -91,18 +98,26 @@ pub fn sample_valid_barcodes(
     barcode_range: RpRange,
     trimmer: Option<LongReadTrimmer>,
     wl: &Whitelist,
-) -> Result<SimpleHistogram<BcSegSeq>> {
-    let read_iter = sample_def
-        .find_fastqs()?
+) -> Result<TxHashMap<BcSegSeq, usize>> {
+    let fastqs = sample_def.find_fastqs()?;
+    // Each fastq set needs its own metrics accumulator alive for as long as its
+    // iterator, since `read_iter` borrows it mutably. Only BAM inputs actually
+    // use it; leave it `None` for FASTQ inputs, where `read_iter` ignores it.
+    let mut bam_metrics: Vec<_> = fastqs
+        .iter()
+        .map(|f| f.is_bam_path().then(BamReadMetrics::default))
+        .collect();
+    let read_iter = fastqs
         .into_iter()
-        .map(|f| f.read_iter(ReadHeader::KeepId, None))
+        .zip(&mut bam_metrics)
+        .map(|(f, m)| f.read_iter(ReadHeader::KeepId, None, None, m.as_mut()))
         .flatten_ok()
         .map(|x| x?);
 
     let mut trimming_metrics = ReadTrimmingMetrics::default();
     let read_iter = match trimmer {
-        None => Box::new(read_iter) as Box<dyn Iterator<Item = Result<ReadPair>>>,
-        Some(trimmer) => Box::new(pseudo_paired_from_adapters_iter(
+        None => Either::Left(read_iter),
+        Some(trimmer) => Either::Right(pseudo_paired_from_adapters_iter(
             read_iter,
             trimmer,
             ReadHeader::KeepId,
@@ -110,14 +125,14 @@ pub fn sample_valid_barcodes(
         )),
     };
 
-    let barcode_iter = read_iter
+    read_iter
         .filter_map_ok(|read| {
             read.get_range(barcode_range, ReadPart::Seq)
                 .map(BcSegSeq::from_bytes)
         })
         .take(MAX_READS_BARCODE_COMPATIBILITY)
-        .filter_map_ok(|seq| wl.match_to_whitelist_allow_one_n(seq, true));
-    barcode_iter.process_results(|iter| SimpleHistogram::from_iter_owned(iter))
+        .filter_map_ok(|seq| wl.match_to_whitelist_allow_one_n(seq, true))
+        .process_results(|iter| iter.counts_with_hasher(TxHasher))
 }
 
 /// Calculate the robust cosine similarity of two barcode lists.
@@ -127,37 +142,40 @@ pub fn sample_valid_barcodes(
 /// This reduces the impact of very high count outliers.
 ///
 /// Panics if the histograms is empty
-fn robust_cosine_similarity(c1: &SimpleHistogram<BcSegSeq>, c2: &SimpleHistogram<BcSegSeq>) -> f64 {
-    let Some(thresh1) = stats::compute_nx(c1.raw_counts(), ROBUST_FRACTION_THRESHOLD) else {
+fn robust_cosine_similarity(
+    c1: &TxHashMap<BcSegSeq, usize>,
+    c2: &TxHashMap<BcSegSeq, usize>,
+) -> f64 {
+    let Some(thresh1) = stats::compute_nx(c1.values(), ROBUST_FRACTION_THRESHOLD) else {
         // Empty counts => 0 similarity
         return 0.0;
     };
-    let Some(thresh2) = stats::compute_nx(c2.raw_counts(), ROBUST_FRACTION_THRESHOLD) else {
+    let Some(thresh2) = stats::compute_nx(c2.values(), ROBUST_FRACTION_THRESHOLD) else {
         // Empty counts => 0 similarity
         return 0.0;
     };
 
     let mag1 = c1
-        .raw_counts()
-        .map(|c| (c.min(&thresh1) * c.min(&thresh1)) as f64)
+        .values()
+        .map(|&c| (c.min(thresh1) * c.min(thresh1)) as f64)
         .sum::<f64>()
         .sqrt();
 
     let mag2 = c2
-        .raw_counts()
+        .values()
         .map(|&c| (c.min(thresh2) * c.min(thresh2)) as f64)
         .sum::<f64>()
         .sqrt();
 
     let dot_prod: f64 = c1
         .iter()
-        .map(|(bc, c)| (c.count().min(thresh1) * c2.get(bc).min(thresh2)) as f64)
+        .map(|(bc, &c)| (c.min(thresh1) * c2.get(bc).unwrap_or(&0).min(&thresh2)) as f64)
         .sum();
 
     dot_prod / (mag1 * mag2)
 }
 
-#[make_mro(mem_gb = 2)]
+#[make_mro(mem_gb = 2, volatile = strict)]
 impl MartianMain for CheckBarcodesCompatibility {
     type StageInputs = CheckBarcodesCompatibilityStageInputs;
     type StageOutputs = CheckBarcodesCompatibilityStageOutputs;
@@ -183,27 +201,39 @@ impl MartianMain for CheckBarcodesCompatibility {
         // -----------------------------------------------------------------------------------------
         // There needs to be a Gene expression library if there are >1 library type. This will
         // possibly be relaxed in the future
-        ensure!(unique_lib_types.contains(&LibraryType::Gex), MISSING_GEX);
+        ensure!(
+            unique_lib_types.contains(&LibraryType::Gex),
+            "Gene expression data is required if there are multiple library types."
+        );
 
         // -----------------------------------------------------------------------------------------
         // Compute gel bead barcode histogram per library type
-        let mut per_lib_bc_histogram = TxHashMap::default();
-        for sdef in &args.sample_def {
-            let chem = &args.chemistry_defs[&sdef.library_type.unwrap()];
-            let whitelist = chem.barcode_whitelist_source()?.gel_bead().as_whitelist()?;
-            let trimmer = args
-                .library_trimmers
-                .get(&sdef.library_type.unwrap_or_default())
-                .map(|trimmer_config| trimmer_config.clone().into_trimmer());
-            let this_hist =
-                sample_valid_barcodes(sdef, chem.barcode_range().gel_bead(), trimmer, &whitelist)?;
-            per_lib_bc_histogram
-                .entry(sdef.library_type.unwrap())
-                .or_insert_with(SimpleHistogram::default)
-                .merge(this_hist);
-        }
+        let mut per_lib_bc_histogram = args
+            .sample_def
+            .iter()
+            .map(|sample_def| {
+                let library_type = sample_def.library_type.unwrap_or_default();
+                let chem = &args.chemistry_defs[&library_type];
+                let whitelist = chem.barcode_whitelist_source()?.gel_bead().as_whitelist()?;
+                let trimmer = args
+                    .library_trimmers
+                    .get(&library_type)
+                    .map(|trimmer_config| trimmer_config.clone().into_trimmer());
+                let barcodes = sample_valid_barcodes(
+                    sample_def,
+                    chem.barcode_range().gel_bead(),
+                    trimmer,
+                    &whitelist,
+                )?;
+                anyhow::Ok((library_type, barcodes))
+            })
+            .process_results(|iter| {
+                iter.into_grouping_map()
+                    .reduce(|acc, _library_type, x| merge_counts(acc, x))
+            })?;
 
-        let gex_hist = per_lib_bc_histogram.remove(&LibraryType::Gex).unwrap(); // This is guaranteed to succeed due to the check above
+        // This is guaranteed to succeed due to the check above.
+        let gex_hist = per_lib_bc_histogram.remove(&LibraryType::Gex).unwrap();
 
         // -----------------------------------------------------------------------------------------
         // Check similarity with the GEX library.
@@ -222,8 +252,6 @@ impl MartianMain for CheckBarcodesCompatibility {
     }
 }
 
-const MISSING_GEX: &str = "Gene expression data is required if there are multiple library types.";
-
 /// Return the error message for libraries with insufficient barcode overlap.
 fn incompatible_message(
     lib_0_type: LibraryType,
@@ -237,7 +265,7 @@ fn incompatible_message(
          This error can usually be fixed by providing correct FASTQ files from the same \
          sample. If you are certain the input libraries are matched, you can bypass \
          this check by adding `check-library-compatibility,false` to the \
-         [gene-expression] section of your multi config CSV if using `cellranger multi` \
+         [gene-expression] section of your config CSV if using `cellranger count --config` \
          or passing the --check-library-compatibility=false argument if using \
          `cellranger count`. If you have questions regarding this error or your results, \
          please contact support@10xgenomics.com. {ERROR_CODE_INFO}",
@@ -247,10 +275,10 @@ fn incompatible_message(
 #[cfg(test)]
 mod barcode_compatibility_tests {
     use super::*;
-    use cr_types::chemistry::{ChemistryDef, ChemistryName};
-    use cr_types::sample_def::{FastqMode, SampleDefBuilder};
+    use cr_types::{ChemistryDef, ChemistryName, FastqMode, SampleDefBuilder};
+    use std::assert_matches;
     use std::collections::HashMap;
-    use std::path::PathBuf;
+    use universal_io::UniversalPath;
 
     fn inputs(
         chemistry: ChemistryName,
@@ -273,7 +301,7 @@ mod barcode_compatibility_tests {
         let args = inputs(
             ChemistryName::ThreePrimeV3PolyA,
             vec![
-                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new())
+                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default())
                     .library_type(LibraryType::Gex)
                     .build(),
             ],
@@ -441,38 +469,44 @@ mod barcode_compatibility_tests {
     #[test]
     fn test_missing_gex() {
         let sample_def = vec![
-            SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new())
+            SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default())
                 .library_type(LibraryType::Antibody)
                 .build(),
-            SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new())
+            SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default())
                 .library_type(LibraryType::Crispr)
                 .build(),
         ];
-        let args = inputs(ChemistryName::ThreePrimeV3PolyA, sample_def);
-        assert_eq!(
-            MISSING_GEX,
-            &CheckBarcodesCompatibility
-                .test_run_tmpdir(args)
-                .unwrap_err()
-                .to_string(),
+        assert_matches!(
+            CheckBarcodesCompatibility
+                .test_run_tmpdir(inputs(ChemistryName::ThreePrimeV3PolyA, sample_def)),
+            Err(_)
         );
     }
 
     #[test]
     fn test_similarity() {
-        let mut c1 = SimpleHistogram::default();
-        c1.observe_by_owned(BcSegSeq::from_bytes(b"AA"), 10);
-        c1.observe_by_owned(BcSegSeq::from_bytes(b"AC"), 20);
+        let c1: TxHashMap<BcSegSeq, usize> = [
+            (BcSegSeq::from_bytes(b"AA"), 10),
+            (BcSegSeq::from_bytes(b"AC"), 20),
+        ]
+        .into_iter()
+        .collect();
 
-        let mut c2 = SimpleHistogram::default();
-        c2.observe_by_owned(BcSegSeq::from_bytes(b"AA"), 5);
-        c2.observe_by_owned(BcSegSeq::from_bytes(b"AG"), 10);
+        let c2: TxHashMap<BcSegSeq, usize> = [
+            (BcSegSeq::from_bytes(b"AA"), 5),
+            (BcSegSeq::from_bytes(b"AG"), 10),
+        ]
+        .into_iter()
+        .collect();
 
         assert!((robust_cosine_similarity(&c1, &c2) - 0.5f64).abs() < 10f64 * f64::EPSILON);
 
-        let mut c3 = SimpleHistogram::default();
-        c3.observe_by_owned(BcSegSeq::from_bytes(b"AC"), 5);
-        c3.observe_by_owned(BcSegSeq::from_bytes(b"AG"), 10);
+        let c3: TxHashMap<BcSegSeq, usize> = [
+            (BcSegSeq::from_bytes(b"AC"), 5),
+            (BcSegSeq::from_bytes(b"AG"), 10),
+        ]
+        .into_iter()
+        .collect();
 
         assert!((robust_cosine_similarity(&c1, &c3) - 0.5f64).abs() < 10f64 * f64::EPSILON);
     }

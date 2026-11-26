@@ -1,4 +1,5 @@
 //! Measure fraction of local wall time consumed by an action.
+#![expect(dead_code)]
 
 use std::io::{Write, stderr};
 use std::time::{Duration, Instant};

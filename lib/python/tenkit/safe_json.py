@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2014 10X Genomics, Inc. All rights reserved.
 #
 
@@ -48,7 +46,7 @@ def desanitize_value[T: str | float | int | bool | None](x: T) -> float | T:
         return x
 
 
-def _sanitize_key(k: Any) -> str:
+def _sanitize_key(k: Any) -> str:  # noqa: ANN401
     if isinstance(k, str):
         return k
     elif isinstance(k, bytes):
@@ -61,7 +59,7 @@ def _sanitize_key(k: Any) -> str:
 
 def _sanitize_scalar(
     data: bytes | PurePath | float | np.integer | np.floating,
-) -> None | str | int | float:
+) -> str | int | float | None:
     if isinstance(data, str | int | bool):
         return data
     elif isinstance(data, bytes):
@@ -83,15 +81,14 @@ def _sanitize_scalar(
 
 
 def _dict_items(
-    data,
+    data,  # noqa: ANN001
     # Adapted from the standard library lib/python3.8/json/encoder.py
     ## HACK: hand-optimized bytecode; turn globals into locals
-    # pylint: disable=redefined-builtin
-    dict: type[dict] = dict,
+    dict: type[dict] = dict,  # noqa: A002
     fields: Callable[[Any], Iterable[dataclasses.Field[Any]]] = dataclasses.fields,
-    getattr=getattr,
-    hasattr=hasattr,
-    is_dataclass=dataclasses.is_dataclass,
+    getattr=getattr,  # noqa: A002, ANN001
+    hasattr=hasattr,  # noqa: A002, ANN001
+    is_dataclass=dataclasses.is_dataclass,  # noqa: ANN001
 ) -> Iterable[tuple[Any, Any]] | None:
     if isinstance(data, dict):
         return data.items()
@@ -107,11 +104,11 @@ def _dict_items(
             return data.items()
         elif hasattr(data, "__getitem__"):
             # Not a dict, but has keys and key lookup
-            return ((key, data[key]) for key in data.keys())
+            return ((key, data[key]) for key in data.keys())  # noqa: SIM118
     return None
 
 
-def json_sanitize(data) -> None | dict[str, Any] | int | str | float | list[Any]:
+def json_sanitize(data) -> dict[str, Any] | int | str | float | list[Any] | None:  # noqa: ANN001
     """Convert data into a form that will correctly serialize to json.
 
     Yuck yuck yuck yuck yuck!
@@ -144,7 +141,7 @@ def json_sanitize(data) -> None | dict[str, Any] | int | str | float | list[Any]
         return data
 
 
-def safe_jsonify(data: Any, pretty: bool = False, **kwargs) -> str:
+def safe_jsonify(data: Any, pretty: bool = False, **kwargs) -> str:  # noqa: ANN003, ANN401
     """Dump an object to a string as json, after sanitizing it.
 
     Note:
@@ -163,7 +160,7 @@ def safe_jsonify(data: Any, pretty: bool = False, **kwargs) -> str:
     return json.dumps(data, cls=NumpyAwareJSONEncoder, **kwargs)
 
 
-def _is_safe(data: Any) -> bool:
+def _is_safe(data: Any) -> bool:  # noqa: ANN401
     """Returns True if we can use the default encoder.
 
     This allows us to short-circuit all of the custom logic to use the native
@@ -191,7 +188,7 @@ def _is_safe(data: Any) -> bool:
     return False
 
 
-def _make_iterencode(
+def _make_iterencode(  # noqa: PLR0913
     enc: Callable[[Any, int], Iterable[str]],
     indent: str | None,
     sort_keys: bool,
@@ -200,19 +197,18 @@ def _make_iterencode(
     *,
     # Adapted from the standard library lib/python3.8/json/encoder.py
     ## HACK: hand-optimized bytecode; turn globals into locals
-    # pylint: disable=redefined-builtin,too-many-arguments
-    float: type[float] = float,
-    int: type[int] = int,
-    isinstance=isinstance,
-    str: type[str] = str,
-    bool: type[bool] = bool,
-    bytes: type[bytes] = bytes,
-    len=len,
-    hasattr=hasattr,
-    sorted=sorted,
+    float: type[float] = float,  # noqa: A002
+    int: type[int] = int,  # noqa: A002
+    isinstance=isinstance,  # noqa: A002, ANN001
+    str: type[str] = str,  # noqa: A002
+    bool: type[bool] = bool,  # noqa: A002
+    bytes: type[bytes] = bytes,  # noqa: A002
+    len=len,  # noqa: A002, ANN001
+    hasattr=hasattr,  # noqa: A002, ANN001
+    sorted=sorted,  # noqa: A002, ANN001
     _is_safe: Callable[[Any], bool] = _is_safe,
     _sanitize_key: Callable[[Any], str] = _sanitize_key,
-    _sanitize_scalar: Callable[[Any], None | str | int | float] = _sanitize_scalar,
+    _sanitize_scalar: Callable[[Any], str | int | float | None] = _sanitize_scalar,
     _dict_items: Callable[[Any], Iterable[tuple[Any, Any]] | None] = _dict_items,
 ) -> Callable[[Any, int], Generator[str, None, None]]:
     # pylint: disable=too-many-locals
@@ -273,7 +269,7 @@ def _make_iterencode(
             yield newline_indent[: -len(indent)]
         yield "}"
 
-    def _iterencode(obj: Any, depth: int) -> Generator[str, None, None]:
+    def _iterencode(obj: Any, depth: int) -> Generator[str, None, None]:  # noqa: ANN401
         if obj is None or (_is_safe(obj) if not indent else isinstance(obj, (str, int, bool))):
             yield from enc(obj, depth)
         elif isinstance(obj, bytes | PurePath | float | float64 | integer):
@@ -297,7 +293,7 @@ class NumpyAwareJSONEncoder(json.JSONEncoder):
     For other numpy types, uses obj.item() to extract a python scalar.
     """
 
-    def default(self, o: Any) -> Any:  # pylint: disable=method-hidden
+    def default(self, o: Any) -> Any:  # noqa: ANN401
         """Convert a 1D np.ndarray into something json-serializable.
 
         Returns:
@@ -318,13 +314,13 @@ class NumpyAwareJSONEncoder(json.JSONEncoder):
             return {_sanitize_key(k): self.default(v) for k, v in o.items()}
         elif hasattr(o, "keys"):
             # Dictionary-like case
-            return {_sanitize_key(k): self.default(o[k]) for k in o.keys()}
+            return {_sanitize_key(k): self.default(o[k]) for k in o.keys()}  # noqa: SIM118
         elif isinstance(o, Iterable):
             # Anything else that looks like a list.
             return [self.default(item) for item in o]
         return json.JSONEncoder.default(self, o)
 
-    def iterencode(self, o: Any, _one_shot: bool = False) -> Iterator[str]:
+    def iterencode(self, o: Any, _one_shot: bool = False) -> Iterator[str]:  # noqa: ANN401
         """Encode the given object and yield each string as available.
 
         For example::
@@ -362,7 +358,7 @@ class NumpyAwareJSONEncoder(json.JSONEncoder):
         )(o, 0)
 
 
-def _pretty_kwargs(kwargs: dict[str, Any]):
+def _pretty_kwargs(kwargs: dict[str, Any]):  # noqa: ANN202
     """Update kwargs with defaults for "pretty printing" json."""
     kwargs.setdefault("indent", 4)
     kwargs.setdefault("sort_keys", True)
@@ -370,7 +366,11 @@ def _pretty_kwargs(kwargs: dict[str, Any]):
 
 
 def dump_numpy(
-    data: Any, fp: IO[str], *, pretty: bool = False, **kwargs  # pylint: disable=invalid-name
+    data: Any,  # noqa: ANN401
+    fp: IO[str],
+    *,
+    pretty: bool = False,
+    **kwargs,  # noqa: ANN003
 ) -> None:
     """Dump object to json, converting numpy objects to reasonable JSON.
 

@@ -61,13 +61,12 @@ LOW_UMI_BARCODE_KEY = "Low UMI Barcode"
 def get_coarse_cell_type_map() -> dict[str, str]:
     """Get map between OBO celltypes and cell types we keep."""
     with open(CAS_CELL_TYPE_MAP_PATH) as f:
-        tree_dct = dict(
-            (
-                row[SOURCE_NODE_MAP_KEY].replace(",", "").lower(),
-                row[TARGET_NODE_MAP_KEY].replace(",", "").lower(),
-            )
+        tree_dct = {
+            row[SOURCE_NODE_MAP_KEY].replace(",", "").lower(): row[TARGET_NODE_MAP_KEY]
+            .replace(",", "")
+            .lower()
             for row in csv.DictReader(f)
-        )
+        }
 
     with open(CAS_DISPLAY_MAP_PATH) as jsonfile:
         display_long_dct = json.load(jsonfile)
@@ -83,13 +82,10 @@ def get_coarse_cell_type_map() -> dict[str, str]:
 def get_fine_cell_type_map() -> dict[str, str]:
     """Get map between OBO celltypes and fine cell types we keep."""
     with open(CAS_CELL_TYPE_MAP_PATH) as f:
-        dct = dict(
-            (
-                row[SOURCE_NODE_MAP_KEY].replace(",", "").lower(),
-                row[TARGET_NODE_MAP_KEY],
-            )
+        dct = {
+            row[SOURCE_NODE_MAP_KEY].replace(",", "").lower(): row[TARGET_NODE_MAP_KEY]
             for row in csv.DictReader(f)
-        )
+        }
 
     dct[NO_CAS_VALUE] = NO_CAS_VALUE
     dct[NO_GROUND_TRUTH_VALUE] = NO_GROUND_TRUTH_VALUE
@@ -99,7 +95,7 @@ def get_fine_cell_type_map() -> dict[str, str]:
 def get_bucket_dict() -> dict[str, int]:
     """Get cell type to bucket map."""
     dct = get_coarse_cell_type_map()
-    level_2_keys = set(x.lower().replace(",", "") for x in dct.values()) - {
+    level_2_keys = {x.lower().replace(",", "") for x in dct.values()} - {
         NO_CAS_VALUE,
         NO_GROUND_TRUTH_VALUE,
         DEFAULT_CELL_MAPPING,

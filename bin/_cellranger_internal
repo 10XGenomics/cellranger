@@ -9,15 +9,8 @@ PRODUCT=cellranger
 SUBCMDS=(
     mkfastq
     --
-    count
-    aggr
-    reanalyze
-    mat2csv
-    --
     mkgtf
     mkref
-    --
-    vdj
     --
     mkvdjref
     --

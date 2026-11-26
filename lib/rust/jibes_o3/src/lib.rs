@@ -34,7 +34,7 @@ fn lmultinomial_comb(cnts: &Array1<f64>) -> f64 {
     let denominator: f64 = cnts.iter().map(|x| lfactorial(*x)).sum();
     numerator - denominator
 }
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone)]
 struct JibesModelO3 {
     #[pyo3(get)]
@@ -105,7 +105,7 @@ impl JibesModelO3 {
 }
 
 #[pyclass]
-#[allow(non_snake_case)]
+#[expect(non_snake_case)]
 struct JibesEMO3 {
     #[pyo3(get)]
     pub n_gems: i32,
@@ -123,7 +123,7 @@ struct JibesEMO3 {
     // `data` on the python side
     pub counts: Array2<f64>,
     #[pyo3(get)]
-    pub data: Option<PyObject>,
+    pub data: Option<Py<PyAny>>,
     #[pyo3(get)]
     pub estimated_cells: f64,
     #[pyo3(get)]
@@ -209,7 +209,7 @@ impl JibesEMO3 {
                         .map(|x| *x.0 * *x.1)
                         .sum::<f64>();
             }
-            #[allow(non_snake_case)]
+            #[expect(non_snake_case)]
             let XTWY = array![first_elem, second_elem];
 
             //Next calculate (X^T W X), a 2x2 symmetrical matrix
@@ -297,7 +297,7 @@ impl JibesEMO3 {
 #[pymethods]
 impl JibesEMO3 {
     #[getter]
-    #[allow(non_snake_case)]
+    #[expect(non_snake_case)]
     fn get_X<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         // Get the regression matrix present in the python code (need to add intercept term to latent states)
 
@@ -324,19 +324,15 @@ impl JibesEMO3 {
     #[pyo3(signature=(data, model, optimize_pop_freqs=false, max_k_lets=3, n_gems=95000))]
     fn new(
         py: Python<'_>,
-        data: PyObject,
+        data: Py<PyAny>,
         model: &JibesModelO3,
         optimize_pop_freqs: bool,
         max_k_lets: usize,
         n_gems: i32,
     ) -> Self {
         // Copy this to rust to make it easier to deal with
-        let cnt_data = pyarray2_to_array2_f64(
-            data.getattr(py, "counts")
-                .unwrap()
-                .downcast_bound(py)
-                .unwrap(),
-        );
+        let cnt_data =
+            pyarray2_to_array2_f64(data.getattr(py, "counts").unwrap().bind(py).cast().unwrap());
         // What's the largest k-let we're likely to see?
         let n = cnt_data.dim().0;
         let estimated_cells = calculate_expected_total_cells(n as i32, n_gems)
@@ -451,7 +447,7 @@ impl JibesEMO3 {
         self.LL = marginal.sum() + ll_max.sum();
     }
 
-    #[allow(non_snake_case)]
+    #[expect(non_snake_case)]
     fn one_EM_step(&mut self) -> f64 {
         // Perform one step of the EM algorithm.
         // :returns The current LL of the model.
@@ -465,7 +461,7 @@ impl JibesEMO3 {
         self.iterations += 1;
         self.LL
     }
-    #[allow(non_snake_case)]
+    #[expect(non_snake_case)]
     #[pyo3(signature=(max_reps=50000, abs_tol=1e-2, rel_tol=1e-7))]
     fn perform_EM(&mut self, max_reps: i32, abs_tol: f64, rel_tol: f64) -> f64 {
         //  Run the EM algorithm until either max_reps is exceeded or the change in  the LL after
@@ -492,8 +488,8 @@ impl JibesEMO3 {
                 if rep > max_reps {
                     break;
                 }
-                if !(last_ll == f64::NEG_INFINITY)
-                    & ((abs_change < abs_tol) | (rel_change < rel_tol))
+                if !(last_ll == f64::NEG_INFINITY) && (abs_change < abs_tol)
+                    || (rel_change < rel_tol)
                 {
                     println!("EM algorithm has converged.");
                     self.converged = true;
@@ -546,7 +542,7 @@ impl JibesEMO3 {
 // Rather convoluted way to call the original method, perhaps there's something better?
 #[pyfunction]
 fn calculate_expected_total_cells(n_bcs: i32, n_gems: i32) -> PyResult<f64> {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let cr_fa = PyModule::import(py, "cellranger.feature.feature_assigner")?;
         let total = cr_fa
             .getattr("calculate_expected_total_cells")?
@@ -557,19 +553,19 @@ fn calculate_expected_total_cells(n_bcs: i32, n_gems: i32) -> PyResult<f64> {
 }
 
 fn generate_all_multiplets(num_tags: i32, max_multiplets: i32, k_let_limited: bool) -> Array2<f64> {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let combinatorics = PyModule::import(py, "cellranger.analysis.combinatorics").unwrap();
         let total = combinatorics
             .getattr("generate_all_multiplets_as_array")
             .unwrap()
             .call1((num_tags, max_multiplets, k_let_limited))
             .unwrap();
-        pyarray2_to_array2_i32(total.downcast::<PyArray2<i32>>().unwrap())
+        pyarray2_to_array2_i32(total.cast::<PyArray2<i32>>().unwrap())
     })
 }
 
 fn get_multiplet_counts_unrounded(estimated_cells: f64, max_klet: i16, n_gems: i32) -> Vec<f64> {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let cr_fa = PyModule::import(py, "cellranger.feature.feature_assigner").unwrap();
         let probs = cr_fa
             .getattr("get_multiplet_counts_unrounded")
@@ -577,7 +573,7 @@ fn get_multiplet_counts_unrounded(estimated_cells: f64, max_klet: i16, n_gems: i
             .call1((estimated_cells, max_klet, n_gems))
             .unwrap();
         println!("Probs = {probs}");
-        probs.downcast::<PyArray1<f64>>().unwrap().to_vec().unwrap()
+        probs.cast::<PyArray1<f64>>().unwrap().to_vec().unwrap()
     })
 }
 

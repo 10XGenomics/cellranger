@@ -25,21 +25,18 @@
 //! as a per-mode `reduce_plan`. A single streaming pass scatters the per-group statistics AND
 //! appends the target-gene bootstrap cells; peak memory is the two per-mode accumulators
 //! (`n_genes × n_groups`), bounded and independent of the matrix's nnz.
-#![deny(missing_docs)]
 
 use crate::crispr_perturbation_stats::{GroupStats, PerturbationReducer};
-use anyhow::{Context, Result, bail};
-use cr_h5::count_matrix::{
-    BarcodeCountOffset, BarcodeWithGemGroup, Count, CountMatrix, CountMatrixFile,
-    FEATURE_REF_GROUP, MATRIX_GROUP,
-};
+use anyhow::{Context, Result, ensure};
 use cr_h5::{
-    extend_dataset, feature_reference_io, make_column_ds, scalar_attribute, write_column_ds,
+    BarcodeCountOffset, BarcodeWithGemGroup, COLUMN_CHUNK_SZ, Count, CountMatrix, CountMatrixFile,
+    FEATURE_REF_GROUP, MATRIX_GROUP, extend_dataset, feature_reference_to_h5, make_column_ds,
+    scalar_attribute, write_column_ds,
 };
-use cr_types::H5File;
-use cr_types::reference::feature_reference::{FeatureDef, FeatureReference, FeatureType};
+use cr_types::{FeatureDef, FeatureReference, FeatureType, H5File};
 use hdf5::Dataset;
 use hdf5::types::{FixedAscii, VarLenAscii, VarLenUnicode};
+use itertools::Itertools;
 use martian::{MartianRover, MartianStage, MartianVoid, Resource, StageDef};
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::FileTypeRead;
@@ -50,7 +47,12 @@ use std::path::Path;
 use std::str::FromStr;
 
 const STATS_GROUP: &str = "stats";
-const FLUSH: usize = 1 << 18; // per-output append-buffer flush threshold
+const FLUSH: usize = COLUMN_CHUNK_SZ; // per-output append-buffer flush threshold
+
+/// Upper bound on the memory one open `BootstrapOut` holds for its `data` and `indices` columns:
+/// the append buffer plus the single uncompressed chunk its dataset cache retains.
+const BOOTSTRAP_WRITER_BYTES: usize =
+    (FLUSH + COLUMN_CHUNK_SZ) * (size_of::<Count>() + size_of::<BarcodeCountOffset>());
 
 /// Per-mode reduction plan from `COMPUTE_PRESPLIT_ASSIGNMENT`.
 #[derive(Clone, Deserialize)]
@@ -126,8 +128,7 @@ struct BootstrapOut {
 }
 
 impl BootstrapOut {
-    fn create(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
+    fn create(path: &H5File) -> Result<Self> {
         let file =
             hdf5::File::create(path).with_context(|| format!("creating {}", path.display()))?;
         let group = file.create_group(MATRIX_GROUP)?;
@@ -155,13 +156,22 @@ impl BootstrapOut {
         count_total: f64,
     ) -> Result<()> {
         for &(row, count) in entries {
+            // Flush full buffers only, so their capacity stays at FLUSH and every write fills
+            // whole chunks.
+            if self.data_buf.len() == FLUSH {
+                self.flush()?;
+            }
             self.data_buf.push(count);
             self.idx_buf.push(row);
         }
         self.bc_counts.push(entries.len() as i64);
         self.bc_list.push(bc);
         self.count_total.push(count_total);
-        if self.data_buf.len() >= FLUSH {
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if !self.data_buf.is_empty() {
             extend_dataset(&self.data_ds, &self.data_buf)?;
             self.data_buf.clear();
             extend_dataset(&self.idx_ds, &self.idx_buf)?;
@@ -171,12 +181,7 @@ impl BootstrapOut {
     }
 
     fn finalize(&mut self, feature_ref: &FeatureReference, n_features: usize) -> Result<()> {
-        if !self.data_buf.is_empty() {
-            extend_dataset(&self.data_ds, &self.data_buf)?;
-            self.data_buf.clear();
-            extend_dataset(&self.idx_ds, &self.idx_buf)?;
-            self.idx_buf.clear();
-        }
+        self.flush()?;
         let mut indptr: Vec<i64> = Vec::with_capacity(self.bc_counts.len() + 1);
         indptr.push(0);
         let mut tot = 0i64;
@@ -197,7 +202,7 @@ impl BootstrapOut {
         write_column_ds(&self.group, "count_total", &self.count_total)?;
         // Feature reference (the target-gene subset) so `select_features_by_ids` works downstream.
         let mut fg = self.group.create_group(FEATURE_REF_GROUP)?;
-        feature_reference_io::to_h5(feature_ref, &mut fg)?;
+        feature_reference_to_h5(feature_ref, &mut fg)?;
         write_matrix_file_attributes(&self.file)?;
         Ok(())
     }
@@ -232,13 +237,12 @@ fn write_matrix_file_attributes(file: &hdf5::File) -> Result<()> {
 /// `/matrix/features` (+ matrix file attrs) so `CountMatrix.load_feature_ref_from_h5_file` can read
 /// it — used for the shared `control_stats`.
 fn write_group_stats(
-    path: impl AsRef<Path>,
+    path: &Path,
     groups: &[GroupStats],
     names: &[&str],
     n_genes: usize,
     feature_ref: Option<&FeatureReference>,
 ) -> Result<()> {
-    let path = path.as_ref();
     let file = hdf5::File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let g = file.create_group(STATS_GROUP)?;
     let n = groups.len();
@@ -276,7 +280,7 @@ fn write_group_stats(
     let names_h5: Vec<VarLenUnicode> = names
         .iter()
         .map(|s| VarLenUnicode::from_str(s))
-        .collect::<std::result::Result<_, _>>()?;
+        .try_collect()?;
     if names_h5.is_empty() {
         g.new_dataset::<VarLenUnicode>()
             .shape(0)
@@ -291,7 +295,7 @@ fn write_group_stats(
     if let Some(fref) = feature_ref {
         let matrix_group = file.create_group(MATRIX_GROUP)?;
         let mut fg = matrix_group.create_group(FEATURE_REF_GROUP)?;
-        feature_reference_io::to_h5(fref, &mut fg)?;
+        feature_reference_to_h5(fref, &mut fg)?;
         write_matrix_file_attributes(&file)?;
     }
     Ok(())
@@ -333,6 +337,32 @@ fn bootstrap_subset(
     (subset, boot_of_gex)
 }
 
+/// Memory to reserve for the join, in GiB.
+///
+/// The matrix counts are streamed and never resident. Two terms scale with the data:
+///   - the two per-mode accumulators, each holding {Σw, Σw², feature_sums} = 24 B per
+///     (GEX gene × group), for `P_by_feature + P_by_target + 2` groups. Sparse groups leave pages
+///     unfaulted, so this is an upper bound.
+///   - the bootstrap outputs, which all stay open during the pass: one per MEASURE chunk of each
+///     mode plus the control, each bounded by `BOOTSTRAP_WRITER_BYTES`.
+///
+/// The remaining overhead grows with the data too, so the margin is proportional to the bound plus
+/// a fixed base. It comprises the matrix barcode and feature metadata, reader prefetch and HDF5
+/// buffers, per-cell bootstrap scalars, and the per-chunk statistics transients of about
+/// `(P / num_chunks) · n_gex · 48 B` (the finalized group copies plus the dense output arrays).
+fn join_mem_gib(n_gex: usize, plan: &ReducePlan) -> isize {
+    const MARGIN: f64 = 1.25;
+    const BASE_GIB: f64 = 2.0;
+    const FLOOR_GIB: f64 = 2.0;
+    const GIB: f64 = (1u64 << 30) as f64;
+    let n_groups = plan.by_feature.num_perturbations + plan.by_target.num_perturbations + 2;
+    let acc_bytes = 24.0 * (n_gex as f64) * (n_groups as f64);
+    let n_writers = plan.by_feature.num_chunks + plan.by_target.num_chunks + 1;
+    let writer_bytes = (n_writers as f64) * (BOOTSTRAP_WRITER_BYTES as f64);
+    let bound_gib = (acc_bytes + writer_bytes) / GIB;
+    (bound_gib * MARGIN + BASE_GIB).ceil().max(FLOOR_GIB) as isize
+}
+
 #[make_mro(volatile = strict)]
 impl MartianStage for SplitPerturbationMatrix {
     type StageInputs = SplitPerturbationMatrixStageInputs;
@@ -345,28 +375,6 @@ impl MartianStage for SplitPerturbationMatrix {
         args: Self::StageInputs,
         _rover: MartianRover,
     ) -> Result<StageDef<Self::ChunkInputs>> {
-        // Peak memory is the two per-mode accumulators plus a bounded overhead; the matrix is never
-        // resident (streamed) and the bootstrap matrices stream to H5 (FLUSH-bounded buffers + only
-        // per-cell scalars retained). The accumulators are the only term that scales with the data:
-        // each holds {Σw, Σw², feature_sums} = 24 B per (GEX gene × group), group-major, so their
-        // combined ceiling is `24 · n_gex · (P_by_feature + P_by_target + 2 controls)`. Actual RSS is
-        // ≤ that (sparse groups leave zero-init pages un-faulted), so it is a safe upper bound that
-        // also scales to larger guide libraries / mouse references — unlike a fixed constant.
-        //
-        // On top of the accumulators sits a NON-constant overhead that grows with the group/chunk
-        // count: async reader prefetch + hdf5 buffers, the (≤ num_chunks per mode) bootstrap writers'
-        // FLUSH append buffers, per-cell bootstrap scalars, and the per-chunk `write_group_stats`
-        // Array2 transients (≈ (P/num_chunks)·n_gex·24 B). Crucially, at large P the accumulators are
-        // ~fully faulted (no sparse savings), so peak RSS ≈ bound + overhead. A FLAT overhead is
-        // therefore unsafe at scale: a 1M-cell / 100K-guide synthetic run (P_bf=76,076, P_bt=18,447,
-        // n_gex=18,446 → bound 38.97 GiB) actually peaked at 41.3 GiB, OOMing the old `bound + 1.5`
-        // (= 41 GiB) request. Scale the margin WITH the bound instead: `1.25·bound + 2`. This covers
-        // the growing overhead with headroom while barely moving small cases. Validated points:
-        // case1 (peak 2.44, bound 1.86 → req 5), case2 (peak 3.67, bound 3.89 → req 7), synth-100k
-        // (peak 41.3, bound 38.97 → req 51).
-        const MARGIN: f64 = 1.25;
-        const BASE_GIB: f64 = 2.0;
-        const FLOOR_GIB: f64 = 2.0;
         let plan = args.reduce_plan.read()?;
         let n_gex = args
             .filtered_feature_counts_matrix
@@ -374,11 +382,8 @@ impl MartianStage for SplitPerturbationMatrix {
             .get(&FeatureType::Gene)
             .copied()
             .unwrap_or(0);
-        let n_groups = plan.by_feature.num_perturbations + plan.by_target.num_perturbations + 2;
-        let acc_gib = 24.0 * (n_gex as f64) * (n_groups as f64) / (1024.0 * 1024.0 * 1024.0);
-        let mem_gib = (acc_gib * MARGIN + BASE_GIB).ceil().max(FLOOR_GIB);
         Ok(StageDef::with_join_resource(Resource::with_mem_gb(
-            mem_gib as isize,
+            join_mem_gib(n_gex, &plan),
         )))
     }
 
@@ -408,14 +413,12 @@ impl MartianStage for SplitPerturbationMatrix {
         let bcs = streaming.barcodes();
         let feature_ref = streaming.feature_reference();
         let n_bc = bcs.len();
-        if bf.group_assignment.len() != n_bc || bt.group_assignment.len() != n_bc {
-            bail!(
-                "assignment lengths (by_feature {}, by_target {}) != matrix barcode count {}",
-                bf.group_assignment.len(),
-                bt.group_assignment.len(),
-                n_bc
-            );
-        }
+        ensure!(
+            bf.group_assignment.len() == n_bc && bt.group_assignment.len() == n_bc,
+            "assignment lengths (by_feature {}, by_target {}) != matrix barcode count {n_bc}",
+            bf.group_assignment.len(),
+            bt.group_assignment.len()
+        );
 
         let (remap, gex_defs) = gex_remap(feature_ref);
         let n_gex = gex_defs.len();
@@ -447,11 +450,11 @@ impl MartianStage for SplitPerturbationMatrix {
         let mut bf_boot_outs: Vec<BootstrapOut> = by_feature_bootstrap
             .iter()
             .map(BootstrapOut::create)
-            .collect::<Result<_>>()?;
+            .try_collect()?;
         let mut bt_boot_outs: Vec<BootstrapOut> = by_target_bootstrap
             .iter()
             .map(BootstrapOut::create)
-            .collect::<Result<_>>()?;
+            .try_collect()?;
 
         // One streaming pass: scatter per-group statistics AND append target-gene bootstrap cells.
         // `raw_counts()` skips zero-count barcodes, so walk 0..n_bc and pull the matching run for
@@ -494,11 +497,11 @@ impl MartianStage for SplitPerturbationMatrix {
             // A control cell is control in both modes; it can't also be a perturbation. The shared
             // control is reduced once (by-feature group 0) and written to control_bootstrap.
             if bf_g == 0 || bt_g == 0 {
-                if bf_g > 0 || bt_g > 0 {
-                    bail!(
-                        "barcode {b} is control in one mode but perturbed in the other (by_feature={bf_g}, by_target={bt_g})"
-                    );
-                }
+                ensure!(
+                    bf_g == 0 && bt_g == 0,
+                    "barcode {b} is control in one mode but perturbed in the other \
+                     (by_feature={bf_g}, by_target={bt_g})"
+                );
                 bf_reducer.add_cell(0, &gex_entries);
                 control_boot_out.push_cell(bcs[b], &target_entries, count_total)?;
                 continue;
@@ -581,4 +584,111 @@ fn write_chunk_stats(
         write_group_stats(path, &groups, &names, n_gex, None)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mode(num_perturbations: i64, num_chunks: i64) -> ModePlan {
+        ModePlan {
+            group_assignment: vec![],
+            group_to_chunk: vec![],
+            perturbation_names: vec![],
+            num_perturbations,
+            num_chunks,
+        }
+    }
+
+    fn plan(bf: (i64, i64), bt: (i64, i64)) -> ReducePlan {
+        ReducePlan {
+            target_gene_rows: vec![],
+            by_feature: mode(bf.0, bf.1),
+            by_target: mode(bt.0, bt.1),
+        }
+    }
+
+    /// The accumulator-only request, `ceil(1.25 · acc + 2)` with a 2 GiB floor.
+    fn accumulator_only_gib(n_gex: usize, plan: &ReducePlan) -> isize {
+        let n_groups = plan.by_feature.num_perturbations + plan.by_target.num_perturbations + 2;
+        let acc_gib = 24.0 * (n_gex as f64) * (n_groups as f64) / f64::from(1u32 << 30);
+        (acc_gib * 1.25 + 2.0).ceil().max(2.0) as isize
+    }
+
+    #[test]
+    fn test_bootstrap_out_flushes_in_full_buffers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path: H5File = dir.path().join("boot.h5").into();
+        let mut out = BootstrapOut::create(&path)?;
+        // A cell larger than the buffer, then cells that straddle a flush boundary.
+        let cells: Vec<Vec<(BarcodeCountOffset, Count)>> = [FLUSH + 10, FLUSH - 15, 20, 0, 3]
+            .iter()
+            .enumerate()
+            .map(|(c, &n)| {
+                (0..n)
+                    .map(|i| (i as BarcodeCountOffset, (c * 7 + i % 5) as Count))
+                    .collect()
+            })
+            .collect();
+        for (c, entries) in cells.iter().enumerate() {
+            let bc = BarcodeWithGemGroup::from_ascii(format!("BC{c}-1").as_bytes())?;
+            out.push_cell(bc, entries, c as f64)?;
+            assert!(out.data_buf.capacity() <= FLUSH && out.idx_buf.capacity() <= FLUSH);
+        }
+        let boot_ref = FeatureReference::default();
+        out.finalize(&boot_ref, FLUSH + 10)?;
+        drop(out);
+
+        let file = hdf5::File::open(&path)?;
+        let group = file.group(MATRIX_GROUP)?;
+        let data: Vec<Count> = group.dataset("data")?.read_raw()?;
+        let indices: Vec<BarcodeCountOffset> = group.dataset("indices")?.read_raw()?;
+        let indptr: Vec<i64> = group.dataset("indptr")?.read_raw()?;
+        let count_total: Vec<f64> = group.dataset("count_total")?.read_raw()?;
+        let expected: Vec<(BarcodeCountOffset, Count)> = cells.concat();
+        assert_eq!(indices.into_iter().zip(data).collect::<Vec<_>>(), expected);
+        let mut offsets = vec![0i64];
+        for entries in &cells {
+            offsets.push(offsets.last().unwrap() + entries.len() as i64);
+        }
+        assert_eq!(indptr, offsets);
+        assert_eq!(count_total, [0.0, 1.0, 2.0, 3.0, 4.0]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_writer_bytes() {
+        // One 64 Ki-item buffer plus one cached chunk, for an i32 and an i64 column.
+        assert_eq!(BOOTSTRAP_WRITER_BYTES, 2 * (1 << 16) * 12);
+    }
+
+    #[test]
+    fn test_join_mem_gib_small() {
+        // The control bootstrap output is always open, so even an empty plan rounds up past the base.
+        assert_eq!(join_mem_gib(0, &plan((0, 0), (0, 0))), 3);
+        assert_eq!(join_mem_gib(100, &plan((1, 1), (1, 1))), 3);
+        assert_eq!(join_mem_gib(18_132, &plan((8, 1), (4, 1))), 3);
+    }
+
+    #[test]
+    fn test_join_mem_gib_counts_open_writers() {
+        // A genome-wide screen with 25 by-feature and 99 by-target chunks: 125 open bootstrap
+        // outputs add about 0.18 GiB to a 3.17 GiB accumulator bound.
+        let p = plan((1206, 25), (6604, 99));
+        assert_eq!(accumulator_only_gib(18_132, &p), 6);
+        assert_eq!(join_mem_gib(18_132, &p), 7);
+    }
+
+    #[test]
+    fn test_join_mem_gib_never_below_accumulator_only() {
+        for (n_gex, bf, bt) in [
+            (18_132, (8, 1), (4, 1)),
+            (18_132, (1206, 25), (6604, 99)),
+            (18_446, (76_076, 100), (18_447, 100)),
+            (32_285, (500, 10), (250, 5)),
+        ] {
+            let p = plan(bf, bt);
+            assert!(join_mem_gib(n_gex, &p) >= accumulator_only_gib(n_gex, &p));
+        }
+    }
 }

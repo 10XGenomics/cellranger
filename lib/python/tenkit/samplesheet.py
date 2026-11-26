@@ -1,15 +1,12 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2016 10x Genomics, Inc. All rights reserved.
 #
-# Utilities for reading and generating Illumina Experiment Manager sample sheets
-#
+"""Utilities for reading and generating Illumina Experiment Manager sample sheets."""
 
-
+# pylint: disable=too-many-locals,missing-param-doc
 import csv
 import logging
 import re
-from collections import namedtuple
+from typing import NamedTuple
 
 from six import ensure_text
 
@@ -29,84 +26,82 @@ I7_INDEX_COL = "index"
 I5_INDEX_COL = "index2"
 
 
-class IndexAmbiguityException(Exception):
+class IndexAmbiguityException(Exception):  # noqa: N818
     """Special exception for when a samplesheet is entered where.
 
     sample indices (or sets of sample indices) may collide if
     the barcode mismatch parameter is too lenient.
     """
 
-    def __init__(self, message):
+    def __init__(self, message):  # noqa: ANN001, ANN204
         super().__init__()
         self.message = message
 
-    def __str__(self):
+    def __str__(self):  # noqa: ANN204
         return repr(self.message)
 
 
-class SingleIndexFlowcellException(Exception):
+class SingleIndexFlowcellException(Exception):  # noqa: N818
     """Special exception for when a 10x dual-index oligo is.
 
     specified on a run that appears to not have been done
     with dual-indexing.
     """
 
-    def __init__(self, message):
+    def __init__(self, message):  # noqa: ANN001, ANN204
         super().__init__()
         self.message = message
 
-    def __str__(self):
+    def __str__(self):  # noqa: ANN204
         return repr(self.message)
 
 
-class DualIndexFlowcellException(Exception):
+class DualIndexFlowcellException(Exception):  # noqa: N818
     """Special exception for when a 10x single-index oligo is.
 
     specified without an i5 on a dual-index flowcell.
     """
 
-    def __init__(self, message):
+    def __init__(self, message):  # noqa: ANN001, ANN204
         super().__init__()
         self.message = message
 
-    def __str__(self):
+    def __str__(self):  # noqa: ANN204
         return repr(self.message)
 
 
-class NoFastqDataException(Exception):
+class NoFastqDataException(Exception):  # noqa: N818
     """Exception thrown when there is no FASTQ data for the specified params."""
 
 
-def index_hamming(x, y):
+def index_hamming(x, y):  # noqa: ANN001, ANN201
     """Determine hamming distance between two sample indices."""
     if len(x) != len(y):
         # if SI lengths are different, for some reason, return min(len(x,y))
         return min(len(x), len(y))
     # if Ns in sample index, count as distance 0
-    return sum(xi not in (yi, "N") for xi, yi in zip(x, y))
+    return sum(xi not in (yi, "N") for xi, yi in zip(x, y, strict=False))
 
 
 class SampleSheetSection:
     """A named section with rows of text."""
 
-    def __init__(self, name, rows):
+    def __init__(self, name, rows):  # noqa: ANN001, ANN204
         self.name = name
         self.rows = [[ensure_text(c) for c in row] for row in rows] if rows else []
 
-    def to_row_array(self):
-        if self.name:
-            output_rows = [[f"[{self.name}]"]]
-        else:
-            output_rows = []
+    def to_row_array(self):  # noqa: ANN201
+        """Return this section's rows as a list of rows, prefixed by its `[name]` header row."""
+        output_rows = [[f"[{self.name}]"]] if self.name else []
         output_rows.extend(self.rows)
         return output_rows
 
     @property
-    def ends_in_blank(self):
+    def ends_in_blank(self):  # noqa: ANN201
         return self.rows and not any(val for val in self.rows[-1])
 
 
-def read_csv_rows(path):
+def read_csv_rows(path):  # noqa: ANN001, ANN201
     """Extract the rows from the CSV at the specified path.
 
     Will throw an error if the file doesn't exist.
@@ -130,7 +125,7 @@ def read_csv_rows(path):
     return rows
 
 
-def write_csv_rows(rows, path):
+def write_csv_rows(rows, path):  # noqa: ANN001, ANN201
     """Write CSV rows in a standard format.
 
     :type rows: list[list[string]]
@@ -141,7 +136,7 @@ def write_csv_rows(rows, path):
         writer.writerows(rows)
 
 
-def rows_are_valid_csv(rows):
+def rows_are_valid_csv(rows):  # noqa: ANN001, ANN201
     """Determine whether the rows comprise a readable simple CSV,.
 
     with a lane number, sample and index (in that order)
@@ -171,7 +166,7 @@ def rows_are_valid_csv(rows):
     return all(tup[0] for tup in tuples)
 
 
-def row_get_col_index(row, col):
+def row_get_col_index(row, col):  # noqa: ANN001, ANN201
     """Return the case-insensitive index of the column.
 
     in the row, or -1 if the column is not present.
@@ -182,7 +177,7 @@ def row_get_col_index(row, col):
     return -1
 
 
-def row_is_simple_header(row):
+def row_is_simple_header(row):  # noqa: ANN001, ANN201
     """Determine whether the row is a header row.
 
      The
@@ -199,12 +194,13 @@ def row_is_simple_header(row):
     )
 
 
-def row_is_simple_dual_index(row):
+def row_is_simple_dual_index(row):  # noqa: ANN001, ANN201
     """Akin to row_is_simple_header, but check for dual-index."""
     return row_is_simple_header(row) and row_get_col_index(row, "index2") == 3
 
 
-def cell_is_valid_lane(cell):
+def cell_is_valid_lane(cell):  # noqa: ANN001, ANN201
+    """Return True if cell is a valid lane specifier: a positive integer, "all", "*", or a range."""
     if cell.isdigit() and int(cell) > 0:
         return True
     if cell in ("all", "*"):
@@ -217,7 +213,7 @@ def cell_is_valid_lane(cell):
     return False
 
 
-def cell_expand_lanes(cell, fc_lane_count):
+def cell_expand_lanes(cell, fc_lane_count):  # noqa: ANN001, ANN201
     """Given the value of the lanes in the cell and a lane.
 
     count from the flowcell, generate the set of lanes
@@ -247,7 +243,7 @@ def cell_expand_lanes(cell, fc_lane_count):
     return lanes
 
 
-def row_is_simple_data(row):
+def row_is_simple_data(row):  # noqa: ANN001, ANN201
     """Return whether row appears to match lane-sample-index criteria,.
 
     and why not if there is not a match.
@@ -271,7 +267,7 @@ def row_is_simple_data(row):
     return True, None
 
 
-def row_is_dual_index_data(row):
+def row_is_dual_index_data(row):  # noqa: ANN001, ANN201
     """Row contains explicit dual index data, be it from 10x or.
 
     another i5 oligo.
@@ -282,7 +278,7 @@ def row_is_dual_index_data(row):
     return len(row) > 3, None
 
 
-def row_is_10x_dual_index(row):
+def row_is_10x_dual_index(row):  # noqa: ANN001, ANN201
     """Row refers to a paired i7/i5 dual index manufactured by.
 
     10x.  In this case, only one index is necessary, as a
@@ -294,7 +290,7 @@ def row_is_10x_dual_index(row):
     return row[2] in SAMPLE_DUAL_INDEX_MAP, None
 
 
-def file_is_iem_samplesheet(path):
+def file_is_iem_samplesheet(path):  # noqa: ANN001, ANN201
     """Determine whether the specified input file is an Illumina Experiment Manager (IEM).
 
     sample sheet.
@@ -305,7 +301,7 @@ def file_is_iem_samplesheet(path):
     return rows_are_iem_samplesheet(read_csv_rows(path))
 
 
-def file_is_simple_samplesheet(path):
+def file_is_simple_samplesheet(path):  # noqa: ANN001, ANN201
     """Determine whether the specified input file is a simple CSV sample sheet.
 
     with lanes/samples/indices.
@@ -316,7 +312,7 @@ def file_is_simple_samplesheet(path):
     return rows_are_valid_csv(read_csv_rows(path))
 
 
-def file_is_simple_dual_index_samplesheet(path):
+def file_is_simple_dual_index_samplesheet(path):  # noqa: ANN001, ANN201
     """Determine whether the specified input file contains dual-indexed.
 
     data, either by virtue of having an index2 column, or by having
@@ -328,20 +324,17 @@ def file_is_simple_dual_index_samplesheet(path):
     rows = read_csv_rows(path)
     if row_is_simple_dual_index(rows[0]):
         return True
-    for row in rows[1:]:
-        if row_is_10x_dual_index(row):
-            return True
-    return False
+    return any(row_is_10x_dual_index(row) for row in rows[1:])
 
 
-def file_get_iem_data_frame(path):
+def file_get_iem_data_frame(path):  # noqa: ANN001, ANN201
     """Return the IEM samplesheet data as a Pandas DataFrame,.
 
     to perform better slicing operations.
     """
     rows = read_csv_rows(path)
     if not rows_are_iem_samplesheet(rows):
-        raise ValueError(f"Invalid IEM samplesheet format: {path}")
+        raise ValueError(f"Invalid IEM samplesheet format: {path}")  # noqa: TRY003
     section_gen = rows_iem_section_generator(rows)
     for section in section_gen:
         if section_is_valid_data(section):
@@ -350,10 +343,10 @@ def file_get_iem_data_frame(path):
             df = pandas.DataFrame(data=section.rows[1:], columns=section.rows[0])
             # skip tailing rows
             return df[df["Sample_ID"].notnull()]
-    raise ValueError(f"Invalid IEM samplesheet format, no data found: {path}")
+    raise ValueError(f"Invalid IEM samplesheet format, no data found: {path}")  # noqa: TRY003
 
 
-def rows_are_iem_samplesheet(rows):
+def rows_are_iem_samplesheet(rows):  # noqa: ANN001, ANN201
     """Determine whether the rows comprise an Illumina Experiment Manager (IEM).
 
     sample sheet by checking for the presence of a [Data] section with
@@ -374,19 +367,16 @@ def rows_are_iem_samplesheet(rows):
     return False
 
 
-def iem_rows_all_have_sample_id(rows):
+def iem_rows_all_have_sample_id(rows):  # noqa: ANN001, ANN201
     """Return whether all IEM rows have a filled-in Sample_ID field."""
     if not row_is_data_header(rows[0]):
         return False
     sample_id_idx = rows[0].index("Sample_ID")
-    for row in rows[1:]:
-        if len(row) >= sample_id_idx + 1:
-            if not row[sample_id_idx]:
-                return False
-    return True
+    return all(not (len(row) >= sample_id_idx + 1 and not row[sample_id_idx]) for row in rows[1:])
 
 
-def iem_has_dual_index(path):
+def iem_has_dual_index(path):  # noqa: ANN001, ANN201
+    """Return True if the IEM sample sheet at path has a fully-populated index2 column."""
     rows = read_csv_rows(path)
     section_gen = rows_iem_section_generator(rows)
     for section in section_gen:
@@ -396,19 +386,15 @@ def iem_has_dual_index(path):
                 # we don't have an index2
                 return False
             col_idx = header.index("index2")
-            for row in section.rows[1:]:
-                if row and not row[col_idx]:
-                    # one bad apple (blank index2 col) spoils the bunch
-                    return False
-            return True
+            return all(not (row and not row[col_idx]) for row in section.rows[1:])
     return False
 
 
-def section_is_valid_data(section):
+def section_is_valid_data(section):  # noqa: ANN001, ANN201
     """Return whether the specified section contains sufficient information.
 
     to populate bcl2fastq.
-    :type rows: SampleSheetSection
+    :type section: SampleSheetSection
     :rtype: bool
     """
     return (
@@ -418,11 +404,11 @@ def section_is_valid_data(section):
     )
 
 
-def section_get_default_header():
+def section_get_default_header():  # noqa: ANN201
     return SampleSheetSection(SECTION_NAME_HEADER, [["EMFileVersion", "4"]])
 
 
-def row_is_section_header(row):
+def row_is_section_header(row):  # noqa: ANN001, ANN201
     """Return whether or not the specified row marks a new section in the.
 
     sample sheet (e.g., [Header] in first cell)
@@ -433,7 +419,7 @@ def row_is_section_header(row):
     return len(row) > 0 and NEW_SECTION_RE.match(row[0])
 
 
-def row_get_section_name(row):
+def row_get_section_name(row):  # noqa: ANN001, ANN201
     """Return the name of the section contained in the row, if the.
 
     row is a section header.
@@ -446,7 +432,7 @@ def row_get_section_name(row):
     return NEW_SECTION_RE.match(row[0]).group("section")
 
 
-def row_is_data_header(row):
+def row_is_data_header(row):  # noqa: ANN001, ANN201
     """Returns whether or not the row of strings is an Illumina data header line.
 
     :type row: list[string]
@@ -458,19 +444,19 @@ def row_is_data_header(row):
     return "Sample_ID" in row
 
 
-def iem_row_get_si_index(row):
+def iem_row_get_si_index(row):  # noqa: ANN001, ANN201
     if not row_is_data_header(row):
         return -1
     return row_get_col_index(row, "index")
 
 
-def iem_row_get_si2_index(row):
+def iem_row_get_si2_index(row):  # noqa: ANN001, ANN201
     if not row_is_data_header(row):
         return -1
     return row_get_col_index(row, "index2")
 
 
-def row_get_si_indices(row):
+def row_get_si_indices(row):  # noqa: ANN001, ANN201
     """Returns the column indices that contain fields (index, index2) which may contain 10x sample oligo sequences.
 
     :type row: list[string]
@@ -489,7 +475,7 @@ def row_get_si_indices(row):
     return tuple(si_indices)
 
 
-def rows_iem_section_generator(rows):
+def rows_iem_section_generator(rows):  # noqa: ANN001, ANN201
     """Yields groups of rows corresponding to each section of.
 
     an Illumina sample sheet.
@@ -522,7 +508,7 @@ def rows_iem_section_generator(rows):
         yield SampleSheetSection(row_get_section_name(header), section_rows)
 
 
-def get_reads_section(read_length_r1, read_length_r2):
+def get_reads_section(read_length_r1, read_length_r2):  # noqa: ANN001, ANN201
     """Yield a Reads sample sheet section with the specified R1/R2 length.
 
     :rtype: SampleSheetSection
@@ -531,7 +517,10 @@ def get_reads_section(read_length_r1, read_length_r2):
     return SampleSheetSection(SECTION_NAME_READS, rows)
 
 
-def check_sample_index_collision(data_section, barcode_mismatches_param="1"):
+def check_sample_index_collision(  # noqa: ANN201
+    data_section,  # noqa: ANN001
+    barcode_mismatches_param="1",  # noqa: ANN001
+):
     """Check to see if any of the sample indices would yield.
 
     a bcl2fastq barcode mismatch error.  This would happen if
@@ -577,7 +566,11 @@ def check_sample_index_collision(data_section, barcode_mismatches_param="1"):
     if "index2" in headers:
         si2_index = headers.index("index2")
 
-    IndexSpec = namedtuple("IndexSpec", "lane, index, index2")
+    class IndexSpec(NamedTuple):
+        lane: str
+        index: str
+        index2: str
+
     index_specs = []
     for sample_row in data_section.rows[1:]:
         # throw out incomplete rows
@@ -629,7 +622,7 @@ def check_sample_index_collision(data_section, barcode_mismatches_param="1"):
     return (False, None)
 
 
-def get_simple_line_header(dual_index=False, specify_project=False):
+def get_simple_line_header(dual_index=False, specify_project=False):  # noqa: ANN001, ANN201
     """Return the IEM header line corresponding to simple (lane/sample/index) data.
 
     :param specify_project: Whether to add the project column.
@@ -643,7 +636,12 @@ def get_simple_line_header(dual_index=False, specify_project=False):
     return cols
 
 
-def transform_simple_line(row, fc_lane_count, project_name=None, dual_indexed=False):
+def transform_simple_line(  # noqa: ANN201
+    row,  # noqa: ANN001
+    fc_lane_count,  # noqa: ANN001
+    project_name=None,  # noqa: ANN001
+    dual_indexed=False,  # noqa: ANN001
+):
     """Transform a simple (lane,sample,index) line to an IEM-compatible set of lines.
 
     :param row:  The input row
@@ -657,7 +655,7 @@ def transform_simple_line(row, fc_lane_count, project_name=None, dual_indexed=Fa
 
     lanes = cell_expand_lanes(row[0], fc_lane_count)
     if not lanes:
-        raise NoFastqDataException(
+        raise NoFastqDataException(  # noqa: TRY003
             f"Invalid data row: {row}. The flow cell has {fc_lane_count} lanes but lane {row[0]} was specified."
         )
     rows = []
@@ -680,7 +678,11 @@ def transform_simple_line(row, fc_lane_count, project_name=None, dual_indexed=Fa
     return rows
 
 
-def transform_reads_section(section, r1_read_length=None, r2_read_length=None):
+def transform_reads_section(  # noqa: ANN201
+    section,  # noqa: ANN001
+    r1_read_length=None,  # noqa: ANN001
+    r2_read_length=None,  # noqa: ANN001
+):
     """Transform the existing Reads sample sheet section if R1/R2 are specified.
 
     :type section: SampleSheetSection
@@ -688,10 +690,10 @@ def transform_reads_section(section, r1_read_length=None, r2_read_length=None):
     :type r2_read_length: int or str
     :rtype: SampleSheetSection
     """
-    if not section.name == SECTION_NAME_READS:
+    if section.name != SECTION_NAME_READS:
         return section
 
-    rows = [row for row in section.rows]
+    rows = list(section.rows)
     if r1_read_length is not None:
         if len(rows) > 0:
             if len(rows[0]) > 0:
@@ -710,13 +712,13 @@ def transform_reads_section(section, r1_read_length=None, r2_read_length=None):
                     rows[1].append(str(r2_read_length))
         else:
             if len(rows) == 0:
-                raise ValueError("Cannot have R2 override with blank R1")
+                raise ValueError("Cannot have R2 override with blank R1")  # noqa: TRY003
             rows.append([str(r2_read_length)])
 
     return SampleSheetSection(SECTION_NAME_READS, rows)
 
 
-def _overwrite_cell(row, idx, val, fill=""):
+def _overwrite_cell(row, idx, val, fill=""):  # noqa: ANN001, ANN202
     """Do one of two things.
 
     Either:
@@ -730,14 +732,14 @@ def _overwrite_cell(row, idx, val, fill=""):
     return row
 
 
-def transform_data_section(
-    section,
-    i7_index_length=0,
-    i5_index_length=0,
-    rc_sample_index2=False,
-    must_single_index_flowcell=False,
-    filter_dual_index=False,
-    filter_single_index=False,
+def transform_data_section(  # noqa: ANN201, PLR0912, PLR0915
+    section,  # noqa: ANN001
+    i7_index_length=0,  # noqa: ANN001
+    i5_index_length=0,  # noqa: ANN001
+    rc_sample_index2=False,  # noqa: ANN001
+    must_single_index_flowcell=False,  # noqa: ANN001
+    filter_dual_index=False,  # noqa: ANN001
+    filter_single_index=False,  # noqa: ANN001
 ):
     """Find 10x sample indices within an existing sample sheet data section.
 
@@ -766,7 +768,7 @@ def transform_data_section(
         sample_name_idx = header_row.index("Sample_Name")
         sample_name_col_orig = True
     else:
-        header_row = [col for col in header_row]
+        header_row = list(header_row)
         header_row.append("Sample_Name")
         sample_name_idx = len(header_row) - 1
 
@@ -775,7 +777,7 @@ def transform_data_section(
 
     # TENKIT-115 broader case (index2 found)
     if must_single_index_flowcell and si2_index != -1:
-        raise SingleIndexFlowcellException(
+        raise SingleIndexFlowcellException(  # noqa: TRY003
             "Dual-index configuration found for single-index flowcell"
         )
 
@@ -804,7 +806,9 @@ def transform_data_section(
             if filter_single_index:
                 continue
             if must_single_index_flowcell:
-                raise SingleIndexFlowcellException("Dual-index oligo for single-indexed flowcell")
+                raise SingleIndexFlowcellException(  # noqa: TRY003
+                    "Dual-index oligo for single-indexed flowcell"
+                )
             i7, i5 = SAMPLE_DUAL_INDEX_MAP[input_row[si_index]]
             if rc_sample_index2:
                 i5 = tk_seq.get_rev_comp(i5)
@@ -813,7 +817,7 @@ def transform_data_section(
                 i7 = i7[:i7_index_length]
             if i5_index_length and len(i5) > i5_index_length:
                 i5 = i5[:i5_index_length]
-            output_row = [cell for cell in input_row]
+            output_row = list(input_row)
             sample_id = input_row[sample_id_idx]
             if not output_row[sample_name_idx]:
                 output_row[sample_name_idx] = sample_id
@@ -837,13 +841,13 @@ def transform_data_section(
                         i5 = i5[:i5_index_length]
                 # TENKIT-119 if no dual index oligo specified alongside i7, fail
                 elif i5_index_length and not filter_single_index:
-                    raise DualIndexFlowcellException(
+                    raise DualIndexFlowcellException(  # noqa: TRY003
                         "Single-index 10x sample index used in dual-index flowcell"
                     )
 
                 if i7_index_length and len(i7) > i7_index_length:
                     i7 = i7[:i7_index_length]
-                output_row = [cell for cell in input_row]
+                output_row = list(input_row)
                 if not sample_name_col_orig:
                     _overwrite_cell(output_row, sample_name_idx, "")
                 sample_id = input_row[sample_id_idx]
@@ -876,20 +880,20 @@ def transform_data_section(
     return SampleSheetSection(SECTION_NAME_DATA, output_rows)
 
 
-def transform_samplesheet_sections(
-    sections,
-    r1_read_length=None,
-    r2_read_length=None,
-    i7_index_length=None,
-    i5_index_length=None,
-    rc_sample_index2=False,
-    must_single_index_flowcell=False,
-    filter_dual_index=False,
-    filter_single_index=False,
+def transform_samplesheet_sections(  # noqa: ANN201, PLR0913, PLR0917
+    sections,  # noqa: ANN001
+    r1_read_length=None,  # noqa: ANN001
+    r2_read_length=None,  # noqa: ANN001
+    i7_index_length=None,  # noqa: ANN001
+    i5_index_length=None,  # noqa: ANN001
+    rc_sample_index2=False,  # noqa: ANN001
+    must_single_index_flowcell=False,  # noqa: ANN001
+    filter_dual_index=False,  # noqa: ANN001
+    filter_single_index=False,  # noqa: ANN001
 ):
     """Take a collection of SampleSheetSections and generate the set of SampleSheetSections.
 
-    :type rows: iterable[SampleSheetSection]
+    :type sections: iterable[SampleSheetSection]
     :rtype: list[SampleSheetSection]
     """
     section_dict = {section.name: section for section in sections}
@@ -933,13 +937,13 @@ def transform_samplesheet_sections(
     return out_sections
 
 
-def generate_sections_from_simple_csv(
-    lines,
-    fc_lane_count,
-    r1_read_length=None,
-    r2_read_length=None,
-    project_name=None,
-    dual_indexed_flowcell=False,
+def generate_sections_from_simple_csv(  # noqa: ANN201
+    lines,  # noqa: ANN001
+    fc_lane_count,  # noqa: ANN001
+    r1_read_length=None,  # noqa: ANN001
+    r2_read_length=None,  # noqa: ANN001
+    project_name=None,  # noqa: ANN001
+    dual_indexed_flowcell=False,  # noqa: ANN001
 ):
     """Take lines from a simple CSV lane-sample-index layout and generate a IEM samplesheet.
 
@@ -972,21 +976,21 @@ def generate_sections_from_simple_csv(
     return sections
 
 
-def transform_samplesheet(
-    csv_path,
-    output_path,
-    flowcell_lane_count=8,
-    r1_read_length=None,
-    r2_read_length=None,
-    i7_index_length=None,
-    i5_index_length=None,
-    rc_sample_index2=False,
-    project_name=None,
-    barcode_mismatches_param="1",
-    dual_indexed_flowcell=False,
-    must_single_index_flowcell=False,
-    filter_dual_index=False,
-    filter_single_index=False,
+def transform_samplesheet(  # noqa: ANN201, PLR0913, PLR0917
+    csv_path,  # noqa: ANN001
+    output_path,  # noqa: ANN001
+    flowcell_lane_count=8,  # noqa: ANN001
+    r1_read_length=None,  # noqa: ANN001
+    r2_read_length=None,  # noqa: ANN001
+    i7_index_length=None,  # noqa: ANN001
+    i5_index_length=None,  # noqa: ANN001
+    rc_sample_index2=False,  # noqa: ANN001
+    project_name=None,  # noqa: ANN001
+    barcode_mismatches_param="1",  # noqa: ANN001
+    dual_indexed_flowcell=False,  # noqa: ANN001
+    must_single_index_flowcell=False,  # noqa: ANN001
+    filter_dual_index=False,  # noqa: ANN001
+    filter_single_index=False,  # noqa: ANN001
 ):
     """Take an input CSV file and generate a sample sheet.
 
@@ -1019,7 +1023,7 @@ def transform_samplesheet(
     else:
         populated_rows = [row for row in csv_rows if any(row)]
         if not rows_are_valid_csv(populated_rows):
-            raise ValueError(f"Cannot figure out input type: {csv_path}")
+            raise ValueError(f"Cannot figure out input type: {csv_path}")  # noqa: TRY003
 
         if row_is_simple_header(populated_rows[0]):
             populated_rows = populated_rows[1:]
@@ -1059,9 +1063,7 @@ def transform_samplesheet(
         output_info["dual_indexed"] = "index" in headers and "index2" in headers
 
         # TENKIT-106 check for index problem
-        (collides, message) = check_sample_index_collision(
-            data_section[0], barcode_mismatches_param
-        )
+        collides, message = check_sample_index_collision(data_section[0], barcode_mismatches_param)
         if collides:
             raise IndexAmbiguityException(message)
 

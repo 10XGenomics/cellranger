@@ -1,7 +1,7 @@
-#![expect(missing_docs)]
-use anyhow::{Result, bail};
+use anyhow::{Result, ensure};
 use clap::{ArgAction, Parser};
 
+/// BAM creation parameters
 #[derive(Parser, Debug, Clone, PartialEq, Eq)]
 pub struct CreateBam {
     /// Enable or disable BAM file generation.
@@ -22,11 +22,10 @@ impl CreateBam {
     /// Validate that only an accepted arg combo was provided.
     /// Return the collapsed value for whether or not we should produce a BAM file.
     pub fn validated(&self) -> Result<bool> {
-        if self.no_bam {
-            bail!(
-                "--no-bam has been replaced with --create-bam=false to disable BAM file production"
-            )
-        }
+        ensure!(
+            !self.no_bam,
+            "--no-bam has been replaced with --create-bam=false to disable BAM file production"
+        );
         Ok(self.create_bam)
     }
 }

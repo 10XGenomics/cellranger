@@ -3,13 +3,16 @@ package event
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"os"
+	"regexp"
 	"runtime/trace"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/10XDev/cellranger/lib/go/telemetry/collector"
@@ -59,11 +62,31 @@ func (ev *Event) Print(w StringOrBytesWriter) error {
 			if _, err := w.WriteString("null\n"); err != nil {
 				return err
 			}
+		} else if obj, ok := asObject(v); ok {
+			b, err := json.Marshal(obj)
+			if err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintf(w, "%s\n", b); err != nil {
+				return err
+			}
 		} else if _, err := fmt.Fprintln(w, v); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// asObject returns v as a JSON-marshalable object if it is one: collected
+// events hold a SortedAnyMap, events read back from disk a map[string]any.
+func asObject(v any) (any, bool) {
+	switch o := v.(type) {
+	case config.SortedAnyMap:
+		return o, true
+	case map[string]any:
+		return config.SortedAnyMap(o), true
+	}
+	return nil, false
 }
 
 func Collect(ctx context.Context, c *config.CompiledConfig,
@@ -115,11 +138,34 @@ func groupActive(g *config.MetricGroup, vc collector.ValueContext) bool {
 	return true
 }
 
-func makeGlobs(ps string, globs map[string]string) []map[string]string {
+// makeGlobs expands a group's globs against the pipestance directory into one
+// map of glob key to matched path per replica.
+//
+// Plain globs are expanded independently; when several keys match more than
+// one path the replicas are the cross product described in the group config.
+// Templated globs (containing "${name}") are expanded afterwards, once per
+// replica, with the values extracted by the group's captures. They never
+// create replicas of their own: the first match (or ".") is used.
+func makeGlobs(
+	ps string,
+	globs map[string]string,
+	captures map[string]config.CaptureConfig,
+) []map[string]string {
 	psfs := os.DirFS(ps)
 	result := make([]map[string]string, 0, 2*len(globs))
+	plain := make([]string, 0, len(globs))
+	var templated []string
 	for key, val := range globs {
-		matches, err := fs.Glob(psfs, val)
+		if strings.Contains(val, "${") {
+			templated = append(templated, key)
+		} else {
+			plain = append(plain, key)
+		}
+	}
+	sort.Strings(plain)
+	sort.Strings(templated)
+	for _, key := range plain {
+		matches, err := fs.Glob(psfs, globs[key])
 		if err != nil {
 			// This should have been caught in config validation, unless the
 			// pipestance directory itself is an invalid glob.
@@ -162,7 +208,74 @@ func makeGlobs(ps string, globs map[string]string) []map[string]string {
 			}
 		}
 	}
+	if len(templated) == 0 {
+		return result
+	}
+	if len(result) == 0 {
+		result = append(result, map[string]string{})
+	}
+	// Config validation guarantees the regexps compile; a nil entry (which
+	// would only come from an unvalidated config) never produces a value.
+	compiled := make(map[string]*regexp.Regexp, len(captures))
+	sources := make(map[string]string, len(captures))
+	for name, c := range captures {
+		compiled[name], _ = regexp.Compile(c.Regexp)
+		sources[name] = c.Glob
+	}
+	for _, m := range result {
+		expandTemplatedGlobs(psfs, m, templated, globs, compiled, sources)
+	}
 	return result
+}
+
+// expandTemplatedGlobs fills in the templated glob keys of one replica.
+// A templated glob that refers to a capture which found no value in this
+// replica (its source glob did not match, or the regexp did not match the
+// path) resolves to "." so that its metrics read as null instead of matching
+// a path built from an empty value.
+func expandTemplatedGlobs(psfs fs.FS, replica map[string]string,
+	templated []string, globs map[string]string,
+	captures map[string]*regexp.Regexp, sources map[string]string) {
+	values := make(map[string]string, len(captures))
+	for name, re := range captures {
+		if re == nil {
+			continue
+		}
+		if sub := re.FindStringSubmatch(replica[sources[name]]); len(sub) == 2 {
+			values[name] = escapeGlob(sub[1])
+		}
+	}
+	for _, key := range templated {
+		replica[key] = "."
+		pattern, ok := substituteCaptures(globs[key], values)
+		if !ok {
+			continue
+		}
+		if matches, err := fs.Glob(psfs, pattern); err == nil && len(matches) > 0 {
+			replica[key] = matches[0]
+		}
+	}
+}
+
+var captureRefRegex = regexp.MustCompile(`\$\{([^}]+)\}`)
+
+// substituteCaptures replaces each "${name}" in pattern with its captured
+// value. It returns false if any referenced capture has no value.
+func substituteCaptures(pattern string, values map[string]string) (string, bool) {
+	complete := true
+	out := captureRefRegex.ReplaceAllStringFunc(pattern, func(ref string) string {
+		v, ok := values[ref[2:len(ref)-1]]
+		complete = complete && ok
+		return v
+	})
+	return out, complete
+}
+
+var globSpecial = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
+
+// escapeGlob quotes glob metacharacters so s matches itself literally.
+func escapeGlob(s string) string {
+	return globSpecial.Replace(s)
 }
 
 func collectGroup(ctx context.Context,
@@ -192,7 +305,7 @@ func collectGroup(ctx context.Context,
 		collectWithGlob(ctx, doneWait, g, nil, vc, fc, ev, results)
 		return
 	}
-	globs := makeGlobs(vc.PipestanceDir(), g.Globs)
+	globs := makeGlobs(vc.PipestanceDir(), g.Globs, g.Captures)
 	ev.Replicas = len(globs)
 	for _, glob := range globs {
 		collectWithGlob(ctx, doneWait, g, glob, vc, fc, ev, results)
@@ -210,8 +323,8 @@ func collectWithGlob(ctx context.Context,
 	metrics := g.Metrics
 	if len(glob) > 0 {
 		metrics = make(config.SortedMetricMap, len(g.Metrics))
-		for n, m := range g.Metrics {
-			metrics[n] = m.WithGlob(glob)
+		for k, m := range g.Metrics {
+			metrics[k] = m.WithGlob(glob)
 		}
 	}
 	for _, m := range metrics {
@@ -221,8 +334,8 @@ func collectWithGlob(ctx context.Context,
 	go func(ev Event,
 		doneWait *sync.WaitGroup, results chan<- Event) {
 		defer doneWait.Done()
-		for n, m := range metrics {
-			m.Fill(n, ev.Properties)
+		for _, m := range metrics {
+			m.Fill(ev.Properties)
 		}
 		results <- ev
 	}(ev, doneWait, results)

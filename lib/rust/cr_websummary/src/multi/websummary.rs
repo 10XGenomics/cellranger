@@ -1,18 +1,17 @@
 //! Create the web summary and metrics.
-#![expect(missing_docs)]
-#![allow(clippy::wildcard_imports)]
 
 use super::metrics::MetricTier;
-use super::websummary_vdj::*;
+use super::websummary_vdj::SampleVdjWebSummary;
 use crate::alert::AlertLevel;
+use crate::websummary_vdj::{LibraryVdjWebSummary, VdjDiagnostics};
 use crate::{
     Alert, AlertContext, AlertSpec, ChartWithHelp, GenericTable, MakePretty, RawChartWithHelp, Tab,
     TableRow,
 };
 use anyhow::{Context, Result};
-use cr_types::websummary::{AlertConfig, AlertIfMetricIs, MetricEtlConfig};
 use cr_types::{
-    AlignerParam, BarcodeMultiplexingType, FeatureBarcodeType, LibraryType, TargetingMethod,
+    AlertConfig, AlertIfMetricIs, AlignerParam, BarcodeMultiplexingType, FeatureBarcodeType,
+    LibraryType, MetricEtlConfig, TargetingMethod,
 };
 use itertools::{Itertools, chain};
 use metric::TxHashMap;
@@ -35,6 +34,7 @@ If you wish to attempt cell type annotation again please use
 </p>"#;
 const CELL_ANNOTATION_DE_WARN_TITLE: &str = "Cell type differential expression not run";
 const CELL_ANNOTATION_DE_WARN_MESSAGE: &str = "Too few cell types to run differential expression.";
+/// Advertisement string for cell annotation.
 pub const CELL_ANNOTATION_ADVERTISEMENT_STRING: &str = r"<p><b>Automated cell type annotation is now available for Cell Ranger!</b><br>
 For details on how to run cell type annotation and which species we have it available for, visit our
 <a href='https://10xgen.com/cr-cell-annotation-pipeline'
@@ -80,15 +80,21 @@ impl Display for WideCsvColumnName {
     }
 }
 
+/// A JSON representation of a metric summary.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct JsonMetricSummary {
+    /// The metric key.
     pub key: String,
+    /// The metric value.
     pub value: Value,
+    /// The metric value as a string.
     pub string_value: String,
+    /// The metric category.
     pub category: MetricTier,
     /// FIXME: rename this field to section, it isn't really the same as library type.
     #[serde(rename = "library_type")]
     pub section: Section,
+    /// The metric ETL configuration.
     pub config: MetricEtlConfig,
     /// For metrics of the same key that may have multiple values,
     /// this optional grouping key can be used to distinguish the different
@@ -114,7 +120,7 @@ impl JsonMetricSummary {
     ///
     /// This includes computing any alerts that were triggered.
     /// We pre-format the value for later printing.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn new<T: Serialize + MakePretty>(
         key: String,
         value: Option<&T>,
@@ -262,36 +268,59 @@ impl Alert for MetricsTraitWrapper {
 
 impl Alert for Box<RawValue> {}
 
+/// Table of count run parameters for display in web summary.
 #[derive(Debug, Serialize, PartialEq, Clone)]
 #[serde(into = "GenericTable")]
 pub struct CountParametersTable {
+    /// The chemistry name.
     pub chemistry: String,
+    /// Whether introns are included.
     pub introns_included: bool,
+    /// The reference path.
     pub reference_path: Option<String>,
+    /// The transcriptome name.
     pub transcriptome: String,
+    /// The feature reference path.
     pub feature_ref_path: Option<String>,
+    /// The CMO set path.
     pub cmo_set_path: Option<String>,
+    /// The target set name.
     pub target_set_name: Option<String>,
+    /// The targeting method.
     pub targeting_method: Option<TargetingMethod>,
+    /// Whether to filter probes.
     pub filter_probes: Option<bool>,
+    /// Whether to disable antibody aggregate detection.
     pub disable_ab_aggregate_detection: bool,
+    /// Whether to disable high occupancy GEM detection.
     pub disable_high_occupancy_gem_detection: bool,
+    /// The number of genes on target.
     pub num_genes_on_target: Option<usize>,
+    /// The number of gapfill probes.
     pub gapfill_probes_count: Option<usize>,
+    /// The library type.
     pub library_type: LibraryType,
+    /// The throughput level.
     pub throughput: Option<String>,
+    /// Whether 10x CMOs are used.
     pub tenx_cmos: Option<bool>,
+    /// The aligner parameters.
     pub aligner: AlignerParam,
+    /// Whether antigen negative control is enabled.
     pub antigen_negative_control: bool,
-    // Things we may need to alert on.
+    /// Dropped tags.
     pub dropped_tags: Vec<String>,
+    /// Probe barcodes with high GEM overlap.
     pub probe_barcodes_high_gem_overlap: Vec<String>,
+    /// Unspecified probe barcodes that were detected.
     pub unspecified_probe_barcodes_detected: Vec<String>,
+    /// Specified probe barcodes that were missing.
     pub specified_probe_barcodes_missing: Vec<String>,
     /// The threshold used to determine if an expected probe barcode was missing,
     /// or if an unexpected probe barcode was present at sufficient level to
     /// merit a warning.
     pub unexpected_missing_probe_barcode_threshold: f64,
+    /// Mismatched probe barcode pairings.
     pub mismatched_probe_barcode_pairings: Option<MismatchedProbeBarcodePairings>,
 }
 
@@ -567,50 +596,78 @@ impl Alert for CountParametersTable {
     }
 }
 
-// Websummary data structures may have shared _resources that they access by key
-// If a websummary struct has any _resources they are emptied and bubbled up and stored in the top-level _resources
+/// Shared resources for web summary data structures.
 pub type MultiSharedResource = TxHashMap<String, Value>;
 
 impl Alert for MultiSharedResource {}
 
+/// The complete multi web summary structure.
 #[derive(Serialize, Clone)]
 pub struct MultiWebSummary<'a> {
+    /// The page title.
     pub page_title: String,
+    /// The pipeline version.
     pub pipeline_version: String,
+    /// The library data.
     pub library: &'a MultiWebSummaryLibraryData,
+    /// Per-sample data.
     pub per_sample: Vec<MultiWebSummarySampleData>,
+    /// The experimental design.
     pub experimental_design: ExperimentalDesign,
+    /// Diagnostics.
     pub diagnostics: MultiDiagnostics,
+    /// Per-sample diagnostics.
     pub sample_diagnostics: Vec<SampleDiagnostics>,
-    // FIXME delete this CELLRANGER-8423
+    /// Shared resources.
+    /// FIXME(CELLRANGER-8423): Delete this.
     #[serde(rename = "_resources")]
     pub resources: &'a MultiSharedResource,
 }
 
+/// Diagnostics for the multi web summary.
 #[derive(Serialize, Clone, Default)]
-#[allow(non_snake_case)]
+#[expect(non_snake_case)]
 pub struct MultiDiagnostics {
+    /// Corrected barcode fraction.
     pub corrected_bc_frac: Option<Value>,
+    /// Corrected barcode in gel bead fraction.
     pub corrected_bc_in_gel_bead_frac: Option<Value>,
+    /// Corrected barcode in probe fraction.
     pub corrected_bc_in_probe_frac: Option<Value>,
+    /// Antibody corrected barcode fraction.
     pub ANTIBODY_corrected_bc_frac: Option<Value>,
+    /// Antibody corrected barcode in gel bead fraction.
     pub ANTIBODY_corrected_bc_in_gel_bead_frac: Option<Value>,
+    /// Antibody corrected barcode in probe fraction.
     pub ANTIBODY_corrected_bc_in_probe_frac: Option<Value>,
+    /// I1 bases with Q30 fraction.
     pub i1_bases_with_q30_frac: Option<Value>,
+    /// I2 bases with Q30 fraction.
     pub i2_bases_with_q30_frac: Option<Value>,
+    /// Low support UMI reads fraction.
     pub low_support_umi_reads_frac: Option<Value>,
+    /// Tag contaminant information.
     pub tag_contaminant_info: Option<Value>,
+    /// TSO fraction.
     pub tso_frac: Option<Value>,
+    /// Probe barcode overlap coefficients.
     pub probe_barcode_overlap_coefficients: Option<Value>,
+    /// Fraction of reads in high occupancy GEMs.
     pub fraction_reads_high_occupancy_gems: Option<Value>,
+    /// High occupancy probe barcode count threshold.
     pub high_occupancy_probe_barcode_count_threshold: Option<Value>,
+    /// Unknown feature barcode sequences.
     pub unknown_feature_barcode_seqs: HashMap<String, Value>,
 }
 
+/// Per-sample diagnostics.
 #[derive(Serialize, Clone, Default)]
 pub struct SampleDiagnostics {
+    /// VDJ T diagnostics.
     pub vdj_t: Option<VdjDiagnostics>,
+    /// VDJ B diagnostics.
     pub vdj_b: Option<VdjDiagnostics>,
+    /// VDJ T gamma-delta diagnostics.
     pub vdj_t_gd: Option<VdjDiagnostics>,
 }
 
@@ -681,23 +738,34 @@ impl MultiWebSummary<'_> {
     }
 }
 
+/// Library data for the multi web summary.
 #[derive(Serialize, Clone)]
 pub struct MultiWebSummaryLibraryData {
+    /// The library web summary data.
     pub data: LibraryWebSummary,
     /// All unique library types used in the analysis.
     pub types: Vec<LibraryType>,
+    /// The metrics.
     pub metrics: Vec<JsonMetricSummary>,
 }
 
+/// Per-sample data for the multi web summary.
 #[derive(Serialize, Clone)]
 pub struct MultiWebSummarySampleData {
+    /// The sample web summary data.
     pub data: SampleWebSummary,
+    /// The metrics.
     pub metrics: Vec<JsonMetricSummary>,
 }
 
+/// Experimental design information.
 #[derive(Serialize, Clone)]
 pub struct ExperimentalDesign {
+    /// The command line the pipeline was invoked with. Empty if unavailable.
+    pub command_line: String,
+    /// The CSV content.
     pub csv: String,
+    /// The multiplexing method.
     pub multiplexing_method: Option<BarcodeMultiplexingType>,
     /// True if this experiment is using a Flex kit.
     pub is_rtl: bool,
@@ -707,6 +775,7 @@ pub struct ExperimentalDesign {
     pub include_introns: bool,
 }
 
+/// Web summary section type.
 #[derive(
     Clone,
     Copy,
@@ -722,37 +791,48 @@ pub struct ExperimentalDesign {
     strum::Display,
 )]
 pub enum Section {
+    /// Gene expression.
     #[default]
     #[serde(rename = "Gene Expression")]
     #[strum(serialize = "Gene Expression")]
     Gex,
+    /// VDJ T.
     #[serde(rename = "VDJ T")]
     #[strum(serialize = "VDJ T")]
     VdjT,
+    /// VDJ T gamma-delta.
     #[serde(rename = "VDJ T GD")]
     #[strum(serialize = "VDJ T GD")]
     VdjTGd,
+    /// VDJ B.
     #[serde(rename = "VDJ B")]
     #[strum(serialize = "VDJ B")]
     VdjB,
+    /// Antibody capture.
     #[serde(rename = "Antibody Capture")]
     #[strum(serialize = "Antibody Capture")]
     Antibody,
+    /// Antigen capture.
     #[serde(rename = "Antigen Capture")]
     #[strum(serialize = "Antigen Capture")]
     Antigen,
+    /// CRISPR guide capture.
     #[serde(rename = "CRISPR Guide Capture")]
     #[strum(serialize = "CRISPR Guide Capture")]
     Crispr,
+    /// Custom feature.
     #[serde(rename = "Custom Feature")]
     #[strum(serialize = "Custom Feature")]
     Custom,
+    /// CMO multiplexing capture.
     #[serde(rename = "Multiplexing Capture")]
     #[strum(serialize = "Multiplexing Capture")]
     Cmo,
+    /// Cell annotation.
     #[serde(rename = "Cell Annotation")]
     #[strum(serialize = "Cell Annotation")]
     CellAnnotation,
+    /// Hashtag.
     #[serde(rename = "Hashtag")]
     #[strum(serialize = "Hashtag")]
     Hashtag,
@@ -777,28 +857,41 @@ impl Section {
     }
 }
 
+/// Library web summary data.
 #[derive(Serialize, Clone, Default)]
 pub struct LibraryWebSummary {
+    /// The library ID.
     pub id: String,
+    /// The library description.
     pub description: String,
+    /// Gene expression tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gex_tab: Option<Tab<LibraryGexWebSummary>>,
+    /// VDJ T tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vdj_t_tab: Option<Tab<LibraryVdjWebSummary>>,
+    /// VDJ T gamma-delta tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vdj_t_gd_tab: Option<Tab<LibraryVdjWebSummary>>,
+    /// VDJ B tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vdj_b_tab: Option<Tab<LibraryVdjWebSummary>>,
+    /// Antibody capture tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub antibody_tab: Option<Tab<LibraryAntibodyOrAntigenWebSummary>>,
+    /// Antigen capture tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub antigen_tab: Option<Tab<LibraryAntibodyOrAntigenWebSummary>>,
+    /// CRISPR capture tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crispr_tab: Option<Tab<LibraryCrisprWebSummary>>,
+    /// Custom feature tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_feature_tab: Option<Tab<LibraryCustomFeatureWebSummary>>,
+    /// CMO tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cmo_tab: Option<Tab<LibraryCmoWebSummary>>,
+    /// Hashtag tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hashtag_tab: Option<Tab<LibraryHashtagWebSummary>>,
 }
@@ -815,6 +908,7 @@ fn tab_apply_mut<T: Alert, F: FnOnce(&mut T) -> U, U: Default>(
 }
 
 impl LibraryWebSummary {
+    /// Convert metrics to sample CSV rows, one metric per row.
     pub fn to_sample_csv_rows(&self) -> Vec<Vec<String>> {
         [
             tab_apply(&self.gex_tab, |t| t.metrics.to_sample_csv_rows()),
@@ -831,6 +925,7 @@ impl LibraryWebSummary {
         .concat()
     }
 
+    /// Convert to JSON metric summary.
     pub fn to_json_summary(&self) -> Vec<JsonMetricSummary> {
         [
             tab_apply(&self.gex_tab, |t| t.metrics.0.clone()),
@@ -848,27 +943,40 @@ impl LibraryWebSummary {
     }
 }
 
+/// Sample web summary data.
 #[derive(Serialize, Clone, Default)]
 pub struct SampleWebSummary {
+    /// The sample ID.
     pub id: String,
+    /// The sample description.
     pub description: String,
+    /// The multiplexing barcode IDs.
     pub multiplexing_barcode_ids: Vec<String>,
+    /// Gene expression tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gex_tab: Option<Tab<SampleGexWebSummary>>,
+    /// VDJ T tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vdj_t_tab: Option<Tab<SampleVdjWebSummary>>,
+    /// VDJ T gamma-delta tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vdj_t_gd_tab: Option<Tab<SampleVdjWebSummary>>,
+    /// VDJ B tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vdj_b_tab: Option<Tab<SampleVdjWebSummary>>,
+    /// Antibody capture tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub antibody_tab: Option<Tab<SampleAntibodyWebSummary>>,
+    /// Antigen capture tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub antigen_tab: Option<Tab<SampleAntigenWebSummary>>,
+    /// CRISPR capture tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crispr_tab: Option<Tab<SampleCrisprWebSummary>>,
+    /// Custom feature tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_feature_tab: Option<Tab<SampleCustomFeatureWebSummary>>,
+    /// Cell annotation tabs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_annotation_tabs: Option<Vec<Option<Tab<SampleCellAnnotationWebSummary>>>>,
 }
@@ -936,16 +1044,30 @@ impl SampleWebSummary {
     ///
     /// This should remove data that is only used when displaying a single sample,
     /// any data that isn't used in the multi-sample (library-level) websummary.
-    #[allow(clippy::redundant_closure_for_method_calls)]
     pub fn remove_large_data(&mut self) {
-        tab_apply_mut(&mut self.gex_tab, |t| t.remove_large_data());
-        tab_apply_mut(&mut self.vdj_t_tab, |t| t.remove_large_data());
-        tab_apply_mut(&mut self.vdj_t_gd_tab, |t| t.remove_large_data());
-        tab_apply_mut(&mut self.vdj_b_tab, |t| t.remove_large_data());
-        tab_apply_mut(&mut self.antibody_tab, |t| t.remove_large_data());
-        tab_apply_mut(&mut self.antigen_tab, |t| t.remove_large_data());
-        tab_apply_mut(&mut self.crispr_tab, |t| t.remove_large_data());
-        tab_apply_mut(&mut self.custom_feature_tab, |t| t.remove_large_data());
+        tab_apply_mut(&mut self.gex_tab, SampleGexWebSummary::remove_large_data);
+        tab_apply_mut(&mut self.vdj_t_tab, SampleVdjWebSummary::remove_large_data);
+        tab_apply_mut(
+            &mut self.vdj_t_gd_tab,
+            SampleVdjWebSummary::remove_large_data,
+        );
+        tab_apply_mut(&mut self.vdj_b_tab, SampleVdjWebSummary::remove_large_data);
+        tab_apply_mut(
+            &mut self.antibody_tab,
+            SampleAntibodyWebSummary::remove_large_data,
+        );
+        tab_apply_mut(
+            &mut self.antigen_tab,
+            SampleAntigenWebSummary::remove_large_data,
+        );
+        tab_apply_mut(
+            &mut self.crispr_tab,
+            SampleCrisprWebSummary::remove_large_data,
+        );
+        tab_apply_mut(
+            &mut self.custom_feature_tab,
+            SampleCustomFeatureWebSummary::remove_large_data,
+        );
         self.cell_annotation_tabs = None;
     }
 }
@@ -959,64 +1081,102 @@ impl<T: Alert> Alert for Option<T> {
     }
 }
 
+/// Library gene expression web summary.
 #[derive(Serialize, Clone, Alert)]
 pub struct LibraryGexWebSummary {
+    /// The run parameters table.
     pub parameters_table: CountParametersTable,
+    /// The sequencing saturation plot.
     pub sequencing_saturation_plot: ChartWithHelp,
+    /// The median genes per cell plot.
     pub median_genes_per_cell_plot: ChartWithHelp,
+    /// The barcode rank plot.
     pub barcode_rank_plot: RawChartWithHelp,
+    /// The barnyard biplot.
     pub barnyard_biplot: Option<RawChartWithHelp>,
+    /// The metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
 }
 
+/// Library antibody or antigen web summary.
 #[derive(Serialize, Clone, Alert)]
 pub struct LibraryAntibodyOrAntigenWebSummary {
+    /// The run parameters table.
     pub parameters_table: CountParametersTable,
+    /// The barcode rank plot.
     pub barcode_rank_plot: RawChartWithHelp,
+    /// The sequencing saturation plot.
     pub sequencing_saturation_plot: ChartWithHelp,
+    /// The feature histogram.
     pub feature_histogram: Option<Box<RawValue>>,
+    /// The metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
 }
 
+/// Library CRISPR web summary.
 #[derive(Serialize, Clone, Alert)]
 pub struct LibraryCrisprWebSummary {
+    /// The run parameters table.
     pub parameters_table: CountParametersTable,
+    /// The barcode rank plot.
     pub barcode_rank_plot: RawChartWithHelp,
+    /// The sequencing saturation plot.
     pub sequencing_saturation_plot: ChartWithHelp,
+    /// The metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
 }
 
+/// Library custom feature web summary.
 #[derive(Serialize, Clone, Alert)]
 pub struct LibraryCustomFeatureWebSummary {
+    /// The run parameters table.
     pub parameters_table: CountParametersTable,
+    /// The barcode rank plot.
     pub barcode_rank_plot: RawChartWithHelp,
+    /// The sequencing saturation plot.
     pub sequencing_saturation_plot: ChartWithHelp,
+    /// The metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
 }
 
+/// Library CMO web summary.
 #[derive(Serialize, Clone, Alert)]
 pub struct LibraryCmoWebSummary {
+    /// The run parameters table.
     pub parameters_table: CountParametersTable,
+    /// The barcode rank plot.
     pub barcode_rank_plot: RawChartWithHelp,
+    /// The JIBES biplot.
     pub jibes_biplot: Option<RawChartWithHelp>,
+    /// The JIBES histogram.
     pub jibes_histogram: Option<RawChartWithHelp>,
+    /// The CMO UMI projection plot.
     pub cmo_umi_projection_plot: Option<RawChartWithHelp>,
+    /// The CMO tags projection plot.
     pub cmo_tags_projection_plot: Option<RawChartWithHelp>,
+    /// The metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
 }
 
+/// Library hashtag web summary.
 #[derive(Serialize, Clone)]
 pub struct LibraryHashtagWebSummary {
+    /// The run parameters table.
     pub parameters_table: CountParametersTable,
+    /// The JIBES biplot.
     pub jibes_biplot: Option<RawChartWithHelp>,
+    /// The JIBES histogram.
     pub jibes_histogram: Option<RawChartWithHelp>,
+    /// The hashtag UMI projection plot.
     pub hashtag_umi_projection_plot: Option<RawChartWithHelp>,
+    /// The hashtag tags projection plot.
     pub hashtag_tags_projection_plot: Option<RawChartWithHelp>,
+    /// The metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
 }
@@ -1037,14 +1197,22 @@ impl Alert for LibraryHashtagWebSummary {
         }]
     }
 }
+
+/// Sample gene expression web summary.
 #[derive(Serialize, Clone)]
 pub struct SampleGexWebSummary {
+    /// The barcode rank plot.
     pub barcode_rank_plot: Option<RawChartWithHelp>,
+    /// The median genes per cell plot.
     pub median_genes_per_cell_plot: Option<ChartWithHelp>,
+    /// The clustering and differential expression plots.
     pub clustering_and_diffexp_plots: Box<RawValue>,
+    /// The disclaimer.
     pub disclaimer: Option<String>,
+    /// The cell barcodes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_barcodes: Option<Value>,
+    /// The metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
 }
@@ -1061,13 +1229,20 @@ impl Alert for SampleGexWebSummary {
     }
 }
 
+/// Sample antibody web summary.
 #[derive(Serialize, Clone)]
 pub struct SampleAntibodyWebSummary {
+    /// The antibody treemap.
     pub antibody_treemap: Option<Box<RawValue>>,
+    /// The barcode rank plot.
     pub barcode_rank_plot: Option<RawChartWithHelp>,
+    /// The clustering and differential expression plots.
     pub clustering_and_diffexp_plots: Option<Box<RawValue>>,
+    /// The projection plot.
     pub projection_plot: Option<RawChartWithHelp>,
+    /// The feature histogram.
     pub feature_histogram: Option<Box<RawValue>>,
+    /// The metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
 }
@@ -1087,11 +1262,14 @@ impl Alert for SampleAntibodyWebSummary {
     }
 }
 
+/// Sample antigen web summary.
 #[derive(Serialize, Clone)]
 pub struct SampleAntigenWebSummary {
+    /// The antigen treemap.
     pub antigen_treemap: Option<Box<RawValue>>,
-    // Heatmap of clonotypes x antigen specificity hierarchically clustered
+    /// Heatmap of clonotypes x antigen specificity hierarchically clustered.
     pub clonotype_clustermap: Option<ChartWithHelp>,
+    /// The metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
 }
@@ -1109,10 +1287,14 @@ impl Alert for SampleAntigenWebSummary {
     }
 }
 
+/// Sample CRISPR web summary.
 #[derive(Serialize, Clone)]
 pub struct SampleCrisprWebSummary {
+    /// The barcode rank plot.
     pub barcode_rank_plot: Option<RawChartWithHelp>,
+    /// The projection plot.
     pub projection_plot: Option<RawChartWithHelp>,
+    /// The metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
 }
@@ -1129,10 +1311,14 @@ impl Alert for SampleCrisprWebSummary {
     }
 }
 
+/// Sample custom feature web summary.
 #[derive(Serialize, Clone)]
 pub struct SampleCustomFeatureWebSummary {
+    /// The barcode rank plot.
     pub barcode_rank_plot: Option<RawChartWithHelp>,
+    /// The projection plot.
     pub projection_plot: Option<RawChartWithHelp>,
+    /// The metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
 }
@@ -1149,16 +1335,26 @@ impl Alert for SampleCustomFeatureWebSummary {
     }
 }
 
+/// Sample cell annotation web summary.
 #[derive(Serialize, Clone)]
 pub struct SampleCellAnnotationWebSummary {
+    /// The title.
     pub title: String,
+    /// The parameters table.
     pub parameters_table: Option<TableMetric>,
+    /// The disclaimer.
     pub disclaimer: Option<String>,
+    /// Whether cell annotation succeeded.
     pub cas_success: Option<bool>,
+    /// Whether differential expression was disabled.
     pub cell_annotation_disable_differential_expression: Option<bool>,
+    /// The cell types chart.
     pub cell_annotation_cell_types_chart: Option<WithTitle<VegaLitePlot>>,
+    /// The violin plot chart.
     pub cell_annotation_violin_plot_chart: Option<WithTitle<VegaLitePlot>>,
+    /// The UMAP plot chart.
     pub cell_annotation_umap_plot_chart: Option<WithTitle<VegaLitePlot>>,
+    /// The differential expression table.
     pub cell_annotation_diffexp_table: Option<WithTitle<DifferentialExpressionTable>>,
 }
 
@@ -1185,6 +1381,7 @@ impl Alert for SampleCellAnnotationWebSummary {
     }
 }
 
+/// Mismatched probe barcode pairings.
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MismatchedProbeBarcodePairings {
     /// Probe barcode pairings declared in the config but not detected.
@@ -1195,6 +1392,7 @@ pub struct MismatchedProbeBarcodePairings {
 }
 
 impl MismatchedProbeBarcodePairings {
+    /// Create a new instance from the configured and detected pairings.
     pub fn new(
         configured_probe_barcode_pairing: &HashSet<String>,
         detected_probe_barcode_pairing: &HashSet<String>,

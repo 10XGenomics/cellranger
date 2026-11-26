@@ -265,6 +265,12 @@ func doCollect(args []string) int {
 		}
 		return 1
 	}
+	if err := ctx.Err(); err != nil {
+		if f.Verbose {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		return 1
+	}
 	return 0
 }
 

@@ -1,7 +1,7 @@
-#![expect(missing_docs)]
 use crate::{ChartWithHelp, PlotlyChart, RawChartWithHelp, TitleWithHelp};
 use cr_types::{GenomeName, LibraryType, TargetingMethod};
-use metric::{AsMetricPrefix, TxHashMap, TxHashSet};
+use itertools::Itertools;
+use metric::{AsMetricPrefix, TxHashMap, TxHashSet, TxHasher};
 use plotly::Layout;
 use plotly::common::{Anchor, Line, Mode};
 use plotly::layout::{Axis, HoverMode, Legend, Margin};
@@ -30,6 +30,7 @@ const MEDIAN_GENES_PLOT_TARGETED_SUFFIX: &str = "_Targeted";
 const LIBRARY_MEDIAN_GENES_PLOT_HELP_TEXT: &str = "This plot shows the Median Genes per Cell as a function of downsampled sequencing depth in mean reads per cell, up to the observed sequencing depth. The slope of the curve near the endpoint can be interpreted as an upper bound to the benefit to be gained from increasing the sequencing depth beyond this point.";
 const SAMPLE_MEDIAN_GENES_PLOT_HELP_TEXT: &str = "This plot shows the Median Genes per Cell as a function of downsampled sequencing depth in mean reads per cell, up to the observed sequencing depth. The mean reads per cell is calculated using reads from cells in this sample only. The slope of the curve near the endpoint can be interpreted as an upper bound to the benefit to be gained from increasing the sequencing depth beyond this point.";
 
+/// Create a standard layout for plots.
 pub fn standard_layout(x_label: &str, y_label: &str) -> Layout {
     Layout::new()
         .margin(Margin::new().left(70).right(65).top(30).bottom(70))
@@ -47,10 +48,12 @@ pub fn standard_layout(x_label: &str, y_label: &str) -> Layout {
         )
 }
 
+/// Create a sequencing saturation layout for plots.
 pub fn sequencing_saturation_layout(x_label: &str, y_label: &str) -> Layout {
     standard_layout(x_label, y_label).y_axis(Axis::new().title(y_label).range(vec![0.0, 1.0]))
 }
 
+/// Format JIBES biplots.
 pub fn format_jibes_biplots(plot: Box<RawValue>, feature: &str) -> RawChartWithHelp {
     RawChartWithHelp {
         plot,
@@ -63,6 +66,7 @@ pub fn format_jibes_biplots(plot: Box<RawValue>, feature: &str) -> RawChartWithH
     }
 }
 
+/// Format UMI on UMAP plot.
 pub fn format_umi_on_umap_plot(
     plot: Box<RawValue>,
     library_type: &str,
@@ -79,6 +83,7 @@ pub fn format_umi_on_umap_plot(
     }
 }
 
+/// Format tags on UMAP plot.
 pub fn format_tags_on_umap_plot(plot: Box<RawValue>, library_type: &str) -> RawChartWithHelp {
     RawChartWithHelp {
         plot,
@@ -91,6 +96,7 @@ pub fn format_tags_on_umap_plot(plot: Box<RawValue>, library_type: &str) -> RawC
     }
 }
 
+/// Format histogram plot.
 pub fn format_histogram(plot: Box<RawValue>, feature: &str) -> RawChartWithHelp {
     RawChartWithHelp {
         plot,
@@ -103,6 +109,7 @@ pub fn format_histogram(plot: Box<RawValue>, feature: &str) -> RawChartWithHelp 
     }
 }
 
+/// Format barcode rank plot.
 pub fn format_barcode_rank_plot(plot: Box<RawValue>, library: &str) -> RawChartWithHelp {
     RawChartWithHelp {
         plot,
@@ -113,6 +120,7 @@ pub fn format_barcode_rank_plot(plot: Box<RawValue>, library: &str) -> RawChartW
     }
 }
 
+/// Format barnyard biplot.
 pub fn format_barnyard_biplot(plot: Box<RawValue>, library: &str) -> RawChartWithHelp {
     RawChartWithHelp {
         plot,
@@ -147,11 +155,15 @@ fn trim_plot(data: Vec<(f64, f64)>) -> (Vec<f64>, Vec<f64>) {
     (x_trimmed, y_trimmed)
 }
 
+/// Type of plot.
 pub enum PlotType {
+    /// Library-level plot.
     LibraryPlot,
+    /// Sample-level plot.
     SamplePlot,
 }
 
+/// Create a library sequencing saturation plot from metrics.
 // TODO: Get rid of this and create a simple deserializeable data structure representing this data inside subsample.py and pass that forward
 // Note: these metrics originate in /lib/python/cellranger/subsample.py:calculate_subsampling_metrics
 pub fn library_sequencing_saturation_plot_from_metrics(
@@ -208,6 +220,7 @@ pub fn library_sequencing_saturation_plot_from_metrics(
     }
 }
 
+/// Create a sample median genes plot from metrics.
 // TODO: Get rid of this and create a simple deserializeable data structure representing this data inside subsample.py and pass that forward
 pub fn sample_median_genes_plot_from_metrics(
     metrics: &TxHashMap<String, Value>,
@@ -218,6 +231,7 @@ pub fn sample_median_genes_plot_from_metrics(
     median_genes_plot_from_metrics(metrics, genomes, plot_type, targeting_method, true)
 }
 
+/// Create a library median genes plot from metrics.
 pub fn library_median_genes_plot_from_metrics(
     metrics: &TxHashMap<String, Value>,
     genomes: TxHashSet<GenomeName>,
@@ -245,25 +259,30 @@ fn median_genes_plot_from_metrics(
             r"^(.+)_raw_rpc_(\d+)_subsampled_filtered_bcs_median_unique_genes_detected_ontarget$",
         )
     };
-    let get_xy_data = move |re: Regex| -> TxHashMap<GenomeName, Vec<(f64, f64)>> {
-        let mut xy_data: TxHashMap<GenomeName, Vec<(f64, f64)>> = TxHashMap::default();
 
-        for (metric_name, metric_value) in metrics {
-            if let Some(cap) = re.captures(metric_name) {
-                let genome = GenomeName::from(cap.get(1).unwrap().as_str());
-                // don't want to plot "multi" genome
-                // also skips "ANTIBODY_", "MULTIPLEXING",
-                if !genomes.contains(&genome) {
-                    continue;
-                }
-
-                xy_data.entry(genome).or_default().push((
-                    cap.get(2).unwrap().as_str().parse::<usize>().unwrap() as f64,
-                    metric_value.as_f64().unwrap_or(0_f64),
-                ));
-            }
-        }
-        xy_data
+    let get_xy_data = move |regex: Regex| -> TxHashMap<GenomeName, Vec<(f64, f64)>> {
+        metrics
+            .iter()
+            .filter_map(|(metric_name, metric_value)| {
+                regex.captures(metric_name).map(|caps| (caps, metric_value))
+            })
+            .map(|(caps, metric_value)| {
+                // let genome = caps.get(1).unwrap().as_str();
+                let genome = caps.get(1).unwrap().as_str();
+                let subsample_rate: usize = caps[2].parse().unwrap();
+                (
+                    genome,
+                    (subsample_rate as f64, metric_value.as_f64().unwrap_or(0.0)),
+                )
+            })
+            .filter(|&(genome, _)| {
+                // Skip `multi` genome and metrics with library type prefixes.
+                genomes.contains(genome)
+            })
+            .into_group_map_with_hasher(TxHasher)
+            .into_iter()
+            .map(|(genome, xy)| (GenomeName::from(genome), xy))
+            .collect()
     };
 
     fn make_scatter_data(

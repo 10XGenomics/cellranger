@@ -19,19 +19,14 @@
 //! matrix size: the CRISPR submatrix carries a negligible fraction of the nonzeros, so the whole
 //! GEX nnz is streamed past and discarded rather than held resident. The join memory request
 //! scales with the feature count (see `split()`) to handle very large guide libraries.
-#![deny(missing_docs)]
 
-use anyhow::{Context, Result, bail};
-use cr_h5::count_matrix::{
-    BarcodeCountOffset, BarcodeWithGemGroup, Count, CountMatrix, CountMatrixFile,
-    FEATURE_REF_GROUP, MATRIX_GROUP,
-};
+use anyhow::{Context, Result, ensure};
 use cr_h5::{
-    extend_dataset, feature_reference_io, make_column_ds, scalar_attribute, write_column_ds,
+    BarcodeCountOffset, BarcodeWithGemGroup, Count, CountMatrix, CountMatrixFile,
+    FEATURE_REF_GROUP, MATRIX_GROUP, extend_dataset, feature_reference_to_h5, make_column_ds,
+    scalar_attribute, write_column_ds,
 };
-use cr_types::H5File;
-use cr_types::reference::feature_reference::{FeatureDef, FeatureReference, FeatureType};
-use cr_types::types::FeatureBarcodeType;
+use cr_types::{FeatureBarcodeType, FeatureDef, FeatureReference, FeatureType, H5File};
 use hdf5::types::VarLenUnicode;
 use martian::{MartianRover, MartianStage, MartianVoid, Resource, StageDef};
 use martian_derive::{MartianStruct, make_mro};
@@ -133,9 +128,10 @@ impl MartianStage for WriteCrisprOnlyMatrix {
         let n_bc = bcs.len();
         let (crispr_ref, remap) = crispr_subset(streaming.feature_reference());
         let n_crispr = crispr_ref.feature_defs.len();
-        if n_crispr == 0 {
-            bail!("no CRISPR Guide Capture features found in the input matrix");
-        }
+        ensure!(
+            n_crispr != 0,
+            "no CRISPR Guide Capture features found in the input matrix"
+        );
 
         let crispr_only_matrix: H5File = rover.make_path("crispr_only_matrix");
         let file = hdf5::File::create(&crispr_only_matrix)
@@ -198,7 +194,7 @@ impl MartianStage for WriteCrisprOnlyMatrix {
         extend_dataset(&bc_ds, bcs)?;
 
         let mut fg = group.create_group(FEATURE_REF_GROUP)?;
-        feature_reference_io::to_h5(&crispr_ref, &mut fg)?;
+        feature_reference_to_h5(&crispr_ref, &mut fg)?;
 
         // Match `save_h5_file` called without a software version: only filetype + version.
         scalar_attribute(&file, "filetype", VarLenUnicode::from_str("matrix")?)?;

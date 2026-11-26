@@ -1,7 +1,7 @@
-#!/usr/bin/env python
 #
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
 #
+"""Constants for secondary analysis (PCA, clustering, t-SNE/UMAP, diffexp)."""
 
 ######################################################
 # DO NOT add new items to this file.

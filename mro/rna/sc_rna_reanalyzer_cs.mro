@@ -12,7 +12,6 @@ pipeline SC_RNA_REANALYZER_CS(
     in  string sample_id,
     in  string sample_desc,
     in  h5     filtered_matrices_h5,
-    in  h5     molecule_info,
     in  csv    params_csv,
     in  csv    aggregation_csv,
     in  csv    barcodes_csv,
@@ -58,10 +57,11 @@ pipeline SC_RNA_REANALYZER_CS(
     )
 
     call SC_RNA_ANALYZER(
-        aggregate_barcodes = null,
+        aggregate_barcodes  = null,
+        write_cloupe_matrix = true,
         # don't support barnyard re-analysis (but see note below)
         # NOTE: if using force_cells, this might actually be the raw matrix
-        analyzer_inputs    = {
+        analyzer_inputs     = {
             aggr_library_info:          SETUP_SAMPLES.libraries,
             cbc_alpha:                  PARSE_PARAM_CSV.cbc_alpha,
             cbc_knn:                    PARSE_PARAM_CSV.cbc_knn,
@@ -78,7 +78,6 @@ pipeline SC_RNA_REANALYZER_CS(
             is_spatial:                 false,
             is_visium_hd:               false,
             max_clusters:               PARSE_PARAM_CSV.max_clusters,
-            molecule_info:              self.molecule_info,
             neighbor_a:                 PARSE_PARAM_CSV.neighbor_a,
             neighbor_b:                 PARSE_PARAM_CSV.neighbor_b,
             no_secondary_analysis:      false,

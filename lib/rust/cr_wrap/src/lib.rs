@@ -1,30 +1,51 @@
-//! cr_wrap
+//! Command line executables
 #![deny(missing_docs)]
 
-pub mod annotate;
-pub mod arc;
-pub mod chemistry_arg;
-pub mod cloud;
-pub mod create_bam_arg;
-pub mod env;
-pub mod fastqs;
-pub mod mkfastq;
-pub mod mkref;
-pub mod mrp_args;
-pub mod shared_cmd;
-pub mod telemetry;
-pub mod utils;
-
+use self::telemetry::TelemetryCollector;
 use anyhow::{Context, Result, ensure};
-use mrp_args::MrpArgs;
 use serde::Serialize;
-use std::fs::{File, create_dir};
+use std::fs::create_dir;
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::time::Instant;
-use telemetry::TelemetryCollector;
+
+mod annotate;
+pub mod arc;
+mod buildref;
+mod chemistry_arg;
+mod cloud;
+mod create_bam_arg;
+mod env;
+mod fastqs;
+mod mkfastq;
+mod mkgtf;
+mod mkref;
+mod mrp_args;
+mod multi_config;
+mod shared_cmd;
+mod telemetry;
+mod utils;
+
+pub use self::annotate::AnnotateMro;
+pub use self::buildref::{BuildrefCmd, run_buildref};
+pub use self::chemistry_arg::validate_chemistry;
+pub use self::cloud::run_cloud;
+pub use self::create_bam_arg::CreateBam;
+pub use self::env::{EnvModType, EnvironmentMod, Initialize, PkgEnv, get_version};
+pub use self::fastqs::{FastqArgs, FastqArgsNoLibraries};
+pub use self::mkfastq::run_mkfastq;
+pub use self::mkgtf::Mkgtf;
+pub use self::mkref::{Mkref, Mkvdjref};
+pub use self::mrp_args::MrpArgs;
+pub use self::multi_config::MultiConfigInput;
+pub use self::shared_cmd::{
+    HiddenCmd, RnaSharedCmd, SharedCmd, run_hidden, run_mkgtf, run_mkref, run_mkvdjref,
+    run_rna_shared, run_shared,
+};
+pub use self::telemetry::CollectTelemetry;
+pub use self::utils::{AllArgs, CliPath, print_error_chain, validate_id};
 
 /// Convert something to an ExitCode.
 trait IntoExitCode {
@@ -165,8 +186,7 @@ fn execute_any(
     let (mro_file, tmp) = match invocation {
         MroInvocation::MroString(mro) => {
             let filename: PathBuf = format!("__{job_id}.mro").into();
-            let mut f = File::create(&filename).with_context(|| "couldn't open MRO file")?;
-            f.write_all(mro.as_bytes())?;
+            std::fs::write(&filename, &mro).with_context(|| filename.display().to_string())?;
             (filename, true)
         }
         MroInvocation::File(f) => (f, false),
@@ -239,12 +259,42 @@ fn run_tarmri(output_dir: &str, exit_status: ExitStatus) -> Result<ExitCode> {
         .into_exit_code())
 }
 
+/// Replacement guidance for commands deprecated in favor of Sentira.
+pub const SENTIRA_DEPRECATION_MESSAGE: &str = "Similar functionality is supported in Sentira Single Cell Analysis at https://cloud.10xgenomics.com/";
+
+/// Format a command's deprecation warning for execution output or help.
+pub fn deprecation_warning(old: &str, msg: &str) -> String {
+    format!("⚠ `{old}` is deprecated and will be removed in a future release. {msg}")
+}
+
+/// Run a deprecated command, printing the deprecation warning before and after
+/// so it isn't lost in the command's output.
+pub fn run_deprecated(
+    old: &str,
+    msg: &str,
+    run: impl FnOnce() -> Result<ExitCode>,
+) -> Result<ExitCode> {
+    let print_msg = || {
+        eprintln!("\n{}\n", deprecation_warning(old, msg));
+    };
+
+    print_msg();
+    let result = run();
+    print_msg();
+    result
+}
+
+/// Run a commmand that has been deprecated in favor of Sentira.
+pub fn run_deprecated_sentira(
+    old: &str,
+    run: impl FnOnce() -> Result<ExitCode>,
+) -> Result<ExitCode> {
+    run_deprecated(old, SENTIRA_DEPRECATION_MESSAGE, run)
+}
+
 /// Check for a deprecated OS
 pub fn check_deprecated_os() -> Result<()> {
-    if std::env::var("TENX_IGNORE_DEPRECATED_OS")
-        .map(|s| s != "0")
-        .unwrap_or(false)
-    {
+    if std::env::var("TENX_IGNORE_DEPRECATED_OS").is_ok_and(|s| s != "0") {
         return Ok(());
     }
     // by running this check in a separate subprocess we can do so inside a

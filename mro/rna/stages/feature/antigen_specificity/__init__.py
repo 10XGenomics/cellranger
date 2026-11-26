@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
 """Calculate antigen specificity for Beam runs."""
@@ -46,41 +44,41 @@ stage CALCULATE_ANTIGEN_SPECIFICITY(
     out json   summary,
     src py     "stages/feature/antigen_specificity",
 ) using (
-    mem_gb = 4,
+    mem_gb = 3,
 )
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """CALCULATE_ANTIGEN_SPECIFICITY stage inputs."""
 
     filtered_feature_counts_matrix: mro_filetypes.h5
-    beam_mode: None | str
-    filtered_contig_annotations: None | mro_filetypes.csv
+    beam_mode: str | None
+    filtered_contig_annotations: mro_filetypes.csv | None
     clonotypes_csv: mro_filetypes.csv
     count_gem_well_map: dict[str, str]
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """CALCULATE_ANTIGEN_SPECIFICITY stage outputs."""
 
-    antigen_specificity_scores: None | mro_filetypes.csv
-    antigen_assignment: None | mro_filetypes.csv
-    clonotype_concordance: None | mro_filetypes.csv
-    exact_subclonotype_concordance: None | mro_filetypes.csv
-    summary: None | mro_filetypes.json
+    antigen_specificity_scores: mro_filetypes.csv | None
+    antigen_assignment: mro_filetypes.csv | None
+    clonotype_concordance: mro_filetypes.csv | None
+    exact_subclonotype_concordance: mro_filetypes.csv | None
+    summary: mro_filetypes.json | None
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """CALCULATE_ANTIGEN_SPECIFICITY chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """CALCULATE_ANTIGEN_SPECIFICITY chunk outputs."""
 
 
 def get_control_antigens(
-    fr_obj: cr_matrix.FeatureReference, beam_mode: None | str
+    fr_obj: cr_matrix.FeatureReference, beam_mode: str | None
 ) -> tuple[dict[str, int], dict[int, str]]:
     """Build a map of the control feature id for each allele and a dict of feature id to allele."""
     control_by_allele = {}
@@ -97,10 +95,10 @@ def get_control_antigens(
 
 
 # pylint: disable=too-many-locals
-def main(args: ChunkInputs, outs: ChunkOutputs):
-    filt_ag_bc_mat = cr_matrix.CountMatrix.load_h5_file(
-        args.filtered_feature_counts_matrix
-    ).select_features_by_type(rna_library.ANTIGEN_LIBRARY_TYPE)
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
+    filt_ag_bc_mat = cr_matrix.CountMatrix.load_data_for_library_type_from_h5(
+        args.filtered_feature_counts_matrix, rna_library.ANTIGEN_LIBRARY_TYPE
+    )
 
     control_by_allele, antigen_to_allele = get_control_antigens(
         filt_ag_bc_mat.feature_ref, args.beam_mode
@@ -112,7 +110,9 @@ def main(args: ChunkInputs, outs: ChunkOutputs):
     nonzero_features = list(filt_ag_bc_mat.get_counts_per_feature() > 0)
     feature_ids = filt_ag_bc_mat.get_feature_ids_by_type(rna_library.ANTIGEN_LIBRARY_TYPE)
     filtered_ids = [
-        i for (i, v) in zip(feature_ids, nonzero_features) if v or i in control_by_allele.values()
+        i
+        for (i, v) in zip(feature_ids, nonzero_features, strict=False)
+        if v or i in control_by_allele.values()
     ]
     antigen_to_allele = {k: v for k, v in antigen_to_allele.items() if k in filtered_ids}
     filt_ag_bc_mat = filt_ag_bc_mat.select_features_by_ids(filtered_ids)

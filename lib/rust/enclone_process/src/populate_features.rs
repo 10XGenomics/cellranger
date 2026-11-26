@@ -1,13 +1,10 @@
 // Copyright (c) 2021 10x Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 // Populate features.
 
 use amino::nucleotide_to_aminoacid_sequence;
-use vdj_ann::refx::RefData;
-use vdj_ann::vdj_features::{cdr1_start, cdr2_start, fr1_start, fr2_start, fr3_start};
+use vdj_ann::{RefData, cdr1_start, cdr2_start, fr1_start, fr2_start, fr3_start};
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn populate_features(
     refdata: &RefData,
     fr1_starts: &mut Vec<usize>,

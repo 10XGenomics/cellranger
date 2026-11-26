@@ -157,3 +157,16 @@ Custom_pre_normalization_cmb_reads_per_filtered_bc,TRUE,Aggregation,Pre-Normaliz
 batch_effect_score_before_correction,TRUE,Batch Correction,Batch Effect Score before Correction,,,,,,,,,,float,,,,,"Before chemistry batch correction, the average fraction of 100 nearest neighbors belonging to the same batch, normalized by the expected value without batch effect."
 batch_effect_score_after_correction,TRUE,Batch Correction,Batch Effect Score after Correction,,,,,,,,,,float,,,,,"After chemistry batch correction, the average fraction of 100 nearest neighbors belonging to the same batch, normalized by the expected value without batch effect."
 multi_transcriptome_targeted_conf_mapped_reads_frac,FALSE,Mapping,Reads Mapped Confidently to the Targeted Transcriptome,"Ideal > 30%. This can indicate use of a small panel with low aggregate expression, use of the wrong target panel, or inefficient targeting. Targeted performance may be affected.",alert_warn_detail,0.2,0.3,alert_warn_detail,alert_warn_detail,acceptable,targeted,gt,percentage,,,Low Fraction Reads Confidently Mapped To Targeted Transcriptome,alert_warn_name,Fraction of reads that mapped to a unique targeted gene in the transcriptome. The read must be consistent with annotated splice junctions. These reads are considered for UMI counting.
+# Reads Pre-Processing,,,,,,,,,,,,,,,,,,
+sequencing_platform,TRUE,Reads Pre-Processing,Platform,,,,,,,,,,flat,FALSE,,,,Sequencing platform used to generate this library.
+total_raw_reads_count,TRUE,Reads Pre-Processing,Raw Input Reads,,,,,,,,,,int,FALSE,FALSE,,,Number of raw input reads from the sequencing platform prior to trimming.
+reads_with_inserts_count,TRUE,Reads Pre-Processing,Reads Passing,,,,,,,,,,int,FALSE,FALSE,,,Reads passing with the appropriate adapter configuration for the 10x chemistry.
+insert_full_length_frac,TRUE,Reads Pre-Processing,Reads Full-Length,,,,,,,,,,percentage,FALSE,FALSE,,,Percentage of reads passing with full-length inserts.
+insert_truncated_frac,TRUE,Reads Pre-Processing,Reads Truncated,,,,,,,,,,percentage,FALSE,FALSE,,,Percentage of reads passing with truncated inserts.
+insert_size_median,TRUE,Reads Pre-Processing,Median Insert Size,,,,,,,,,,int,FALSE,FALSE,,,Median cDNA insert size after adapter trimming.
+ANTIBODY_total_raw_reads_count,TRUE,Reads Pre-Processing,Raw Input Reads,,,,,,,,,,int,FALSE,FALSE,,,Number of raw input reads from the sequencing platform prior to trimming.
+ANTIBODY_reads_with_inserts_count,TRUE,Reads Pre-Processing,Reads Passing,,,,,,,,,,int,FALSE,FALSE,,,Reads passing with the appropriate adapter configuration for the 10x chemistry.
+ANTIBODY_insert_full_length_frac,TRUE,Reads Pre-Processing,Reads Full-Length,,,,,,,,,,percentage,FALSE,FALSE,,,Percentage of reads passing with full-length inserts.
+ANTIBODY_insert_truncated_frac,TRUE,Reads Pre-Processing,Reads Truncated,,,,,,,,,,percentage,FALSE,FALSE,,,Percentage of reads passing with truncated inserts.
+ANTIBODY_insert_size_median,TRUE,Reads Pre-Processing,Median Insert Size,,,,,,,,,,int,FALSE,FALSE,,,Median cDNA insert size after adapter trimming.
+ANTIBODY_sequencing_platform,TRUE,Reads Pre-Processing,Platform,,,,,,,,,,flat,FALSE,,,,Sequencing platform used to generate this library.

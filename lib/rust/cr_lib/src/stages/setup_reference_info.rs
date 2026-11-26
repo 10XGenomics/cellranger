@@ -2,11 +2,9 @@
 //! Computes reference genomes and version from reference path or target set metadata so
 //! that downstream stages do not to duplicate this logic (i.e. checking if we do not have
 //! a reference path, then we should have a target set file).
-#![deny(missing_docs)]
 
 use anyhow::Result;
-use cr_types::reference::probe_set_reference::TargetSetFile;
-use cr_types::reference::reference_info::ReferenceInfo;
+use cr_types::{ReferenceInfo, TargetSetPath};
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use serde::{Deserialize, Serialize};
@@ -18,7 +16,7 @@ pub struct SetupReferenceInfoStageInputs {
     /// reference path used to extract list of reference genomes and version
     pub reference_path: Option<PathBuf>,
     /// probe target set CSV file used if the reference_path is not provided
-    pub target_set: Option<TargetSetFile>,
+    pub target_set: Option<TargetSetPath>,
 }
 
 /// Outputs for the SETUP_REFERENCE_INFO stage
@@ -45,7 +43,7 @@ impl MartianMain for SetupReferenceInfo {
 /// Extract reference genomes and version from reference_path or target_set
 pub fn get_reference_info(
     reference_path: Option<&Path>,
-    target_set: Option<&TargetSetFile>,
+    target_set: Option<&TargetSetPath>,
 ) -> Result<ReferenceInfo> {
     println!("reference_path: {reference_path:?}");
     println!("target_set: {target_set:?}");
@@ -69,7 +67,7 @@ mod tests {
         insta::assert_snapshot!(
             get_reference_info(
                 Some(Path::new("test/reference/GRCh38_ref_tiny")),
-                Some(&TargetSetFile::from(
+                Some(&TargetSetPath::from(
                     "test/probe_sets/GRCh38-fmt3-refv24.csv"
                 )),
             )?
@@ -83,7 +81,7 @@ mod tests {
         insta::assert_snapshot!(
             get_reference_info(
                 None,
-                Some(&TargetSetFile::from(
+                Some(&TargetSetPath::from(
                     "test/probe_sets/GRCh38-fmt3-refv24.csv"
                 )),
             )?
@@ -97,7 +95,7 @@ mod tests {
         insta::assert_snapshot!(
             get_reference_info(
                 None,
-                Some(&TargetSetFile::from(
+                Some(&TargetSetPath::from(
                     "test/probe_sets/GRCh38-fmt3-refv24.csv"
                 )),
             )?

@@ -1,10 +1,7 @@
-// Copyright (c) 2018 10x Genomics, Inc. All rights reserved.
-#![expect(missing_docs)]
-
 //! Sized, stack-allocated container for a short quality string.
 
+use crate::ILLUMINA_QUAL_OFFSET;
 use crate::array::{ArrayContent, ByteArray};
-use crate::metric_utils::ILLUMINA_QUAL_OFFSET;
 use std::iter::Iterator;
 use std::str;
 
@@ -42,18 +39,17 @@ impl<const N: usize> SQualityGen<N> {
     }
 }
 
-/// Fixed-sized container for a short quality string, up to 23bp in length.
-/// Used as a convenient container for a barcode or UMI quality string.
-/// An `SQuality` is guaranteed to contain only valid quality characters.
-pub type SQuality = SQualityGen<23>;
-
 #[cfg(test)]
 mod squality_test {
     use super::*;
-    use bincode;
     use proptest::{prop_assert_eq, proptest};
 
     const VALID_CHARS: &[u8; 42] = br##"!"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJ"##;
+
+    /// Fixed-sized container for a short quality string, up to 23bp in length.
+    /// Used as a convenient container for a barcode or UMI quality string.
+    /// An `SQuality` is guaranteed to contain only valid quality characters.
+    pub type SQuality = SQualityGen<23>;
 
     #[test]
     fn test_sseq_valid_quality() {

@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2018 10x Genomics, Inc. All rights reserved.
 #
 """Aggr preflight check + convert legacy molecule info h5 to current version."""
@@ -55,7 +53,7 @@ stage CHECK_MOLECULE_INFO_VERSION(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """CHECK_MOLECULE_INFO_VERSION stage inputs."""
 
     sample_defs: list[dict]  # TODO: be more specific with the type here
@@ -64,7 +62,7 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     skip_cell_annotation_in: bool
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """CHECK_MOLECULE_INFO_VERSION stage outputs."""
 
     updated_sample_defs: list[dict]  # TODO: be more specific with the type here
@@ -78,14 +76,14 @@ class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
     skip_cell_annotation: bool
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """CHECK_MOLECULE_INFO_VERSION chunk inputs."""
 
     mol_h5_version: int
     sample_def: dict  # TODO: be more specific with the type here
 
 
-class ChunkOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(martian.Record):
     """CHECK_MOLECULE_INFO_VERSION chunk outputs."""
 
     updated_sample_def: dict  # TODO: be more specific with the type here
@@ -94,11 +92,11 @@ class ChunkOutputs(martian.Record):  # pylint: disable=too-few-public-methods
 SP_PRODUCT = "sp"
 
 
-def split(args: StageInputs):
+def split(args: StageInputs):  # noqa: ANN201
     return check_molecule_info_version_split(args)
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
     outs.updated_sample_def = args.sample_def.copy()
 
     if args.mol_h5_version == cr_mol_counter.CURR_FILE_VERSION:
@@ -123,7 +121,7 @@ def main(args: ChunkInputs, outs: ChunkOutputs):
     outs.updated_sample_def[cr_constants.AGG_H5_FIELD] = out_mole_info_h5
 
 
-def join(
+def join(  # noqa: ANN201
     args: StageInputs,
     outs: StageOutputs,
     _chunk_defs: list[ChunkInputs],
@@ -144,7 +142,7 @@ def join(
             outs.is_visium_hd |= mc.is_visium_hd()
             if feature_ref is None:
                 feature_ref = mc.feature_reference
-            for lib in mc.library_info:
+            for lib in mc.library_info:  # pylint: disable=too-many-nested-blocks
                 if lib["library_type"] == rna_library.ANTIGEN_LIBRARY_TYPE:
                     outs.disable_antigen_aggr = False
                     antigen_feature_ref = mc.feature_reference.select_features(

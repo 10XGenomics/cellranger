@@ -1,7 +1,6 @@
-//! Crate for VarTrix.
-//!
-//! Computes allele counts given alignment shards and a barcode list.
+//! VarTrix: Computes allele counts given alignment shards and a barcode list.
 #![deny(missing_docs)]
+
 use anyhow::{Context, Result, bail};
 use barcode::Barcode;
 use bio::alignment::Alignment;
@@ -10,7 +9,7 @@ use bio::io::fasta;
 use cr_types::{BamContigInfo, BarcodeIndex};
 use itertools::Itertools;
 use log::{debug, warn};
-use metric::{Histogram, SimpleHistogram, TxHashMap, TxHashSet};
+use metric::{TxHashMap, TxHashSet, TxHasher};
 use rust_htslib::bam::record::Aux;
 use rust_htslib::bam::{IndexedReader as BamReader, Read as BamRead, Record as BamRecord};
 use rust_htslib::bcf::{Read as BcfRead, Reader as BcfReader, Record as BcfRecord};
@@ -25,9 +24,15 @@ use std::str::FromStr;
 
 /// Alignment scores below this are ignored
 const MIN_SCORE: i32 = 25;
+
 /// Minimum fraction of a UMI's reads that must agree on the `AlleleType` for it to be
 /// considered not `Unknown`
 const INTRA_UMI_CONS_THRESHOLD: f64 = 0.75;
+const _: () = assert!(
+    INTRA_UMI_CONS_THRESHOLD > 0.5 && INTRA_UMI_CONS_THRESHOLD <= 1.0,
+    "Consensus threshold should be between 0.5 and 1.0"
+);
+
 /// kmer match length
 const K: usize = 6;
 /// Window size for creating the band
@@ -37,7 +42,7 @@ const MATCH: i32 = 1;
 /// Mismatch score
 const MISMATCH: i32 = -5;
 /// Gap open score
-const GAP_OPEN: i32 = -5;
+const GAP_OPEN: i32 = -6;
 /// Gap extend score
 const GAP_EXTEND: i32 = -1;
 /// UMI BAM tag
@@ -148,7 +153,7 @@ impl Default for VartrixSettings {
 #[derive(Default, Serialize, Deserialize, Debug)]
 pub struct VcfMetrics {
     /// Alignment use status statistics.
-    pub aln_use_counter: SimpleHistogram<AlignmentUseStatus>,
+    pub aln_use_counter: TxHashMap<AlignmentUseStatus, usize>,
     /// The record in invalid data.
     pub has_invalid_chars: bool,
     /// The record has multiple alleles.
@@ -233,7 +238,7 @@ pub struct CellBarcodeCalls {
     /// The index of the cell barcode
     pub cb_idx: CellBarcodeIdx,
     /// The allele counts for the cell barcode
-    pub allele_counts: SimpleHistogram<AlleleType>,
+    pub allele_counts: TxHashMap<AlleleType, usize>,
 }
 
 /// Parse VCF records and return an iterator of SNP records.
@@ -523,7 +528,7 @@ fn evaluate_alns(
     haps: &VariantHaps<'_>,
     cb_index: &BarcodeIndex,
     settings: &VartrixSettings,
-) -> (SimpleHistogram<AlignmentUseStatus>, Vec<Scores>) {
+) -> (TxHashMap<AlignmentUseStatus, usize>, Vec<Scores>) {
     // loop over all alignments in the region of interest
     // if the alignments are useful (aligned over this region)
     // perform Smith-Waterman against both haplotypes
@@ -533,7 +538,9 @@ fn evaluate_alns(
     let (scores, alignment_use_statuses): (Vec<_>, Vec<_>) = bam_records
         .map(|rec| compute_alignment_scores(rec, cb_index, settings, haps))
         .collect();
-    let use_counter = SimpleHistogram::from_iter_owned(alignment_use_statuses);
+    let use_counter = alignment_use_statuses
+        .into_iter()
+        .counts_with_hasher(TxHasher);
     // filter out the None scores and turn them into a Vec<Scores>
     let scores: Vec<Scores> = scores
         .into_iter()
@@ -680,18 +687,19 @@ fn parse_scores(scores: &[Scores], use_umi: bool) -> Vec<CellBarcodeCalls> {
 
 fn count_alleles_not_using_umi<'a>(
     cell_scores: impl Iterator<Item = &'a Scores>,
-) -> SimpleHistogram<AlleleType> {
+) -> TxHashMap<AlleleType, usize> {
     // Map of CB to Score objects. This is basically trivial in the non-UMI case
-    SimpleHistogram::from_iter_owned(
-        cell_scores.filter_map(|score| evaluate_scores(score.ref_score, score.alt_score)),
-    )
+    cell_scores
+        .filter_map(|score| evaluate_scores(score.ref_score, score.alt_score))
+        .counts_with_hasher(TxHasher)
 }
 
 fn count_alleles_using_umi<'a>(
-    cell_scores: impl Iterator<Item = &'a Scores>,
-) -> SimpleHistogram<AlleleType> {
+    cell_scores: impl IntoIterator<Item = &'a Scores>,
+) -> TxHashMap<AlleleType, usize> {
     // Map of UMI to Score objects; keep track of all Scores for a given CB/UMI pair
     let parsed_scores: TxHashMap<_, Vec<_>> = cell_scores
+        .into_iter()
         .filter_map(|score| {
             let eval = evaluate_scores(score.ref_score, score.alt_score)?;
             Some((&score.umi, eval))
@@ -701,22 +709,25 @@ fn count_alleles_using_umi<'a>(
             acc
         });
     // collapse each UMI into a consensus value
-    SimpleHistogram::from_iter_owned(parsed_scores.into_values().map(|alleles| {
-        let counts: SimpleHistogram<_> = alleles.iter().collect();
-        let denom = counts.total_count();
-        assert!(denom > 0);
-        let denom = denom as f64;
-        let ref_frac = counts.get(&AlleleType::Ref) as f64 / denom;
-        let alt_frac = counts.get(&AlleleType::Alt) as f64 / denom;
-        if (ref_frac < INTRA_UMI_CONS_THRESHOLD) && (alt_frac < INTRA_UMI_CONS_THRESHOLD) {
-            AlleleType::Unknown
-        } else if alt_frac >= INTRA_UMI_CONS_THRESHOLD {
-            AlleleType::Alt
-        } else {
-            assert!(ref_frac >= INTRA_UMI_CONS_THRESHOLD);
-            AlleleType::Ref
-        }
-    }))
+    parsed_scores
+        .into_values()
+        .map(|alleles| {
+            let counts = alleles.into_iter().counts_with_hasher(TxHasher);
+            let denom: usize = counts.values().sum();
+            assert!(denom > 0);
+            let denom = denom as f64;
+            let ref_frac = *counts.get(&AlleleType::Ref).unwrap_or(&0) as f64 / denom;
+            let alt_frac = *counts.get(&AlleleType::Alt).unwrap_or(&0) as f64 / denom;
+            if (ref_frac < INTRA_UMI_CONS_THRESHOLD) && (alt_frac < INTRA_UMI_CONS_THRESHOLD) {
+                AlleleType::Unknown
+            } else if alt_frac >= INTRA_UMI_CONS_THRESHOLD {
+                AlleleType::Alt
+            } else {
+                assert!(ref_frac >= INTRA_UMI_CONS_THRESHOLD);
+                AlleleType::Ref
+            }
+        })
+        .counts_with_hasher(TxHasher)
 }
 
 #[cfg(test)]
@@ -790,26 +801,15 @@ ACGTACGTACGT
         ];
 
         let act_allele_counts = count_alleles_not_using_umi(scores.iter());
-        let exp_allele_counts = SimpleHistogram::from_iter_owned(vec![
+        let exp_allele_counts = [
             AlleleType::Ref,
             AlleleType::Ref,
             AlleleType::Alt,
             AlleleType::Unknown,
-        ]);
+        ]
+        .into_iter()
+        .counts_with_hasher(TxHasher);
         assert_eq!(act_allele_counts, exp_allele_counts);
-    }
-
-    #[test]
-    #[allow(clippy::assertions_on_constants)]
-    fn test_valid_consensus_threshold() {
-        assert!(
-            INTRA_UMI_CONS_THRESHOLD > 0.5,
-            "Consensus threshold should be above 0.5"
-        );
-        assert!(
-            INTRA_UMI_CONS_THRESHOLD <= 1.0,
-            "Consensus threshold should be below 1.0"
-        );
     }
 
     #[test]
@@ -920,14 +920,16 @@ ACGTACGTACGT
             });
         }
 
-        let act_allele_counts = count_alleles_using_umi(scores.iter());
-        let exp_allele_counts = SimpleHistogram::from_iter_owned(vec![
+        let act_allele_counts = count_alleles_using_umi(&scores);
+        let exp_allele_counts = [
             AlleleType::Ref,
             AlleleType::Alt,
             AlleleType::Unknown,
             AlleleType::Unknown,
             AlleleType::Unknown,
-        ]);
+        ]
+        .into_iter()
+        .counts_with_hasher(TxHasher);
         assert_eq!(act_allele_counts, exp_allele_counts);
     }
 
@@ -1101,5 +1103,25 @@ ACGTACGTACGT
             construct_haplotypes(&mut fasta_reader, contig_lens["chr1"], locus, alt, 2).unwrap();
         assert_eq!(str::from_utf8(&haps.ref_hap).unwrap(), "GTACGTAC");
         assert_eq!(str::from_utf8(&haps.alt_hap).unwrap(), "GTAC");
+    }
+
+    #[test]
+    fn test_gap_open_bio4_adjusted() {
+        // bio 4.0 changed gap cost to gap_open + gap_extend*(n-1) for a gap of length n.
+        // GAP_OPEN was adjusted from -5 to -6 so the total cost is unchanged.
+        //
+        // seq = A^7 + T^7, ref_hap has an extra G between the A-run and T-run.
+        // Optimal local alignment skips the G: 7 A matches + gap(1) + 7 T matches = 8.
+        // With wrong GAP_OPEN=-5 the score would be 9.
+        let seq: Vec<u8> = b"A".repeat(7).into_iter().chain(b"T".repeat(7)).collect();
+        let ref_hap: Vec<u8> = b"A"
+            .repeat(7)
+            .into_iter()
+            .chain(*b"G")
+            .chain(b"T".repeat(7))
+            .collect();
+        let alt_hap = b"C".repeat(15);
+        let (ref_al, _) = align(&seq, &ref_hap, &alt_hap);
+        assert_eq!(ref_al.score, 8);
     }
 }

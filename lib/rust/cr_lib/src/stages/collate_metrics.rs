@@ -1,16 +1,15 @@
 //! Martian stage COLLATE_METRICS
 //! This stage receives per barcode metrics from ALIGN_AND_COUNT and creates the summary JSON.
-#![deny(missing_docs)]
+
 use crate::AggregateBarcode;
 use crate::align_metrics::{BarcodeKind, BarcodeMetrics, LibFeatThenBarcodeOrder, VisitorMetrics};
 use crate::types::BarcodeMetricsShardFile;
 use anyhow::Result;
 use barcode::Barcode;
-use cr_types::filtered_barcodes::{FilteredBarcodesCsv, read_filtered_barcodes_set};
-use cr_types::reference::reference_info::ReferenceInfo;
 use cr_types::{
-    FeatureReferenceFormat, GenomeName, LibraryType, MetricsFile, SampleAssignment, SampleBarcodes,
-    SampleBarcodesFile,
+    FeatureReferenceFormat, FilteredBarcodesCsv, GenomeName, LibraryType, MetricsFile,
+    ReferenceInfo, SampleAssignment, SampleBarcodes, SampleBarcodesFile,
+    read_filtered_barcodes_set,
 };
 use itertools::{Itertools, chain};
 use json_report_derive::JsonReport;
@@ -30,7 +29,7 @@ use std::ops::Add;
 const FILTERED_BARCODES_SUFFIX: &str = "_in_filtered_barcodes";
 
 /// Aggregate barcode metrics for one sample.
-#[allow(non_snake_case)]
+#[expect(non_snake_case)]
 #[derive(JsonReport, derive_more::Add)]
 struct AggregateBarcodesMetrics {
     /// Number of GEMs that contain protein aggregates.

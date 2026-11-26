@@ -1,6 +1,5 @@
-#![expect(missing_docs)]
 use crate::reference::feature_reference::FeatureReference;
-use anyhow::{Result, bail};
+use anyhow::{Result, ensure};
 use std::collections::HashMap;
 use std::iter::zip;
 
@@ -13,13 +12,12 @@ pub fn compute_feature_dist(raw_counts: Vec<i64>, feat_ref: &FeatureReference) -
         .map(|fd| fd.feature_type)
         .collect();
 
-    if raw_counts.len() != feature_types.len() {
-        bail!(
-            "Mismatch between number of features in counts JSON ({}) and in feature reference ({})",
-            raw_counts.len(),
-            feature_types.len()
-        );
-    }
+    ensure!(
+        raw_counts.len() == feature_types.len(),
+        "Mismatch between number of features in counts JSON ({}) and in feature reference ({})",
+        raw_counts.len(),
+        feature_types.len()
+    );
 
     let mut feature_type_sums = HashMap::new();
     for (&count, &feature_type) in zip(&raw_counts, &feature_types) {
@@ -36,11 +34,7 @@ pub fn compute_feature_dist(raw_counts: Vec<i64>, feat_ref: &FeatureReference) -
 
     // when all feature barcode features are zero, which can happen for e.g. cycle failure,
     //   initialize to one count equivalent each. TODO: implement laplacian smoothing
-    let fbc_feature_indices = feat_ref
-        .feature_defs
-        .iter()
-        .map(|fd| fd.index)
-        .collect::<Vec<_>>();
+    let fbc_feature_indices: Vec<_> = feat_ref.feature_defs.iter().map(|fd| fd.index).collect();
     if fbc_feature_indices.iter().all(|&i| proportions[i] == 0.0) {
         for &i in &fbc_feature_indices {
             proportions[i] = 1.0 / fbc_feature_indices.len() as f64;

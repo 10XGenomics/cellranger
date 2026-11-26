@@ -1,44 +1,59 @@
 //! Martian stage COLLATE_PROBE_METRICS
-#![deny(missing_docs)]
+//!
+//! Computes the per-probe UMI counts and the gDNA probe filter from the probe barcode counts, the
+//! filtered barcodes and the probe set (with its reference, if any). It does not read the barcode
+//! index or the matrix, so molecule info writers can wait for it alone.
 
 // Bring the procedural macros in scope:
 // Other imports for stage
-use crate::gdna_utils::{
-    GdnaCorrectedMetrics, compute_gdna_corrected_median_genes_per_spot,
-    get_filtered_per_probe_metrics,
-};
-use crate::probe_barcode_matrix::{ProbeCounts, write_probe_bc_matrix};
-use crate::utils::estimate_mem::barcode_mem_gib;
+use crate::gdna_utils::{ProbeUmiSum, get_filtered_per_probe_metrics_from_sums, sum_probe_umis};
+use crate::io::count_lines;
+use crate::probe_barcode_matrix::ProbeCounts;
+use crate::utils::barcode_mem_gib;
 use anyhow::Result;
-use cr_h5::count_matrix::CountMatrixFile;
-use cr_types::filtered_barcodes::{FilteredBarcodesCsv, read_filtered_barcodes_set};
-use cr_types::reference::probe_set_reference::TargetSetFile;
-use cr_types::reference::reference_info::ReferenceInfo;
-use cr_types::{BarcodeIndexFormat, CountShardFile, H5File};
+use cr_types::{
+    CountShardFile, FilteredBarcodesCsv, ProbeSetReference, ReferenceInfo, TargetSetPath,
+    read_filtered_barcodes_set,
+};
+use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
-use martian_filetypes::json_file::JsonFile;
+use martian_filetypes::bin_file::BincodeFile;
 use martian_filetypes::tabular_file::CsvFile;
-use martian_filetypes::{FileTypeWrite, LazyFileTypeIO, LazyWrite};
-use metric::TxHashSet;
+use martian_filetypes::{FileTypeRead, FileTypeWrite, LazyFileTypeIO, LazyWrite};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, MartianStruct)]
 pub struct CollateProbeMetricsStageInputs {
     pub probe_barcode_counts: Vec<CountShardFile>,
     pub reference_info: Option<ReferenceInfo>,
-    pub probe_set: TargetSetFile,
+    pub probe_set: TargetSetPath,
     pub filtered_barcodes: FilteredBarcodesCsv,
-    pub probe_set_name: String,
-    pub barcode_index_path: BarcodeIndexFormat,
-    pub raw_feature_bc_matrix: CountMatrixFile,
 }
 
 #[derive(Serialize, Deserialize, MartianStruct)]
 pub struct CollateProbeMetricsStageOutputs {
     pub per_probe_metrics: CsvFile<ProbeCounts>,
-    pub raw_probe_bc_matrix: H5File,
-    pub estimated_gdna_metrics: JsonFile<GdnaCorrectedMetrics>,
+}
+
+/// Memory of the join, which sums the chunk results and loads the probe set.
+///
+/// The join does not scale with the barcode count. It reserves the minimum that the barcode-scaled
+/// reservation had before the matrix write moved to `WRITE_PROBE_BC_MATRIX`, because the probe set
+/// that it loads can be large for a custom panel.
+const JOIN_MEM_GIB: isize = 6;
+
+/// Maximum number of chunks, each of which sums the UMIs of a group of count shards.
+const MAX_CHUNKS: usize = 16;
+
+#[derive(Clone, Serialize, Deserialize, MartianStruct)]
+pub struct CollateProbeMetricsChunkInputs {
+    pub shards: Vec<CountShardFile>,
+}
+
+#[derive(Serialize, Deserialize, MartianStruct)]
+pub struct CollateProbeMetricsChunkOutputs {
+    pub probe_umi_sums: BincodeFile<Vec<ProbeUmiSum>>,
 }
 
 /// Martian stage COLLATE_PROBE_METRICS
@@ -48,63 +63,69 @@ pub struct CollateProbeMetrics;
 impl MartianStage for CollateProbeMetrics {
     type StageInputs = CollateProbeMetricsStageInputs;
     type StageOutputs = CollateProbeMetricsStageOutputs;
-    type ChunkInputs = MartianVoid;
-    type ChunkOutputs = MartianVoid;
+    type ChunkInputs = CollateProbeMetricsChunkInputs;
+    type ChunkOutputs = CollateProbeMetricsChunkOutputs;
     fn split(
         &self,
         args: Self::StageInputs,
         _rover: MartianRover,
     ) -> Result<StageDef<Self::ChunkInputs>> {
-        let total_barcodes_detected = args.raw_feature_bc_matrix.load_dimensions()?.num_barcodes;
-        // barcode_mem_gib params are empirically determined.
-        let barcode_index_mem_gib = barcode_mem_gib(total_barcodes_detected, 99, 6);
-        println!("total_barcodes_detected={total_barcodes_detected}");
-        println!("barcode_index_mem_gib={barcode_index_mem_gib}");
+        // Each chunk holds the set of filtered barcodes.
+        let num_filtered_barcodes = count_lines(&args.filtered_barcodes)?;
+        let chunk_mem_gib = barcode_mem_gib(num_filtered_barcodes, 99, 2);
+        println!("num_filtered_barcodes={num_filtered_barcodes}");
+        println!("chunk_mem_gib={chunk_mem_gib}");
 
-        Ok(StageDef::with_join_resource(Resource::with_mem_gb(
-            barcode_index_mem_gib,
-        )))
+        let shards_per_chunk = args.probe_barcode_counts.len().div_ceil(MAX_CHUNKS).max(1);
+        let stage_def: StageDef<_> = args
+            .probe_barcode_counts
+            .chunks(shards_per_chunk)
+            .map(|shards| {
+                (
+                    CollateProbeMetricsChunkInputs {
+                        shards: shards.to_vec(),
+                    },
+                    Resource::with_mem_gb(chunk_mem_gib).threads(1),
+                )
+            })
+            .collect();
+        Ok(stage_def.join_resource(Resource::with_mem_gb(JOIN_MEM_GIB)))
     }
 
     fn main(
         &self,
-        _args: Self::StageInputs,
-        _chunk_args: MartianVoid,
-        _rover: MartianRover,
+        args: Self::StageInputs,
+        chunk_args: Self::ChunkInputs,
+        rover: MartianRover,
     ) -> Result<Self::ChunkOutputs> {
-        unreachable!()
+        let filtered_barcodes = read_filtered_barcodes_set(&args.filtered_barcodes)?;
+        let probe_umi_sums: BincodeFile<_> = rover.make_path("probe_umi_sums");
+        probe_umi_sums.write(&sum_probe_umis(&chunk_args.shards, &filtered_barcodes)?)?;
+        Ok(CollateProbeMetricsChunkOutputs { probe_umi_sums })
     }
 
     fn join(
         &self,
         args: Self::StageInputs,
-        _chunk_defs: Vec<MartianVoid>,
-        _chunk_outs: Vec<MartianVoid>,
+        _chunk_defs: Vec<Self::ChunkInputs>,
+        chunk_outs: Vec<Self::ChunkOutputs>,
         rover: MartianRover,
     ) -> Result<Self::StageOutputs> {
-        // Construct a set of filtered barcode to check membership in
-        let filtered_barcodes = read_filtered_barcodes_set(&args.filtered_barcodes)?;
-
         let reference_path = args
             .reference_info
             .as_ref()
             .and_then(|x| x.get_reference_path());
+        let probe_umi_sums: Vec<ProbeUmiSum> = chunk_outs
+            .iter()
+            .map(|chunk_out| chunk_out.probe_umi_sums.read())
+            .flatten_ok()
+            .try_collect()?;
         // Decide if gDNA analysis should be run. If so run it and get if a probe is filtered. Everything
         // written out in the form of a vec<ProbeCounts>
-        let filtered_per_probe_metrics: Vec<ProbeCounts> = get_filtered_per_probe_metrics(
-            &args.probe_barcode_counts,
-            &filtered_barcodes,
-            &args.probe_set,
-            reference_path,
-        )?;
-
-        // Compute gDNA corrected metrics and write them out out to JSON.
-        let estimated_gdna_metrics: JsonFile<_> = rover.make_path("estimated_gdna_metrics");
-        estimated_gdna_metrics.write(&compute_gdna_corrected_median_genes_per_spot(
-            &args.probe_barcode_counts,
-            &filtered_per_probe_metrics,
-            &filtered_barcodes,
-        )?)?;
+        let psr: ProbeSetReference =
+            ProbeSetReference::from_path(&args.probe_set, reference_path, 1)?;
+        let filtered_per_probe_metrics: Vec<ProbeCounts> =
+            get_filtered_per_probe_metrics_from_sums(&probe_umi_sums, &psr);
 
         // Write out per probe metrics
         let per_probe_metrics: CsvFile<_> = rover.make_path("filtered_probes");
@@ -113,33 +134,6 @@ impl MartianStage for CollateProbeMetrics {
             filtered_probes_csv_writer.write_item(row)?;
         }
 
-        // Get filtered probeset
-        let filtered_probe_set: TxHashSet<_> = filtered_per_probe_metrics
-            .into_iter()
-            .filter(|x| x.pass_filter)
-            .map(|x| x.probe_id)
-            .collect();
-
-        // Read barcode index
-        let barcode_index = args.barcode_index_path.read()?;
-
-        // Write out raw-probe-filtered-barcode matrix. Filtered probes are annotated.
-        let raw_probe_bc_matrix: H5File = rover.make_path("raw_probe_bc_matrix");
-        write_probe_bc_matrix(
-            &args.probe_set,
-            reference_path,
-            &args.probe_barcode_counts,
-            &raw_probe_bc_matrix,
-            &barcode_index,
-            &filtered_probe_set,
-            &barcode_index.into_indicator_vec(&filtered_barcodes),
-            &args.probe_set_name,
-        )?;
-
-        Ok(Self::StageOutputs {
-            per_probe_metrics,
-            raw_probe_bc_matrix,
-            estimated_gdna_metrics,
-        })
+        Ok(Self::StageOutputs { per_probe_metrics })
     }
 }

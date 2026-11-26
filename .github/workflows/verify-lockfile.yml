@@ -1,0 +1,32 @@
+# Fails when .github/workflows/actions.lock is out of sync with the workflows, or a locked pin no longer verifies
+# upstream. Uses github/gh-actions-lock's verify action.
+name: Verify lockfile
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: verify-lockfile-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify lockfile
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/gh-actions-lock@verify/v0.5.1
+        with:
+          # github.token cannot read INTERNAL org actions (such as 10XDev/pull-request-linter-action), so verification would
+          # fail for any repository that uses one. TENX_DEV_TOKEN is the org secret other workflows already use for this;
+          # the default token is the fallback where the secret is not available.
+          token: ${{ secrets.TENX_DEV_TOKEN || github.token }}

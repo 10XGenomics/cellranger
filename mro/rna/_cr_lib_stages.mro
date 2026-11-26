@@ -4,12 +4,16 @@
 #
 
 filetype ag.vdj.bincode;
+filetype alr;
+filetype amr.bincode.zst;
 filetype ann.bincode.lz4;
+filetype aom.bincode;
 filetype asf;
 filetype bam;
 filetype bam.bai;
 filetype bam.csi;
 filetype bcm.bincode;
+filetype bdf.bincode;
 filetype bed;
 filetype bi.bincode;
 filetype bincode;
@@ -22,8 +26,12 @@ filetype bui;
 filetype cmf.bincode;
 filetype csf;
 filetype csv;
+filetype drd;
+filetype fa;
+filetype fasta;
+filetype fasta.fai;
+filetype fastq;
 filetype fbc.bincode;
-filetype fprint.json;
 filetype frf.bincode;
 filetype h5;
 filetype html;
@@ -33,14 +41,19 @@ filetype msh.bincode;
 filetype msm.bincode;
 filetype mtx;
 filetype parquet;
+filetype pb;
 filetype rpc;
 filetype sam;
 filetype sbc.bincode;
 filetype shard;
 filetype smf.json;
 filetype tps.json;
+filetype tsv;
+filetype txt;
+filetype ufc.bincode;
 filetype umi;
 filetype vcf;
+filetype vloupe;
 filetype vwc.json;
 
 struct ReadShards(
@@ -92,6 +105,12 @@ struct ChemistryDef(
     map                    barcode_extraction "The barcode extraction strategy, if any.",
 )
 
+struct AlignerSettings(
+    string aligner        "The chosen aligner.",
+    string minimap_preset "The Minimap2 preset (only meaningful when `aligner == Minimap2`).",
+    bool   no_minimap     "True if the chosen aligner is anything other than Minimap2.",
+)
+
 struct V1PatternFixParams(
     json  affected_barcodes,
     float correction_factor,
@@ -100,6 +119,49 @@ struct V1PatternFixParams(
 struct AnnotationFiles(
     int               num_reads,
     ann.bincode.lz4[] files,
+)
+
+struct TranscriptomeFileInfo(
+    string   fasta_hash        "SHA1 hash of the reference FASTA file.",
+    string   gtf_hash          "SHA1 hash of the reference GTF file.",
+    string   gtf_hash_gz       "SHA1 hash of the gzipped reference GTF file.",
+    string[] input_fasta_files "List of input FASTA files used to build the reference.",
+    string[] input_gtf_files   "List of input GTF files used to build the reference.",
+    float    mem_gb            "Memory requirement for the reference.",
+    string   mkref_version     "mkref version used to build the reference.",
+    path     reference_path    "Path to the reference directory.",
+)
+
+struct ReferenceInfo(
+    string[]              genomes            "List of genomes in the reference.",
+    string                version            "Reference version.",
+    TranscriptomeFileInfo transcriptome_info "Transcriptome files information extracted from <reference_path>/reference.json",
+)
+
+struct SpecificityControls(
+    map<string> control_for_allele,
+    bool        has_mhc_allele_column,
+)
+
+struct FeatureConfig(
+    string              beam_mode,
+    SpecificityControls specificity_controls,
+    map<string>         functional_map,
+    string[]            hashtag_ids,
+)
+
+struct ShuntedReadStream(
+    amr.bincode.zst reads        "The serial `ShuntedRead` records.",
+    int             library_id   "`RnaChunk::library_id`, propagated verbatim into each emitted `AlignedRead`.",
+    string          library_type "Library type of every record; selects the per-segment barcode corrector.",
+    int             gem_group    "GEM group of every record; rebuilds the corrected `SegmentedBarcode`.",
+)
+
+struct AlignedReadRange(
+    int start_gel_idx    "Gel-bead index of the inclusive lower bound, or -1 for beginning.",
+    int start_sample_idx "Sample index of the inclusive lower bound, or -1 for beginning.",
+    int end_gel_idx      "Gel-bead index of the exclusive upper bound, or -1 for end.",
+    int end_sample_idx   "Sample index of the exclusive upper bound, or -1 for end.",
 )
 
 struct VdjFilterFlags(
@@ -112,8 +174,12 @@ struct VdjGenInputs(
     path           reference_path,
     path           vdj_reference_path,
     int            min_contig_length,
+    int            min_junction_umis     "Junction UMIs required to keep a barcode with one good contig.",
+    int            min_assembled_umis    "Surviving nonsolo UMIs required to call a cell.",
     VdjFilterFlags filter_flags,
     bool           skip_clonotyping,
+    bool           allow_partial_v,
+    bool           restrict_to_gex_cells "Restrict VDJ cell calls to Gene Expression cell calls.",
     int            umi_min_read_length,
 )
 
@@ -160,41 +226,13 @@ struct SampleDef(
     string[] sample_names,
     float    subsample_rate,
     string   fastq_id,
-)
-
-struct TranscriptomeFileInfo(
-    string   fasta_hash        "SHA1 hash of the reference FASTA file.",
-    string   gtf_hash          "SHA1 hash of the reference GTF file.",
-    string   gtf_hash_gz       "SHA1 hash of the gzipped reference GTF file.",
-    string[] input_fasta_files "List of input FASTA files used to build the reference.",
-    string[] input_gtf_files   "List of input GTF files used to build the reference.",
-    float    mem_gb            "Memory requirement for the reference.",
-    string   mkref_version     "mkref version used to build the reference.",
-    path     reference_path    "Path to the reference directory.",
-)
-
-struct ReferenceInfo(
-    string[]              genomes            "List of genomes in the reference.",
-    string                version            "Reference version.",
-    TranscriptomeFileInfo transcriptome_info "Transcriptome files information extracted from <reference_path>/reference.json",
+    string   declared_platform "The sequencing platform the user explicitly declared for this library, if any.",
 )
 
 struct SampleMetrics(
     string sample,
     json   summary,
     csv    per_barcode_metrics,
-)
-
-struct SpecificityControls(
-    map<string> control_for_allele,
-    bool        has_mhc_allele_column,
-)
-
-struct FeatureConfig(
-    string              beam_mode,
-    SpecificityControls specificity_controls,
-    map<string>         functional_map,
-    string[]            hashtag_ids,
 )
 
 struct CellTypeInfo(
@@ -233,6 +271,34 @@ struct FileOrBytes(
     string bytes,
 )
 
+struct SampleMatrices(
+    string sample,
+    h5     filtered_matrix_h5,
+    path   filtered_matrix_mex,
+    h5     raw_matrix_h5,
+    path   raw_matrix_mex,
+    csv    filtered_barcodes,
+    csv    aggregate_barcodes,
+)
+
+struct StaticPipelineConfig(
+    bool disable_vdj                               "No VDJ library is configured.",
+    bool disable_vdj_t_gd                          "No VDJ-T-GD library is configured (gamma/delta is never auto-detected).",
+    bool disable_vdj_t                             "No VDJ-T or auto-detected VDJ library is configured.",
+    bool disable_vdj_b                             "No VDJ-B or auto-detected VDJ library is configured.",
+    bool disable_count                             "No gene expression or feature barcode library is configured.",
+    bool disable_antibody                          "No Antibody Capture library is configured.",
+    bool disable_antigen                           "No Antigen Capture library is configured.",
+    bool disable_crispr_secondary_analysis         "No CRISPR Guide Capture library is configured, or secondary analysis is off.",
+    bool disable_library_crispr_secondary_analysis "Library-level CRISPR secondary analysis is off. Analyzed per sample.",
+    bool disable_library_cas                       "Library-level cell annotation is off. Annotated per sample.",
+    bool disable_library_count_analyzer            "Library-level count analysis is off. Analyzed per sample.",
+    bool disable_cell_annotation                   "No count input, or cell annotation is skipped.",
+    bool disable_multiplexing                      "No Multiplexing Capture library is configured.",
+    bool not_multiplexed                           "The config has no `[samples]` section.",
+    bool disable_rtl                               "No gene expression library or no probe set is configured.",
+)
+
 struct CommonInputs(
     string sample_id,
     string sample_desc,
@@ -264,13 +330,12 @@ struct CountInputs(
     int                trim_tso_min_score,
     bool               is_not_multiplexed          "This analysis is not multiplexed.",
     bool               no_secondary_analysis,
+    bool               align_first,
     bool               filter_probes,
     csv                feature_reference,
     bool               include_exons,
     bool               include_introns,
     string             targeting_method,
-    string             aligner,
-    string             minimap_preset,
     GeneticDemuxParams genetic_demux_params,
     string             throughput,
     bool               check_library_compatibility,
@@ -279,12 +344,12 @@ struct CountInputs(
     bool               tenx_cmos,
     float              min_assignment_confidence,
     int                min_crispr_umi_threshold,
+    int                min_crispr_reads_per_umi,
     csv[]              annotations,
     string             cell_annotation_model,
     bool               skip_cell_annotation,
-    string             tenx_cloud_token_path,
+    path               tenx_cloud_token_path,
     bool               enable_tsne,
-    bool               no_minimap,
     string             star_parameters,
     int                umi_min_read_length,
 )
@@ -334,6 +399,13 @@ struct BasicPipelineConfig(
     bool disable_annotate    "boolean to disable annotate stages",
 )
 
+struct SampleBamFile(
+    string  sample,
+    bam     bam_file,
+    bam.bai bai_index_file,
+    bam.csi csi_index_file,
+)
+
 struct BeamAnalyzerOutputs(
     csv            antigen_specificity_scores,
     csv            antigen_assignment,
@@ -345,16 +417,76 @@ struct BeamAnalyzerOutputs(
     csv            per_barcode,
 )
 
-struct SampleMatrices(
-    string sample,
-    h5     filtered_matrix_h5,
-    path   filtered_matrix_mex,
-    h5     raw_matrix_h5,
-    h5     raw_probe_bc_matrix,
-    path   raw_matrix_mex,
-    csv    filtered_barcodes,
-    csv    aggregate_barcodes,
-    csv    per_probe_metrics,
+struct ReadAlignerOutputs(
+    csf[]            counts_bc_order,
+    bui[]            bc_umi_info,
+    asf[]            pos_sorted,
+    bam[]            alignments,
+    sam              bam_header,
+    csv              barcode_summary,
+    AnnotationFiles  annotation_files,
+    bmsf[]           per_barcode_metrics,
+    csf[]            probe_barcode_counts,
+    bool             no_tx_alignments,
+    parquet[]        per_read_gap_align,
+    frf.bincode      feature_reference_binary,
+    map<sbc.bincode> corrected_barcode_counts,
+    map<sbc.bincode> make_shard_bc_counts,
+    smf.json         sequencing_metrics,
+    bincode[]        read_subsample,
+    json             summary,
+)
+
+struct VdjClonotypeFiles(
+    tsv       airr_rearrangement,
+    csv       all_contig_annotations_csv,
+    json      all_contig_annotations_json,
+    csv       clonotypes_csv,
+    bam       concat_ref_bam,
+    bam.bai   concat_ref_bam_bai,
+    fasta     concat_ref_fasta,
+    fasta.fai concat_ref_fasta_fai,
+    csv       consensus_annotations_csv,
+    bam       consensus_bam,
+    bam.bai   consensus_bam_bai,
+    fasta     consensus_fasta,
+    fasta.fai consensus_fasta_fai,
+    fa        donor_ref_fa,
+    pb        enclone_output,
+    csv       filtered_contig_annotations_csv,
+)
+
+struct VdjReportFiles(
+    json        all_contig_barcodes,
+    bed         annotations_bed,
+    bdf.bincode barcode_brief,
+    json        cdr3_barcodes,
+    json        cell_barcodes,
+    json        clonotype_info_json,
+    fasta       contig_fasta,
+    fasta.fai   contig_fasta_fai,
+    fastq       contig_fastq,
+    json        filter_metrics,
+    html        filter_summary,
+    fasta       filtered_contig_fasta,
+    fastq       filtered_contig_fastq,
+    csv         metrics_summary_csv,
+    json        metrics_summary_json,
+    parquet     per_bc_filters,
+    json        productive_barcodes,
+    json        productive_cell_barcodes,
+    txt         report,
+    tsv         umi_summary,
+    pb          vdj_contig_info,
+    vloupe      vloupe,
+    html        web_summary,
+    json        web_summary_data,
+)
+
+struct VdjAnalyzer(
+    VdjClonotypeFiles   clonotype,
+    BeamAnalyzerOutputs beam_analyzer,
+    VdjReportFiles      report,
 )
 
 struct GexMatrices(
@@ -366,7 +498,7 @@ struct GexMatrices(
 struct VdjDemuxSampleInfo(
     string      sample_id,
     GexMatrices gex_matrices,
-    fprint.json fingerprint,
+    string[]    sample_barcode_ids,
 )
 
 struct VdjAnalysisConfig(
@@ -376,6 +508,13 @@ struct VdjAnalysisConfig(
     bool denovo,
     bool has_antigen,
     bool skip_clonotyping,
+    bool restrict_to_gex_cells,
+)
+
+struct SampleProbeFiles(
+    string sample,
+    h5     raw_probe_bc_matrix,
+    csv    per_probe_metrics,
 )
 
 struct BarcodeIndexOutput(
@@ -389,13 +528,6 @@ struct SampleMoleculeInfo(
     json   summary,
 )
 
-struct SampleBamFile(
-    string  sample,
-    bam     bam_file,
-    bam.bai bai_index_file,
-    bam.csi csi_index_file,
-)
-
 stage ALIGN_AND_COUNT(
     in  json               read_chunks,
     in  path               reference_path,
@@ -406,8 +538,8 @@ stage ALIGN_AND_COUNT(
     in  mmi                minimap_index,
     in  bed                tx_bed,
     in  map<ChemistryDef>  chemistry_defs,
-    in  string             aligner,
-    in  string             minimap_preset,
+    in  map<string>        config_inferred_platforms,
+    in  AlignerSettings    aligner_settings,
     in  bool               include_exons,
     in  bool               include_introns,
     in  bool               is_pd,
@@ -421,6 +553,7 @@ stage ALIGN_AND_COUNT(
     in  sbc.bincode        invalid_barcode_counts,
     in  blf.json           barcode_subset,
     in  V1PatternFixParams v1_pattern_fix_params,
+    in  int                min_crispr_reads_per_umi,
     out csf[]              counts_bc_order,
     out csf[]              probe_barcode_counts,
     out bui[]              bc_umi_info,
@@ -444,6 +577,88 @@ stage ALIGN_AND_COUNT(
     out bmsf               metrics_shard,
 ) using (
     mem_gb   = 9,
+    volatile = strict,
+)
+
+stage ALIGN_FIRST_PROCESS_READS(
+    in  map<ChemistryDef>   chemistry_defs,
+    in  json                read_chunks,
+    in  int                 r1_length,
+    in  int                 r2_length,
+    in  float               subsample_rate,
+    in  int                 initial_reads,
+    in  ReferenceInfo       reference_info,
+    in  csv                 feature_reference,
+    in  csv                 target_features,
+    in  csv                 target_set,
+    in  string              target_set_name,
+    in  FeatureConfig       feature_config,
+    in  int                 umi_min_read_length,
+    in  bool                skip_read_id,
+    in  bool                no_bam,
+    out alr[]               aligned_reads,
+    out drd[]               discarded_reads,
+    out ShuntedReadStream[] ambiguous_reads,
+    out map<sbc.bincode>    corrected_barcode_counts,
+    out bsc.bincode         barcode_segment_counts,
+    out fbc.bincode         feature_counts,
+    out frf.bincode         feature_reference_binary,
+    out smf.json            sequencing_metrics,
+    out bcm.bincode         bc_correct_summary,
+    out int                 total_read_pairs,
+    out json                summary,
+    out bam[]               alignments,
+    src comp                "cr_lib martian align_first_process_reads",
+) split (
+    in  int                 chunk_id,
+    in  frf.bincode         feature_reference_binary,
+    out alr                 aligned_shard,
+    out drd                 discarded_shard,
+    out ShuntedReadStream[] ambiguous_read_files,
+    out sbc.bincode         valid_bc_counts,
+    out msm.bincode         chunk_summary,
+    out msh.bincode         chunk_hist,
+    out ufc.bincode         unknown_fbc_counts,
+    out aom.bincode         chunk_outcome_metrics,
+    out fbc.bincode         chunk_feature_counts,
+    out bam                 alignments_chunk,
+) using (
+    mem_gb   = 2,
+    volatile = strict,
+)
+
+stage COUNT_UMIS_BY_BARCODE(
+    in  map<ChemistryDef> chemistry_defs,
+    in  map<string>       config_inferred_platforms,
+    in  json              read_chunks,
+    in  ReferenceInfo     reference_info,
+    in  csv               target_set,
+    in  alr[]             aligned_reads,
+    in  alr[]             rescued_reads,
+    in  drd[]             afpr_discarded_reads,
+    in  drd[]             rescue_discarded_reads,
+    in  bmsf[]            invalid_barcode_metrics,
+    in  frf.bincode       feature_reference_binary,
+    in  map<sbc.bincode>  corrected_barcode_counts,
+    in  bool              filter_umis,
+    in  int               min_crispr_reads_per_umi,
+    out csf[]             counts_bc_order,
+    out bui[]             bc_umi_info,
+    out csf[]             probe_barcode_counts,
+    out bmsf[]            per_barcode_metrics,
+    out csv               barcode_summary,
+    out json              summary,
+    src comp              "cr_lib martian count_umis_by_barcode",
+) split (
+    in  AlignedReadRange  range,
+    out csf               counts_bc_order_shard,
+    out bui               bc_umi_info_shard,
+    out csf               probe_barcode_counts_shard,
+    out bmsf              per_barcode_metrics_shard,
+    out bsf.bincode       barcode_summary_shard,
+) using (
+    mem_gb   = 4,
+    threads  = 1,
     volatile = strict,
 )
 
@@ -494,6 +709,16 @@ stage BUILD_PER_SAMPLE_VDJ_WS_CONTENTS(
     volatile = strict,
 )
 
+stage CALCULATE_MATRIX_METRICS(
+    in  h5   filtered_matrix,
+    in  csv  filtered_barcodes,
+    out json summary,
+    src comp "cr_lib martian calculate_matrix_metrics",
+) using (
+    mem_gb   = 2,
+    volatile = strict,
+)
+
 stage CALL_TAGS_GENETIC(
     in  csv                filtered_barcodes,
     in  mtx                ref_mtx,
@@ -527,7 +752,8 @@ stage CHECK_BARCODES_COMPATIBILITY(
     in  bool               check_library_compatibility,
     src comp               "cr_lib martian check_barcodes_compatibility",
 ) using (
-    mem_gb = 2,
+    mem_gb   = 2,
+    volatile = strict,
 )
 
 stage CHECK_BARCODES_COMPATIBILITY_VDJ(
@@ -538,6 +764,8 @@ stage CHECK_BARCODES_COMPATIBILITY_VDJ(
     in  bool              check_library_compatibility,
     out float             similarity_score,
     src comp              "cr_lib martian check_barcodes_compatibility_vdj",
+) using (
+    volatile = strict,
 )
 
 stage CHECK_SINGLE_BEAM_MODE(
@@ -570,14 +798,11 @@ stage COLLATE_PROBE_METRICS(
     in  ReferenceInfo reference_info,
     in  csv           probe_set,
     in  csv           filtered_barcodes,
-    in  string        probe_set_name,
-    in  bi.bincode    barcode_index_path,
-    in  h5            raw_feature_bc_matrix,
     out csv           per_probe_metrics,
-    out h5            raw_probe_bc_matrix,
-    out json          estimated_gdna_metrics,
     src comp          "cr_lib martian collate_probe_metrics",
 ) split (
+    in  csf[]         shards,
+    out bincode       probe_umi_sums,
 ) using (
     volatile = strict,
 )
@@ -586,6 +811,8 @@ stage COMBINE_CHEMISTRY_DEFS(
     in  map<ChemistryDef> count_chemistry_defs,
     in  ChemistryDef[]    vdj_chemistry_defs,
     in  string[]          vdj_receptors,
+    in  map<string>       count_config_declared_platforms,
+    in  string[]          vdj_config_declared_platforms,
     out map<ChemistryDef> chemistry_defs,
     out json              summary,
     src comp              "cr_lib martian combine_chemistry_defs",
@@ -600,7 +827,20 @@ stage COMPUTE_ANTIGEN_VDJ_METRICS(
     out ag.vdj.bincode metrics_bin,
     src comp           "cr_lib martian compute_antigen_vdj_metrics",
 ) using (
-    mem_gb   = 4,
+    volatile = strict,
+)
+
+stage COMPUTE_INGEST_GUARDS(
+    in  bool              align_first,
+    in  map<ChemistryDef> chemistry_defs,
+    in  csv               target_set,
+    in  bool              no_bam,
+    in  path              reference_path,
+    out bool              disable_sort_first,
+    out bool              disable_align_first,
+    out json              summary,
+    src comp              "cr_lib martian compute_ingest_guards",
+) using (
     volatile = strict,
 )
 
@@ -610,7 +850,6 @@ stage COMPUTE_SUBSEQ_METRICS(
     out json              summary,
     src comp              "cr_lib martian compute_subseq_metrics",
 ) using (
-    mem_gb   = 2,
     volatile = strict,
 )
 
@@ -665,9 +904,6 @@ stage DEMUX_PROBE_BC_MATRIX(
     out map<csv>      samples_per_probe_metrics,
     src comp          "cr_lib martian demux_probe_bc_matrix",
 ) split (
-    in  string        sample_name,
-    out csv           sample_per_probe_metrics,
-    out h5            sample_raw_probe_bc_matrix,
 ) using (
     volatile = strict,
 )
@@ -687,9 +923,12 @@ stage DETECT_CHEMISTRY(
     in  csv                target_set,
     in  bool               is_spatial,
     in  string             aligner,
+    out AlignerSettings    aligner_settings,
     out map<ChemistryDef>  chemistry_defs,
     out map<TrimmerConfig> library_trimmers,
     out bool               is_antibody_only,
+    out map<string>        config_inferred_platforms,
+    out map<string>        config_declared_platforms,
     out csv                probe_barcode_overlap,
     out json               detected_probe_barcode_pairing,
     src comp               "cr_lib martian detect_chemistry",
@@ -726,8 +965,10 @@ stage EXPECT_SINGLE_BARCODE_WHITELIST(
 
 stage EXTRACT_SINGLE_CHEMISTRY(
     in  map<ChemistryDef> chemistry_defs,
+    in  map<string>       config_declared_platforms,
     in  string            library_to_extract,
     out ChemistryDef      chemistry_def,
+    out string            config_declared_platform,
     src comp              "cr_lib martian extract_single_chemistry",
 ) using (
     volatile = strict,
@@ -754,6 +995,8 @@ stage GENERATE_CAS_WEBSUMMARY(
     out html                     summary,
     out json                     cell_type_websummary_bundle_value,
     src comp                     "cr_lib martian generate_cas_websummary",
+) using (
+    volatile = strict,
 )
 
 stage GET_CHEMISTRY_DEF(
@@ -766,13 +1009,13 @@ stage GET_CHEMISTRY_DEF(
 )
 
 stage GET_GDNA_METRICS(
-    in  h5   molecule_info,
+    in  h5   raw_probe_bc_matrix,
     in  csv  probe_set,
     out json summary,
     out json gdna_plot_sufficient_stats,
     src comp "cr_lib martian get_gdna_metrics",
 ) using (
-    mem_gb   = 4,
+    mem_gb   = 2,
     volatile = strict,
 )
 
@@ -812,6 +1055,7 @@ stage MAKE_SHARD(
     in  string            receptor,
     out shard[]           valid,
     out shard[]           invalid,
+    out bincode[]         subsample,
     out map<sbc.bincode>  barcode_counts,
     out bsc.bincode       barcode_segment_counts,
     out fbc.bincode       feature_counts,
@@ -824,13 +1068,15 @@ stage MAKE_SHARD(
 ) split (
     in  int               chunk_id,
     in  frf.bincode       feature_reference_binary,
-    in  bool              use_multithread_bgzf,
+    in  string            reader_mode,
     out shard             valid_shard,
     out shard             invalid_shard,
+    out bincode           read_subsample,
     out rpc               read_prefix_counts,
     out umi               umi_counts,
     out msm.bincode       chunk_summary,
     out msh.bincode       chunk_hist,
+    out ufc.bincode       unknown_fbc_counts,
     out sbc.bincode       valid_bc_counts,
 ) using (
     mem_gb   = 2,
@@ -838,10 +1084,11 @@ stage MAKE_SHARD(
 )
 
 stage MERGE_METRICS(
-    in  json[] summaries,
+    in  file[] summaries,
     out json   summary,
     src comp   "cr_lib martian merge_metrics",
 ) using (
+    vmem_gb  = 32,
     volatile = strict,
 )
 
@@ -861,7 +1108,6 @@ stage MERGE_VDJ_CELL_BARCODES(
     out csv  vdj_cell_barcodes,
     src comp "cr_lib martian merge_vdj_cell_barcodes",
 ) using (
-    mem_gb   = 2,
     volatile = strict,
 )
 
@@ -885,32 +1131,52 @@ stage MULTI_SETUP_CHUNKS(
     out string[]           barcode_whitelists,
     out string             visium_hd_slide_name,
     src comp               "cr_lib martian multi_setup_chunks",
+) using (
+    volatile = strict,
+)
+
+stage MULTI_WRITE_PER_SAMPLE_MATRICES(
+    in  h5               matrix_h5,
+    in  h5               raw_matrix_h5,
+    in  csv              filtered_barcodes,
+    in  csv              aggregate_barcodes,
+    in  json             sample_barcodes,
+    in  json             sample_cell_barcodes,
+    in  json             multi_graph,
+    out SampleMatrices[] sample_matrices,
+    src comp             "cr_lib martian multi_write_per_sample_matrices",
+) split (
+    in  string           sample,
+    out SampleMatrices   matrices,
+) using (
+    volatile = strict,
 )
 
 stage PARSE_MULTI_CONFIG(
-    in  string              sample_id,
-    in  string              sample_desc,
-    in  FileOrBytes         config,
-    in  map                 params,
-    in  bool                is_pd,
-    out CommonInputs        common_input,
-    out CountInputs         count_input,
-    out CellCalling         count_cell_calling_config,
-    out VdjInputs[]         vdj_inputs,
-    out VdjGenInputs        vdj_gen_inputs,
-    out BasicPipelineConfig basic_config,
-    out csv                 config_file,
-    out FeatureConfig       feature_config,
-    out csv                 feature_ref,
-    out csv                 target_set,
-    out json                cell_barcodes,
-    out json                sample_barcodes,
-    out json                non_singlet_barcodes,
-    out json                cells_per_tag,
-    out csv                 barcode_sample_assignments,
-    src comp                "cr_lib martian parse_multi_config",
+    in  string               sample_id,
+    in  string               sample_desc,
+    in  FileOrBytes          config,
+    in  map                  params,
+    in  bool                 is_pd,
+    in  StaticPipelineConfig static_config,
+    out CommonInputs         common_input,
+    out CountInputs          count_input,
+    out CellCalling          count_cell_calling_config,
+    out VdjInputs[]          vdj_inputs,
+    out VdjGenInputs         vdj_gen_inputs,
+    out BasicPipelineConfig  basic_config,
+    out csv                  config_file,
+    out FeatureConfig        feature_config,
+    out csv                  feature_ref,
+    out csv                  target_set,
+    out json                 cell_barcodes,
+    out json                 sample_barcodes,
+    out json                 non_singlet_barcodes,
+    out json                 cells_per_tag,
+    out csv                  barcode_sample_assignments,
+    src comp                 "cr_lib martian parse_multi_config",
 ) using (
-    mem_gb   = 6,
+    mem_gb   = 5,
     volatile = strict,
 ) retain (
     feature_ref,
@@ -922,12 +1188,87 @@ stage PARSE_MULTI_CONFIG(
     barcode_sample_assignments,
 )
 
+stage PICK_BAM_OUTPUTS(
+    in  SampleBamFile   pos_sorted_bam,
+    in  SampleBamFile[] multi_pos_sorted_bam,
+    in  SampleBamFile[] multi_unsorted_bam,
+    out SampleBamFile   bam,
+    out SampleBamFile[] multi_bam,
+    src comp            "cr_lib martian pick_bam_outputs",
+) using (
+    volatile = strict,
+)
+
 stage PICK_BEAM_ANALYZER(
     in  map<BeamAnalyzerOutputs> vdj_t,
     in  map<BeamAnalyzerOutputs> vdj_t_gd,
     in  map<BeamAnalyzerOutputs> vdj_b,
     out map<BeamAnalyzerOutputs> output,
     src comp                     "cr_lib martian pick_beam_analyzer",
+) using (
+    volatile = strict,
+)
+
+stage PICK_READ_ALIGNER_OUTPUTS(
+    in  ReadAlignerOutputs sf_out,
+    in  ReadAlignerOutputs af_out,
+    out ReadAlignerOutputs read_aligner_outputs,
+    src comp               "cr_lib martian pick_read_aligner_outputs",
+) using (
+    volatile = strict,
+)
+
+stage PICK_SAMPLE_VALUE(
+    in  map<json> values,
+    in  string    sample,
+    out json      value,
+    src comp      "cr_lib martian pick_sample_value",
+) using (
+    volatile = strict,
+)
+
+stage RECOMPRESS_BAM(
+    in  map<bam[]>      sample_bams,
+    out SampleBamFile[] sample_bams,
+    src comp            "cr_lib martian recompress_bam",
+) split (
+    in  string          sample,
+    in  bam[]           bams,
+    out SampleBamFile   sample_bam,
+) using (
+    volatile = strict,
+)
+
+stage RESCUE_SHUNTED_READS(
+    in  ShuntedReadStream[] ambiguous_reads,
+    in  map<sbc.bincode>    corrected_barcode_counts,
+    in  bsc.bincode         barcode_segment_counts,
+    in  cmf.bincode         correction_map,
+    in  bcm.bincode         valid_read_metrics,
+    in  map<ChemistryDef>   chemistry_defs,
+    in  json                read_chunks,
+    in  fbc.bincode         feature_counts,
+    in  ReferenceInfo       reference_info,
+    in  csv                 target_set,
+    in  frf.bincode         feature_reference_binary,
+    in  bool                no_bam,
+    in  bam[]               alignments,
+    out alr[]               rescued_reads,
+    out drd[]               discarded_reads,
+    out bmsf[]              invalid_barcode_metrics,
+    out map<sbc.bincode>    corrected_barcode_counts,
+    out json                summary,
+    out bam[]               alignments,
+    src comp                "cr_lib martian rescue_shunted_reads",
+) split (
+    in  int                 start,
+    in  int                 len,
+    out alr                 rescue_shard,
+    out drd                 discarded_shard,
+    out bmsf                invalid_barcode_metrics_shard,
+    out map<sbc.bincode>    rescued_counts,
+    out bcm.bincode         chunk_bc_metrics,
+    out bam                 alignments_chunk,
 ) using (
     volatile = strict,
 )
@@ -952,7 +1293,20 @@ stage RUST_BRIDGE(
     out json              barcodes_shard,
     out bincode           n50s_shard,
 ) using (
-    mem_gb = 4,
+    volatile = strict,
+)
+
+stage SANITIZE_VDJ_ANALYZER(
+    in  json             multi_graph,
+    in  map<VdjAnalyzer> vdj_t_analyzer,
+    in  map<VdjAnalyzer> vdj_t_gd_analyzer,
+    in  map<VdjAnalyzer> vdj_b_analyzer,
+    out map<VdjAnalyzer> vdj_t_analyzer,
+    out map<VdjAnalyzer> vdj_t_gd_analyzer,
+    out map<VdjAnalyzer> vdj_b_analyzer,
+    src comp             "cr_lib martian sanitize_vdj_analyzer",
+) using (
+    volatile = false,
 )
 
 stage SETUP_REFERENCE_INFO(
@@ -965,17 +1319,20 @@ stage SETUP_REFERENCE_INFO(
 )
 
 stage SETUP_VDJ_DEMUX(
-    in  SampleMatrices[]        multi_matrices,
-    in  json                    multi_graph,
-    out bool                    is_multi,
-    out bool                    is_not_multi,
-    out bool                    has_antigen,
-    out map<VdjDemuxSampleInfo> per_sample_info,
-    out string                  multiplexing_method,
-    src comp                    "cr_lib martian setup_vdj_demux",
+    in  SampleMatrices[]     multi_matrices,
+    in  json                 multi_graph,
+    out bool                 is_multi,
+    out bool                 is_not_multi,
+    out bool                 has_antigen,
+    out VdjDemuxSampleInfo[] per_sample_info,
+    out string               multiplexing_method,
+    src comp                 "cr_lib martian setup_vdj_demux",
+) using (
+    volatile = strict,
 )
 
 stage SETUP_VDJ_ANALYSIS(
+    in  string             multiplexing_method,
     in  string             receptor,
     in  VdjAnalysisConfig  vdj_config,
     in  VdjDemuxSampleInfo demux_sample_info,
@@ -985,12 +1342,13 @@ stage SETUP_VDJ_ANALYSIS(
     out bool               disable_clonotyping,
     out bool               disable_beam,
     out bool               disable_asm_metrics,
-    out string             multiplexing_method,
     out string             beam_mode,
     out h5                 filtered_matrix_h5,
     out h5                 raw_matrix_h5,
     out csv                filtered_barcodes,
     src comp               "cr_lib martian setup_vdj_analysis",
+) using (
+    volatile = strict,
 )
 
 stage SPLIT_PERTURBATION_MATRIX(
@@ -1008,13 +1366,37 @@ stage SPLIT_PERTURBATION_MATRIX(
     volatile = strict,
 )
 
-stage SUMMARIZE_MATRIX_DIMS(
-    in  string prefix,
-    in  h5     matrix,
-    in  csv    probe_set,
-    out json   summary,
-    src comp   "cr_lib martian summarize_matrix_dims",
+stage STRUCTIFY_PER_SAMPLE_MATRICES(
+    in  SampleMatrices[] sample_matrices,
+    in  json             multi_graph,
+    out map<string>      sample,
+    out map<h5>          filtered_matrix_h5,
+    out map<csv>         filtered_barcodes,
+    out map<csv>         aggregate_barcodes,
+    src comp             "cr_lib martian structify_per_sample_matrices",
 ) using (
+    volatile = strict,
+)
+
+stage STRUCTIFY_PER_SAMPLE_PROBE_FILES(
+    in  map<h5>               sample_raw_probe_bc_matrices,
+    in  map<csv>              samples_per_probe_metrics,
+    in  json                  multi_graph,
+    out map<SampleProbeFiles> sample_probe_files,
+    src comp                  "cr_lib martian structify_per_sample_probe_files",
+) using (
+    volatile = false,
+)
+
+stage SUMMARIZE_MATRIX_DIMS(
+    in  string      prefix,
+    in  h5          matrix,
+    in  csv         probe_set,
+    in  frf.bincode feature_reference,
+    out json        summary,
+    src comp        "cr_lib martian summarize_matrix_dims",
+) using (
+    mem_gb   = 2,
     volatile = strict,
 )
 
@@ -1044,6 +1426,20 @@ stage WRITE_CRISPR_ONLY_MATRIX(
     in  h5 filtered_feature_counts_matrix,
     out h5 crispr_only_matrix,
     src comp "cr_lib martian write_crispr_only_matrix",
+) split (
+) using (
+    volatile = strict,
+)
+
+stage WRITE_FILTERED_MATRIX(
+    in  h5     matrices_h5,
+    in  csv    filtered_barcodes,
+    in  string sample_id,
+    in  h5     precomputed_matrix_h5,
+    in  path   precomputed_matrix_mex,
+    out h5     filtered_matrices_h5,
+    out path   filtered_matrices_mex,
+    src comp   "cr_lib martian write_filtered_matrix",
 ) split (
 ) using (
     volatile = strict,
@@ -1083,15 +1479,13 @@ stage WRITE_MATRIX_MARKET(
 )
 
 stage WRITE_MINIMAP_INDEX(
-    in  path   reference_path,
-    in  string aligner,
-    in  string minimap_preset,
-    out mmi    minimap_index,
-    out bed    tx_bed,
-    src comp   "cr_lib martian write_minimap_index",
+    in  path            reference_path,
+    in  AlignerSettings aligner_settings,
+    out mmi             minimap_index,
+    out bed             tx_bed,
+    src comp            "cr_lib martian write_minimap_index",
+) split (
 ) using (
-    mem_gb   = 24,
-    threads  = 6,
     volatile = strict,
 )
 
@@ -1178,7 +1572,42 @@ stage WRITE_POS_BAM(
 ) split (
     in  map             range,
     in  bool            write_header,
-    out map<bam>        sample_pos_sorted_bam_chunks,
+    out map<bam>        sample_bams,
+    out map<int>        num_records_per_sample,
+) using (
+    volatile = strict,
+)
+
+stage WRITE_PROBE_BC_MATRIX(
+    in  csf[]         probe_barcode_counts,
+    in  ReferenceInfo reference_info,
+    in  csv           probe_set,
+    in  csv           filtered_barcodes,
+    in  string        probe_set_name,
+    in  bi.bincode    barcode_index_path,
+    in  h5            raw_feature_bc_matrix,
+    in  csv           per_probe_metrics,
+    out h5            raw_probe_bc_matrix,
+    out json          estimated_gdna_metrics,
+    src comp          "cr_lib martian write_probe_bc_matrix",
+) split (
+) using (
+    volatile = strict,
+)
+
+stage WRITE_UNSORTED_BAM(
+    in  bam[]      alignments,
+    in  json       read_chunks,
+    in  string     target_set_name,
+    in  json       sample_barcodes,
+    in  string     slide_serial_capture_area,
+    out map<bam[]> sample_bams,
+    src comp       "cr_lib martian write_unsorted_bam",
+) split (
+    in  int        start,
+    in  int        end,
+    in  bool       write_header,
+    out map<bam>   chunk_bams,
 ) using (
     volatile = strict,
 )

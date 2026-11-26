@@ -1,9 +1,9 @@
 //! Martian stage SETUP_VDJ_AGGR
-#![expect(missing_docs)]
 
 use crate::parse_aggr_csv::VdjAggrCsvLibrary;
 use anyhow::Result;
 use enclone_process::Dataset;
+use enclone_proto::{GemWellInfo, Metadata};
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro, martian_filetype};
@@ -12,12 +12,12 @@ use martian_filetypes::{FileTypeWrite, LazyFileTypeIO, LazyWrite};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use vdj_ann::annotate::ContigAnnotation;
-use vdj_proto::io::VdjProtoReader;
+use vdj_ann::ContigAnnotation;
+use vdj_proto::VdjProtoReader;
 use vdj_reference::VdjReceptor;
 
 martian_filetype! { _EncloneProtoMeta, "em" }
-pub type EncloneProtoMetaFormat = JsonFormat<_EncloneProtoMeta, enclone_proto::types::Metadata>;
+pub type EncloneProtoMetaFormat = JsonFormat<_EncloneProtoMeta, Metadata>;
 
 #[derive(Debug, Clone, Deserialize, MartianStruct)]
 pub struct SetupVdjAggrStageInputs {
@@ -44,15 +44,16 @@ pub struct SetupVdjAggrChunkInputs {
 pub struct SetupVdjAggrChunkOutputs {
     dataset: Dataset,
     #[mro_type = "map"]
-    enclone_gem_well_info: HashMap<u32, enclone_proto::types::GemWellInfo>,
+    enclone_gem_well_info: HashMap<u32, GemWellInfo>,
 }
 
+/// Martian stage SETUP_VDJ_AGGR
 pub struct SetupVdjAggr;
 
 // This is hardcoded in enclone!
 const ANNOTATIONS_JSON_FILENAME: &str = "contig_annotations";
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianStage for SetupVdjAggr {
     type StageInputs = SetupVdjAggrStageInputs;
     type StageOutputs = SetupVdjAggrStageOutputs;
@@ -110,7 +111,7 @@ impl MartianStage for SetupVdjAggr {
         for new_gw in new_gem_well_map.values() {
             enclone_gem_well_info.insert(
                 *new_gw,
-                enclone_proto::types::GemWellInfo {
+                GemWellInfo {
                     library_id: sdef.library_id.clone(),
                     donor: sdef.donor.clone(),
                     origin: sdef.origin.clone(),
@@ -142,11 +143,11 @@ impl MartianStage for SetupVdjAggr {
 
         let enclone_gem_well_meta: EncloneProtoMetaFormat =
             rover.make_path("enclone_gem_well_meta");
-        let per_gem_well_info: HashMap<u32, enclone_proto::types::GemWellInfo> = chunk_outs
+        let per_gem_well_info: HashMap<u32, GemWellInfo> = chunk_outs
             .iter()
             .flat_map(|co| co.enclone_gem_well_info.clone())
             .collect();
-        enclone_gem_well_meta.write(&enclone_proto::types::Metadata {
+        enclone_gem_well_meta.write(&Metadata {
             additional_columns: args.libraries[0].meta.keys().cloned().collect(),
             donors: args
                 .libraries
@@ -230,14 +231,14 @@ mod tests {
         }
 
         let donor = "Donor".to_string();
-        let gw_info = |id: &str| enclone_proto::types::GemWellInfo {
+        let gw_info = |id: &str| GemWellInfo {
             library_id: id.to_string(),
             donor: donor.clone(),
             origin: "Origin".into(),
             additional_data: HashMap::default(),
         };
 
-        let expected_metadata = enclone_proto::types::Metadata {
+        let expected_metadata = Metadata {
             additional_columns: vec![],
             donors: vec![donor.clone()],
             per_gem_well_info: vec![

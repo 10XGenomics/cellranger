@@ -14,7 +14,7 @@ import tempfile
 from PIL import Image, ImageOps
 
 
-def _base64_encode_image(filename, fmt="jpeg"):
+def _base64_encode_image(filename, fmt="jpeg"):  # noqa: ANN001, ANN202
     """Opens a file and returns it encoded as a base64 string.
 
     :param filename:
@@ -26,7 +26,7 @@ def _base64_encode_image(filename, fmt="jpeg"):
     return f"data:image/{fmt};base64," + encoded_string
 
 
-def base64_encode_image(fname):
+def base64_encode_image(fname):  # noqa: ANN001, ANN201
     """base64 encode image."""
     _, fmt = os.path.splitext(fname)
     fmt = fmt.removeprefix(".")
@@ -38,7 +38,7 @@ def base64_encode_image(fname):
 class WebImage:
     """A class for working with and investigating simple image files."""
 
-    def __init__(self, filename: str, cropbox=None, markersize=None):
+    def __init__(self, filename: str, cropbox=None, markersize=None):  # noqa: ANN001, ANN204
         """Create a new instance that can base64 encode the image and give coordinates.
 
         :param filename: Image file name
@@ -54,20 +54,19 @@ class WebImage:
         self.markersize = markersize
 
     @property
-    def base64_encoded_str(self):
+    def base64_encoded_str(self):  # noqa: ANN201
         """:return: String for a web summary,i.e. "data:image/jpg;base64,..."."""
         return self._base64
 
     def base64_encoded_grayscale_image(self) -> str:
         """Get encoded string of grascaled image for web summary."""
-        with Image.open(self.filename) as img:
-            with io.BytesIO() as img_bytes:
-                ImageOps.grayscale(img).save(img_bytes, format="PNG")
-                image_show = img_bytes.getvalue()
+        with Image.open(self.filename) as img, io.BytesIO() as img_bytes:
+            ImageOps.grayscale(img).save(img_bytes, format="PNG")
+            image_show = img_bytes.getvalue()
         encoded_string = base64.b64encode(image_show).decode("utf-8")
         return f"data:image/png;base64,{encoded_string}"
 
-    def resize_and_encode_image(self, new_width=None, new_height=None):
+    def resize_and_encode_image(self, new_width=None, new_height=None):  # noqa: ANN001, ANN201
         """:param new_width: New image height.
 
         :param new_height: New image width
@@ -75,7 +74,7 @@ class WebImage:
         """
         # TODO: We want to be able to encode this without saving to a file.
         if not new_width and not new_height:
-            raise ValueError("Width and/or height must be set when resizing image.")
+            raise ValueError("Width and/or height must be set when resizing image.")  # noqa: TRY003
         elif not new_width:
             new_width = self.width * new_height // self.height
         elif not new_height:

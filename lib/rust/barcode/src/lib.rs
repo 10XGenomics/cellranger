@@ -1,72 +1,92 @@
-//! Crate for dealing with 10x barcodes.
-//!
-//! Contains tools for loading barcode whitelists, check barcodes against the whitelist
-//! and correcting sequencing errors in barcodes.
-#![expect(missing_docs)]
+//! Load barcode whitelists, check barcodes against the whitelist,
+//! and correct sequencing errors in barcodes.
+#![deny(missing_docs)]
 
-use std::fmt;
-use std::iter::{self, FromIterator};
+use self::BarcodeConstruct::{
+    GelBeadAndProbe, GelBeadOnly, SegmentedGelBeadAndSample, SpatialSegmented,
+};
+use self::short_string::ShortString7;
+use anyhow::{Result, anyhow, bail};
+use arrayvec::ArrayVec;
+use fastq_set::{SQualityGen, SSeqGen};
+use itertools::{Itertools, chain};
+use metric::{JsonReport, JsonReporter, Metric};
+use serde::{Deserialize, Serialize};
+use std::fmt::{Display, Formatter};
+use std::iter::{Chain, FromIterator, Once, once};
 use std::ops::Deref;
 use std::str::FromStr;
 
-pub mod binned;
-pub mod cell_name;
+mod binned;
+mod cell_name;
 mod correct_indel;
-pub mod corrector;
-mod io_utils;
+mod corrector;
 mod short_string;
-pub mod whitelist;
+mod whitelist;
 
-use BarcodeConstruct::{GelBeadAndProbe, GelBeadOnly, SegmentedGelBeadAndSample, SpatialSegmented};
-use anyhow::{Result, anyhow, bail};
-use arrayvec::ArrayVec;
-use binned::{SquareBinIndex, SquareBinRowOrColumnIndex};
-use cell_name::CellId;
-pub use correct_indel::CorrectSubNotIndel;
-pub use corrector::BarcodeCorrector;
-use fastq_set::squality::SQualityGen;
-use fastq_set::sseq::SSeqGen;
-use itertools::{Itertools, zip_eq};
-use metric::{JsonReport, JsonReporter, Metric};
-use serde::{Deserialize, Serialize};
-pub(crate) use short_string::ShortString7;
-pub use whitelist::{Whitelist, WhitelistSource, WhitelistSpec};
-
-/* ---------------------------------------------------------------------------------------------- */
+pub use self::binned::{SquareBinIndex, SquareBinRowOrColumnIndex};
+pub use self::cell_name::CellId;
+pub use self::correct_indel::{
+    CorrectSubNotIndel, EditType, OneEditCandidate, enumerate_one_edit_candidates,
+};
+pub use self::corrector::{
+    BarcodeCorrector, CorrectBarcode, Posterior, PosteriorCandidates, UniqueCorrection,
+};
+pub use self::whitelist::{
+    BarcodeId, RTLMultiplexingBarcodeType, ReqStrand, Whitelist, WhitelistSource, WhitelistSpec,
+    categorize_rtl_multiplexing_barcode_id,
+};
 
 /// The maximum supported barcode length
-pub const MAX_BARCODE_LENGTH: usize = 43;
+pub const MAX_BARCODE_LENGTH: usize = 32;
 
-/// The maximum length of each segment of the barcode we support. The
-/// barcode segment on the gel bead determines the maximum length of 22
-pub const MAX_BARCODE_SEGMENT_LENGTH: usize = 22;
-pub const BARCODE_GG_SUFFIX_LENGTH: usize = 2; // Support "-1" to "-9" suffix.
+/// The maximum supported raw barcode length
+pub const MAX_RAW_BARCODE_LENGTH: usize = 33;
 
-/* ---------------------------------------------------------------------------------------------- */
-// NOTE: DO NOT EDIT THESE DIRECTLY
-// These types/constants are derived based on the types/constants defined above.
+/// The maximum length of a single barcode segment.
+const MAX_BARCODE_SEGMENT_LENGTH: usize = 18;
 
+/// The length of the GEM group suffix, for example `-1`.
+const BARCODE_GG_SUFFIX_LENGTH: usize = 2;
+
+/// The maximum length of a barcode including the GEM group suffix.
 pub const MAX_BARCODE_AND_GEM_GROUP_LENGTH: usize = MAX_BARCODE_LENGTH + BARCODE_GG_SUFFIX_LENGTH;
-/// Type for storing barcode sequence
+
+/// The maximum number of barcode segments per barcode.
+pub const MAX_SEGMENTS: usize = 4;
+
+/// A barcode sequence
 pub type BcSeq = SSeqGen<MAX_BARCODE_LENGTH>;
-/// Type for storing sequences of barcode segments
+
+/// A raw barcode sequence
+pub type RawBcSeq = SSeqGen<MAX_RAW_BARCODE_LENGTH>;
+
+/// A barcode segment sequence
 pub type BcSegSeq = SSeqGen<MAX_BARCODE_SEGMENT_LENGTH>;
-/// Type for storing barcode quality
+
+/// A barcode quality
 pub type BcQual = SQualityGen<MAX_BARCODE_LENGTH>;
-/// Type for storing qualities of barcode segments
+
+/// A raw barcode quality
+pub type RawBcQual = SQualityGen<MAX_RAW_BARCODE_LENGTH>;
+
+/// A barcode segment quality
 pub type BcSegQual = SQualityGen<MAX_BARCODE_SEGMENT_LENGTH>;
 
 /// Type for storing barcode content which could be a sequence or a spatial index.
 /// The spatial index flavor is used in Visium HD where we have a square grid of spots.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Hash, Debug)]
 pub enum BarcodeContent {
+    /// A DNA sequence barcode.
     Sequence(BcSeq),
+    /// A spatial index for square bins in Visium HD.
     SpatialIndex(SquareBinIndex),
+    /// A cell name identifier.
     CellName(CellId),
 }
 
-impl fmt::Display for BarcodeContent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for BarcodeContent {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             BarcodeContent::Sequence(seq) => write!(f, "{seq}"),
             BarcodeContent::SpatialIndex(index) => write!(f, "{index}"),
@@ -93,6 +113,7 @@ impl FromStr for BarcodeContent {
 }
 
 impl BarcodeContent {
+    /// Parse barcode content from bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         std::str::from_utf8(bytes)?.parse()
     }
@@ -121,21 +142,30 @@ impl BarcodeContent {
 /// by the barcode sequence.
 #[derive(Serialize, Deserialize, Copy, Clone, PartialOrd, Ord, PartialEq, Eq, Hash, Debug)]
 pub struct Barcode {
+    /// The GEM group identifier.
     pub gem_group: u16,
+    /// Whether the barcode is valid.
     pub valid: bool,
+    /// The barcode content (sequence, spatial index, or cell name).
     pub content: BarcodeContent,
 }
 
 impl Barcode {
+    /// Return true if the barcode is valid.
     pub fn is_valid(self) -> bool {
         self.valid
     }
+
+    /// Return true if the barcode is a spatial index barcode.
     pub fn is_spatial(self) -> bool {
         matches!(self.content, BarcodeContent::SpatialIndex(_))
     }
+
+    /// Parse a barcode from bytes in the format "AACCGGTT-1".
     pub fn from_bytes(seq_gg: &[u8]) -> Result<Self> {
         std::str::from_utf8(seq_gg)?.parse()
     }
+
     /// Create a barcode with the given sequence.
     pub fn with_seq(gem_group: u16, sequence: BcSeq, valid: bool) -> Self {
         Barcode {
@@ -144,6 +174,7 @@ impl Barcode {
             valid,
         }
     }
+
     /// Create a barcode with a spatial index. A barcode with a spatial index is a valid barcode
     pub fn with_square_bin_index(gem_group: u16, index: SquareBinIndex) -> Self {
         Barcode {
@@ -162,6 +193,7 @@ impl Barcode {
         }
     }
 
+    /// Create a barcode with the given content.
     pub fn with_content(gem_group: u16, content: BarcodeContent, valid: bool) -> Self {
         Barcode {
             gem_group,
@@ -169,19 +201,25 @@ impl Barcode {
             content,
         }
     }
+
+    /// Return the GEM group of this barcode.
     pub fn gem_group(self) -> u16 {
         self.gem_group
     }
+
     /// The sequence of the barcode, if it has one. Panics for
     /// spatial index barcodes
     pub fn sequence(&self) -> &BcSeq {
         self.content.sequence()
     }
+
     /// The sequence of the barcode as byte slice, if it has one. Panics for
     /// spatial index barcodes
     pub fn sequence_bytes(&self) -> &[u8] {
         self.sequence().as_bytes()
     }
+
+    /// Return the barcode content.
     pub fn content(&self) -> &BarcodeContent {
         &self.content
     }
@@ -207,8 +245,8 @@ impl Barcode {
     }
 }
 
-impl fmt::Display for Barcode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for Barcode {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}-{}", self.content, self.gem_group)
     }
 }
@@ -304,7 +342,7 @@ pub enum BarcodeSegmentState {
 }
 
 impl BarcodeSegmentState {
-    pub(crate) fn is_valid(self) -> bool {
+    fn is_valid(self) -> bool {
         match self {
             BarcodeSegmentState::ValidBeforeCorrection
             | BarcodeSegmentState::ValidAfterCorrection => true,
@@ -317,7 +355,7 @@ impl BarcodeSegmentState {
     }
 
     /// Change the state given the evidence on whether the sequence is in the whitelist
-    pub(crate) fn change(&mut self, is_in_whitelist: bool) {
+    fn change(&mut self, is_in_whitelist: bool) {
         *self = match self {
             BarcodeSegmentState::NotChecked => {
                 if is_in_whitelist {
@@ -342,7 +380,9 @@ impl BarcodeSegmentState {
 /// A container to store objects associated with a segmented gel bead barcode and a probe barcode.
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SegmentedGelBeadAndSampleConstruct<G> {
+    /// The three gel bead barcode segments.
     pub gel_bead_segments: [G; 3],
+    /// The sample barcode.
     pub sample_barcode: G,
 }
 
@@ -376,6 +416,7 @@ impl<G> SegmentedGelBeadAndSampleConstruct<G> {
         }
     }
 
+    /// Transform each element using a mapping function.
     pub fn map<F, K>(self, mut f: F) -> SegmentedGelBeadAndSampleConstruct<K>
     where
         F: FnMut(G) -> K + Copy,
@@ -386,6 +427,7 @@ impl<G> SegmentedGelBeadAndSampleConstruct<G> {
         }
     }
 
+    /// Transform each element using a fallible mapping function.
     pub fn map_result<F, K>(self, mut f: F) -> Result<SegmentedGelBeadAndSampleConstruct<K>>
     where
         F: FnMut(G) -> Result<K>,
@@ -397,6 +439,7 @@ impl<G> SegmentedGelBeadAndSampleConstruct<G> {
         })
     }
 
+    /// Zip two constructs together element-wise.
     pub fn zip<K>(
         self,
         other: SegmentedGelBeadAndSampleConstruct<K>,
@@ -412,10 +455,10 @@ impl<G> SegmentedGelBeadAndSampleConstruct<G> {
 
 impl<G> IntoIterator for SegmentedGelBeadAndSampleConstruct<G> {
     type Item = G;
-    type IntoIter = iter::Chain<std::array::IntoIter<G, 3>, iter::Once<G>>;
+    type IntoIter = Chain<std::array::IntoIter<G, 3>, Once<G>>;
 
     fn into_iter(self) -> Self::IntoIter {
-        IntoIterator::into_iter(self.gel_bead_segments).chain(iter::once(self.sample_barcode))
+        chain(self.gel_bead_segments, once(self.sample_barcode))
     }
 }
 
@@ -455,7 +498,9 @@ impl<G: JsonReport> JsonReport for SegmentedGelBeadAndSampleConstruct<G> {
 /// A container to store two objects associated with a gel bead barcode and a probe barcode.
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct GelBeadAndProbeConstruct<G> {
+    /// The gel bead barcode data.
     pub gel_bead: G,
+    /// The probe barcode data.
     pub probe: G,
 }
 
@@ -474,6 +519,7 @@ impl<G> GelBeadAndProbeConstruct<G> {
         }
     }
 
+    /// Transform each element using a mapping function.
     pub fn map<F, K>(self, f: F) -> GelBeadAndProbeConstruct<K>
     where
         F: FnOnce(G) -> K + Copy,
@@ -484,6 +530,7 @@ impl<G> GelBeadAndProbeConstruct<G> {
         }
     }
 
+    /// Transform each element using a fallible mapping function.
     pub fn map_result<F, K>(self, f: F) -> Result<GelBeadAndProbeConstruct<K>>
     where
         F: FnOnce(G) -> Result<K> + Copy,
@@ -494,6 +541,7 @@ impl<G> GelBeadAndProbeConstruct<G> {
         })
     }
 
+    /// Zip two constructs together element-wise.
     pub fn zip<K>(self, other: GelBeadAndProbeConstruct<K>) -> GelBeadAndProbeConstruct<(G, K)> {
         GelBeadAndProbeConstruct {
             gel_bead: (self.gel_bead, other.gel_bead),
@@ -519,10 +567,10 @@ impl<T, U> GelBeadAndProbeConstruct<(T, U)> {
 
 impl<G> IntoIterator for GelBeadAndProbeConstruct<G> {
     type Item = G;
-    type IntoIter = iter::Chain<iter::Once<G>, iter::Once<G>>;
+    type IntoIter = Chain<Once<G>, Once<G>>;
 
     fn into_iter(self) -> Self::IntoIter {
-        iter::once(self.gel_bead).chain(iter::once(self.probe))
+        chain(once(self.gel_bead), once(self.probe))
     }
 }
 
@@ -541,163 +589,33 @@ impl<G: JsonReport> JsonReport for GelBeadAndProbeConstruct<G> {
 }
 
 /* ---------------------------------------------------------------------------------------------- */
-/// Container for storing information related to segments of barcode
-///
-/// NOTE: It would have been preferrable to use an ArrayVec, a stack allocated
-/// small vector. But none of the top crates implement Copy for that type (arrayvec, smallvec).
-/// `tinyvec` implements Copy but it required Default.
-///
-#[derive(Serialize, Deserialize, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Hash, Debug)]
-pub struct Segments<G> {
-    pub segment1: G,
-    pub segment2: G,
-    pub segment3: Option<G>,
-    pub segment4: Option<G>,
-}
 
-impl<G> Segments<G> {
-    pub fn is_two_part(&self) -> bool {
-        self.segment3.is_none() && self.segment4.is_none()
-    }
-    pub fn map_result<F, K>(self, mut f: F) -> Result<Segments<K>>
-    where
-        F: FnMut(G) -> Result<K> + Copy,
-    {
-        Ok(Segments {
-            segment1: f(self.segment1)?,
-            segment2: f(self.segment2)?,
-            segment3: self.segment3.map(f).transpose()?,
-            segment4: self.segment4.map(f).transpose()?,
-        })
-    }
-    pub fn map<F, K>(self, f: F) -> Segments<K>
-    where
-        F: FnMut(G) -> K + Copy,
-    {
-        self.into_iter().map(f).collect()
-    }
-    pub fn as_ref(&self) -> Segments<&G> {
-        Segments {
-            segment1: &self.segment1,
-            segment2: &self.segment2,
-            segment3: self.segment3.as_ref(),
-            segment4: self.segment4.as_ref(),
-        }
-    }
-    pub fn as_mut_ref(&mut self) -> Segments<&mut G> {
-        Segments {
-            segment1: &mut self.segment1,
-            segment2: &mut self.segment2,
-            segment3: self.segment3.as_mut(),
-            segment4: self.segment4.as_mut(),
-        }
-    }
-    pub fn zip<K>(self, other: Segments<K>) -> Segments<(G, K)> {
-        zip_eq(self, other).collect()
-    }
-    pub fn array_vec(self) -> ArrayVec<G, 4> {
-        self.into()
-    }
-}
+/// Two barcode segments
+type Segments<G> = [G; 2];
 
-impl<T, U> Segments<(T, U)> {
-    fn unzip(self) -> (Segments<T>, Segments<U>) {
-        let (s1t, s1u) = self.segment1;
-        let (s2t, s2u) = self.segment2;
-        let (s3t, s3u) = self.segment3.unzip();
-        let (s4t, s4u) = self.segment4.unzip();
-        (
-            Segments {
-                segment1: s1t,
-                segment2: s2t,
-                segment3: s3t,
-                segment4: s4t,
-            },
-            Segments {
-                segment1: s1u,
-                segment2: s2u,
-                segment3: s3u,
-                segment4: s4u,
-            },
-        )
-    }
-}
-
-impl<G> From<Segments<G>> for ArrayVec<G, 4> {
-    fn from(v: Segments<G>) -> ArrayVec<G, 4> {
-        ArrayVec::from_iter(v)
-    }
-}
-
-impl<G> FromIterator<G> for Segments<G> {
-    fn from_iter<I: IntoIterator<Item = G>>(it: I) -> Self {
-        let mut it = it.into_iter();
-        let segments = Segments {
-            segment1: it.next().unwrap(),
-            segment2: it.next().unwrap(),
-            segment3: it.next(),
-            segment4: it.next(),
-        };
-        assert!(
-            it.next().is_none(),
-            "Attempted to create Segments with an iterator yielding more than 4 elements"
-        );
-        segments
-    }
-}
-
-impl<G> IntoIterator for Segments<G> {
-    type Item = G;
-    type IntoIter = iter::Flatten<std::array::IntoIter<Option<G>, 4>>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        [
-            Some(self.segment1),
-            Some(self.segment2),
-            self.segment3,
-            self.segment4,
-        ]
-        .into_iter()
-        .flatten()
-    }
-}
-
-impl<M: Metric> Metric for Segments<M> {
-    fn merge(&mut self, other: Self) {
-        self.segment1.merge(other.segment1);
-        self.segment2.merge(other.segment2);
-        self.segment3.merge(other.segment3);
-        self.segment4.merge(other.segment4);
-    }
-}
-
-impl<J: JsonReport> JsonReport for Segments<J> {
-    /// Report a metric for each of the four barcode segments.
-    fn to_json_reporter(&self) -> JsonReporter {
-        self.segment1.to_json_reporter().add_prefix("segment1")
-            + self.segment2.to_json_reporter().add_prefix("segment2")
-            + self.segment3.to_json_reporter().add_prefix("segment3")
-            + self.segment4.to_json_reporter().add_prefix("segment4")
-    }
-}
-
-/* ---------------------------------------------------------------------------------------------- */
 /// Defines the different flavors of 10x barcodes.
 ///
 /// This is used as a container for storing information about barcode segments. For example
 /// `BarcodeConstruct<Whitelist>` is the whitelist for all the segments in the barcode
 #[derive(Serialize, Deserialize, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Hash, Debug)]
 pub enum BarcodeConstruct<G> {
+    /// A single gel bead barcode.
     GelBeadOnly(G),
+    /// A gel bead barcode combined with a probe barcode.
     GelBeadAndProbe(GelBeadAndProbeConstruct<G>),
+    /// Two spatial barcode segments.
     SpatialSegmented(Segments<G>),
+    /// A segmented gel bead barcode with a sample barcode.
     SegmentedGelBeadAndSample(SegmentedGelBeadAndSampleConstruct<G>),
 }
 
 impl<G> BarcodeConstruct<G> {
+    /// Create a new gel bead and probe barcode construct.
     pub fn new_gel_bead_and_probe(gel_bead: G, probe: G) -> Self {
         GelBeadAndProbe(GelBeadAndProbeConstruct { gel_bead, probe })
     }
+
+    /// Create a new segmented gel bead and sample barcode construct.
     pub fn new_segmented_gel_bead_and_sample(gel_bead_segments: [G; 3], sample_barcode: G) -> Self {
         SegmentedGelBeadAndSample(SegmentedGelBeadAndSampleConstruct {
             gel_bead_segments,
@@ -705,6 +623,7 @@ impl<G> BarcodeConstruct<G> {
         })
     }
 
+    /// Transform each element using a fallible mapping function.
     pub fn map_result<F, K>(self, mut f: F) -> Result<BarcodeConstruct<K>>
     where
         F: FnMut(G) -> Result<K> + Copy,
@@ -712,11 +631,12 @@ impl<G> BarcodeConstruct<G> {
         Ok(match self {
             GelBeadOnly(g) => GelBeadOnly(f(g)?),
             GelBeadAndProbe(x) => GelBeadAndProbe(x.map_result(f)?),
-            SpatialSegmented(t) => SpatialSegmented(t.map_result(f)?),
+            SpatialSegmented([x1, x2]) => SpatialSegmented([f(x1)?, f(x2)?]),
             SegmentedGelBeadAndSample(x) => SegmentedGelBeadAndSample(x.map_result(f)?),
         })
     }
 
+    /// Transform each element using an optional mapping function.
     pub fn map_option<F, K>(self, f: F) -> Option<BarcodeConstruct<K>>
     where
         F: FnOnce(G) -> Option<K> + Copy,
@@ -724,6 +644,7 @@ impl<G> BarcodeConstruct<G> {
         self.map_result(|g| f(g).ok_or_else(|| anyhow!(""))).ok()
     }
 
+    /// Transform each element using a mapping function.
     pub fn map<F, K>(self, mut f: F) -> BarcodeConstruct<K>
     where
         F: FnMut(G) -> K + Copy,
@@ -736,25 +657,27 @@ impl<G> BarcodeConstruct<G> {
         }
     }
 
-    pub fn array_vec(self) -> ArrayVec<G, 4> {
-        let mut xs = ArrayVec::<G, 4>::new();
+    /// Convert to an ArrayVec of all segments.
+    pub fn array_vec(self) -> ArrayVec<G, MAX_SEGMENTS> {
         match self {
-            GelBeadOnly(g) => xs.push(g),
-            GelBeadAndProbe(x) => xs.extend(x),
-            SpatialSegmented(x) => xs.extend(x),
-            SegmentedGelBeadAndSample(x) => xs.extend(x),
+            GelBeadOnly(x) => ArrayVec::from_iter([x]),
+            GelBeadAndProbe(x) => ArrayVec::from_iter(x),
+            SpatialSegmented(x) => ArrayVec::from_iter(x),
+            SegmentedGelBeadAndSample(x) => ArrayVec::from_iter(x),
         }
-        xs
     }
 
+    /// Iterate over all segments.
     pub fn iter(self) -> impl Iterator<Item = G> {
         self.into_iter()
     }
 
+    /// Get the gel bead component, panicking if not present.
     pub fn gel_bead(self) -> G {
         self.option_gel_bead().unwrap()
     }
 
+    /// Get the gel bead component if present.
     pub fn option_gel_bead(self) -> Option<G> {
         match self {
             GelBeadOnly(g) => Some(g),
@@ -766,10 +689,12 @@ impl<G> BarcodeConstruct<G> {
         }
     }
 
+    /// Get the probe component, panicking if not present.
     pub fn probe(self) -> G {
         self.option_probe().unwrap()
     }
 
+    /// Get the probe component if present.
     pub fn option_probe(self) -> Option<G> {
         match self {
             GelBeadOnly(_) => None,
@@ -779,6 +704,7 @@ impl<G> BarcodeConstruct<G> {
         }
     }
 
+    /// Get the gel bead and probe components as a tuple.
     pub fn gel_bead_and_probe(self) -> (G, G) {
         let GelBeadAndProbe(GelBeadAndProbeConstruct { gel_bead, probe }) = self else {
             panic!("cannot unpack gel_bead_and_probe");
@@ -786,6 +712,7 @@ impl<G> BarcodeConstruct<G> {
         (gel_bead, probe)
     }
 
+    /// Get the spatial segments if present.
     pub fn option_segments(self) -> Option<Segments<G>> {
         match self {
             GelBeadOnly(_) => None,
@@ -795,33 +722,39 @@ impl<G> BarcodeConstruct<G> {
         }
     }
 
+    /// Get the spatial segments, panicking if not present.
     pub fn segments(self) -> Segments<G> {
         self.option_segments().unwrap()
     }
 
+    /// Get a reference to each element.
     pub fn as_ref(&self) -> BarcodeConstruct<&G> {
         match self {
             GelBeadOnly(g) => GelBeadOnly(g),
             GelBeadAndProbe(x) => GelBeadAndProbe(x.as_ref()),
-            SpatialSegmented(t) => SpatialSegmented(t.as_ref()),
+            SpatialSegmented(x) => SpatialSegmented(x.each_ref()),
             SegmentedGelBeadAndSample(x) => SegmentedGelBeadAndSample(x.as_ref()),
         }
     }
 
+    /// Get a mutable reference to each element.
     pub fn as_mut_ref(&mut self) -> BarcodeConstruct<&mut G> {
         match self {
             GelBeadOnly(g) => GelBeadOnly(g),
             GelBeadAndProbe(x) => GelBeadAndProbe(x.as_mut_ref()),
-            SpatialSegmented(t) => SpatialSegmented(t.as_mut_ref()),
+            SpatialSegmented(x) => SpatialSegmented(x.each_mut()),
             SegmentedGelBeadAndSample(x) => SegmentedGelBeadAndSample(x.as_mut_ref()),
         }
     }
 
+    /// Zip two constructs together element-wise.
     pub fn zip<K>(self, other: BarcodeConstruct<K>) -> BarcodeConstruct<(G, K)> {
         match (self, other) {
             (GelBeadOnly(g1), GelBeadOnly(g2)) => GelBeadOnly((g1, g2)),
             (GelBeadAndProbe(x1), GelBeadAndProbe(x2)) => GelBeadAndProbe(x1.zip(x2)),
-            (SpatialSegmented(t1), SpatialSegmented(t2)) => SpatialSegmented(t1.zip(t2)),
+            (SpatialSegmented([x1, x2]), SpatialSegmented([y1, y2])) => {
+                SpatialSegmented([(x1, y1), (x2, y2)])
+            }
             (SegmentedGelBeadAndSample(x1), SegmentedGelBeadAndSample(x2)) => {
                 SegmentedGelBeadAndSample(x1.zip(x2))
             }
@@ -839,9 +772,8 @@ impl<T, U> BarcodeConstruct<(T, U)> {
                 let (t, u) = x.unzip();
                 (GelBeadAndProbe(t), GelBeadAndProbe(u))
             }
-            SpatialSegmented(x) => {
-                let (t, u) = x.unzip();
-                (SpatialSegmented(t), SpatialSegmented(u))
+            SpatialSegmented([(x1, y1), (x2, y2)]) => {
+                (SpatialSegmented([x1, x2]), SpatialSegmented([y1, y2]))
             }
             SegmentedGelBeadAndSample(x) => {
                 let (t, u) = x.unzip();
@@ -852,7 +784,7 @@ impl<T, U> BarcodeConstruct<(T, U)> {
 }
 
 impl<G> BarcodeConstruct<&G> {
-    /// Returns an owned version of this construct by cloning the contents.
+    /// Return an owned version of this construct by cloning the contents.
     pub fn cloned(self) -> BarcodeConstruct<G>
     where
         G: Clone,
@@ -863,7 +795,7 @@ impl<G> BarcodeConstruct<&G> {
 
 impl<G> IntoIterator for BarcodeConstruct<G> {
     type Item = G;
-    type IntoIter = arrayvec::IntoIter<G, 4>;
+    type IntoIter = arrayvec::IntoIter<G, MAX_SEGMENTS>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.array_vec().into_iter()
@@ -871,6 +803,7 @@ impl<G> IntoIterator for BarcodeConstruct<G> {
 }
 
 impl<G: IntoIterator<Item = T>, T> BarcodeConstruct<G> {
+    /// Flatten nested iterators.
     pub fn flat_iter(self) -> impl Iterator<Item = T> {
         self.iter().flat_map(IntoIterator::into_iter)
     }
@@ -884,6 +817,7 @@ pub struct BarcodeConstructMetric<M> {
 }
 
 impl<M> BarcodeConstructMetric<M> {
+    /// Get the inner barcode construct.
     pub fn inner(self) -> Option<BarcodeConstruct<M>> {
         self.inner
     }
@@ -896,6 +830,7 @@ impl<M> From<BarcodeConstruct<M>> for BarcodeConstructMetric<M> {
 }
 
 impl<M> BarcodeConstructMetric<M> {
+    /// Transform each element using a mapping function.
     pub fn map<F, K>(self, f: F) -> BarcodeConstructMetric<K>
     where
         F: FnMut(M) -> K + Copy,
@@ -913,7 +848,10 @@ impl<M: Metric> Metric for BarcodeConstructMetric<M> {
                 Some(construct) => match (construct, other_inner) {
                     (GelBeadOnly(x), GelBeadOnly(other)) => x.merge(other),
                     (GelBeadAndProbe(x), GelBeadAndProbe(other)) => x.merge(other),
-                    (SpatialSegmented(x), SpatialSegmented(other)) => x.merge(other),
+                    (SpatialSegmented([x1, x2]), SpatialSegmented([y1, y2])) => {
+                        x1.merge(y1);
+                        x2.merge(y2);
+                    }
                     (SegmentedGelBeadAndSample(x), SegmentedGelBeadAndSample(other)) => {
                         x.merge(other);
                     }
@@ -930,10 +868,13 @@ impl<M: Metric> Metric for BarcodeConstructMetric<M> {
 impl<M: JsonReport> JsonReport for BarcodeConstructMetric<M> {
     fn to_json_reporter(&self) -> JsonReporter {
         match self.inner.as_ref() {
-            Some(GelBeadOnly(_g)) => JsonReporter::default(),
-            Some(GelBeadAndProbe(g)) => g.to_json_reporter(),
-            Some(SpatialSegmented(g)) => g.to_json_reporter(),
-            Some(SegmentedGelBeadAndSample(g)) => g.to_json_reporter(),
+            Some(GelBeadOnly(_x)) => JsonReporter::default(),
+            Some(GelBeadAndProbe(x)) => x.to_json_reporter(),
+            Some(SpatialSegmented([x1, x2])) => {
+                x1.to_json_reporter().add_prefix("segment1")
+                    + x2.to_json_reporter().add_prefix("segment2")
+            }
+            Some(SegmentedGelBeadAndSample(x)) => x.to_json_reporter(),
             None => JsonReporter::default(),
         }
     }
@@ -945,7 +886,9 @@ impl<M: JsonReport> JsonReport for BarcodeConstructMetric<M> {
 /// The spatial index flavor is used in Visium HD where we have a square grid of spots.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Hash, Debug)]
 pub enum BarcodeSegmentContent {
+    /// A DNA sequence barcode segment.
     Sequence(BcSegSeq),
+    /// A spatial index barcode segment with sequence and index.
     SpatialIndex(BcSegSeq, SquareBinRowOrColumnIndex),
 }
 
@@ -971,34 +914,45 @@ impl BarcodeSegmentContent {
 /// read associated with a specific whitelist. Each segment has a state and a sequence.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Hash, Debug)]
 pub struct BarcodeSegment {
+    /// The validation state of this segment.
     pub state: BarcodeSegmentState,
+    /// The content (sequence or spatial index) of this segment.
     pub content: BarcodeSegmentContent,
 }
 
 impl BarcodeSegment {
+    /// Create a new barcode segment with the given content and state.
     pub fn new(content: BarcodeSegmentContent, state: BarcodeSegmentState) -> Self {
         BarcodeSegment { content, state }
     }
+
+    /// Create a new barcode segment from a sequence and state.
     pub fn with_sequence(seq: &[u8], state: BarcodeSegmentState) -> Self {
         BarcodeSegment {
             content: BarcodeSegmentContent::Sequence(BcSegSeq::from_bytes(seq)),
             state,
         }
     }
+
+    /// Create a new barcode segment from a sequence without validation.
     pub fn with_sequence_unchecked(seq: &[u8]) -> Self {
         BarcodeSegment {
             content: BarcodeSegmentContent::Sequence(BcSegSeq::from_bytes_unchecked(seq)),
             state: BarcodeSegmentState::NotChecked,
         }
     }
+
+    /// Return true if this segment is valid.
     pub fn is_valid(self) -> bool {
         self.state.is_valid()
     }
 
-    fn is_valid_after_correction(self) -> bool {
+    /// Whether this segment became valid through barcode correction.
+    pub fn is_valid_after_correction(self) -> bool {
         matches!(self.state, BarcodeSegmentState::ValidAfterCorrection)
     }
 
+    /// Get the sequence of this segment.
     pub fn sequence(&self) -> &BcSegSeq {
         match &self.content {
             BarcodeSegmentContent::Sequence(seq) => seq,
@@ -1006,6 +960,7 @@ impl BarcodeSegment {
         }
     }
 
+    /// Get a mutable reference to the sequence.
     pub fn sequence_mut(&mut self) -> &mut BcSegSeq {
         match &mut self.content {
             BarcodeSegmentContent::Sequence(seq) => seq,
@@ -1031,18 +986,22 @@ pub struct SegmentedBarcode {
 }
 
 impl SegmentedBarcode {
+    /// Create a new segmented barcode.
     pub fn new(gem_group: u16, segments: BarcodeConstruct<BarcodeSegment>) -> SegmentedBarcode {
         SegmentedBarcode {
             gem_group,
             segments,
         }
     }
+
+    /// Return true if this is a spatial barcode.
     pub fn is_spatial(self) -> bool {
         self.segments
             .iter()
             .all(|seg| matches!(seg.content, BarcodeSegmentContent::SpatialIndex(_, _)))
     }
 
+    /// Create a gel bead only barcode.
     pub fn gel_bead_only(
         gem_group: u16,
         sequence: &[u8],
@@ -1072,33 +1031,39 @@ impl SegmentedBarcode {
                 .any(BarcodeSegment::is_valid_after_correction)
     }
 
+    /// Get the barcode segments.
     pub fn segments(self) -> BarcodeConstruct<BarcodeSegment> {
         self.segments
     }
 
+    /// Get the validity state of each segment.
     pub fn segments_valid(self) -> BarcodeConstruct<bool> {
         self.segments.map(BarcodeSegment::is_valid)
     }
 
+    /// Get the sequence of each segment as byte slices.
     pub fn sequence(&self) -> BarcodeConstruct<&[u8]> {
         self.segments.as_ref().map(|seg| seg.sequence().seq())
     }
 
+    /// Get the sequence of each segment.
     pub fn sseq(self) -> BarcodeConstruct<BcSegSeq> {
         self.segments.map(|s| *s.sequence())
     }
 
+    /// Get the GEM group.
     pub fn gem_group(self) -> u16 {
         self.gem_group
     }
 
+    /// Get mutable references to the segments.
     pub fn segments_mut(&mut self) -> BarcodeConstruct<&mut BarcodeSegment> {
         self.segments.as_mut_ref()
     }
 }
 
-impl fmt::Display for SegmentedBarcode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for SegmentedBarcode {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", Barcode::from(*self))
     }
 }
@@ -1110,10 +1075,6 @@ impl From<SegmentedBarcode> for Barcode {
             .iter()
             .all(|seg| matches!(seg.content, BarcodeSegmentContent::SpatialIndex(_, _)))
         {
-            assert!(
-                src.segments.segments().is_two_part(),
-                "Spatial barcode must have two segments"
-            );
             let segments = src.segments.array_vec();
             Barcode {
                 gem_group: src.gem_group,
@@ -1235,41 +1196,6 @@ mod tests {
     }
 
     #[test]
-    fn test_segments_from_iter() {
-        let x4 = [1, 2, 3, 4];
-        let s4 = Segments::from_iter(x4);
-        assert_eq!(
-            s4,
-            Segments {
-                segment1: 1,
-                segment2: 2,
-                segment3: Some(3),
-                segment4: Some(4)
-            }
-        );
-        itertools::assert_equal(s4, x4);
-
-        let x2 = [1, 2];
-        let s2 = Segments::from_iter(x2);
-        assert_eq!(
-            s2,
-            Segments {
-                segment1: 1,
-                segment2: 2,
-                segment3: None,
-                segment4: None
-            }
-        );
-        itertools::assert_equal(s2, x2);
-    }
-
-    #[test]
-    #[should_panic]
-    fn test_segments_from_iter_panic() {
-        let _ = Segments::from_iter([1, 2, 3, 4, 5]);
-    }
-
-    #[test]
     fn test_barcode_from_segmented_barcode() {
         let barcode = Barcode::from(SegmentedBarcode {
             gem_group: 1,
@@ -1305,18 +1231,16 @@ mod tests {
 
         let barcode = Barcode::from(SegmentedBarcode {
             gem_group: 1,
-            segments: SpatialSegmented(Segments {
-                segment1: BarcodeSegment {
+            segments: SpatialSegmented([
+                BarcodeSegment {
                     state: BarcodeSegmentState::ValidBeforeCorrection,
                     content: spatial_segment(b"ACAGTCATGTCCAAAT", 2),
                 },
-                segment2: BarcodeSegment {
+                BarcodeSegment {
                     state: BarcodeSegmentState::ValidAfterCorrection,
                     content: spatial_segment(b"AAACCTGAGAACAACT", 4),
                 },
-                segment3: None,
-                segment4: None,
-            }),
+            ]),
         });
         assert_eq!(barcode.gem_group(), 1);
         assert_eq!(barcode.to_string(), "s_002um_00004_00002-1");
@@ -1324,33 +1248,16 @@ mod tests {
 
         let barcode = Barcode::from(SegmentedBarcode {
             gem_group: 1,
-            segments: SpatialSegmented(Segments {
-                segment1: BarcodeSegment::with_sequence(
-                    b"ACAGTCATGTCCAAAT",
-                    BarcodeSegmentState::Invalid,
-                ),
-                segment2: BarcodeSegment {
+            segments: SpatialSegmented([
+                BarcodeSegment::with_sequence(b"ACAGTCATGTCCAAAT", BarcodeSegmentState::Invalid),
+                BarcodeSegment {
                     state: BarcodeSegmentState::ValidAfterCorrection,
-                    content: spatial_segment(b"AAACCTGAGAACAACT", 4),
+                    content: spatial_segment(b"AAACCTGAGAACAAC", 4),
                 },
-                segment3: None,
-                segment4: None,
-            }),
+            ]),
         });
         assert_eq!(barcode.gem_group(), 1);
-        assert_eq!(barcode.to_string(), "ACAGTCATGTCCAAATAAACCTGAGAACAACT-1");
+        assert_eq!(barcode.to_string(), "ACAGTCATGTCCAAATAAACCTGAGAACAAC-1");
         assert!(!barcode.is_valid());
-    }
-
-    #[test]
-    fn test_segments_map_result() {
-        let segments = Segments {
-            segment1: 1,
-            segment2: 2,
-            segment3: Some(3),
-            segment4: Some(4),
-        };
-        assert!(segments.map_result(Ok).is_ok());
-        assert!(segments.map_result::<_, i32>(|_| bail!("")).is_err());
     }
 }

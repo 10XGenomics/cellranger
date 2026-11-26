@@ -1,8 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 #
 
+"""Principal component analysis of the gene-barcode count matrix."""
 
 from __future__ import annotations
 
@@ -34,11 +33,11 @@ if TYPE_CHECKING:
 DEFAULT_RUNPCA_THRESHOLD = 2
 
 
-class MatrixRankTooSmallException(Exception):
+class MatrixRankTooSmallException(Exception):  # noqa: N818
     pass
 
 
-def get_original_columns_used(cols_not_removed, cols_used_after_removal):
+def get_original_columns_used(cols_not_removed, cols_used_after_removal):  # noqa: ANN001, ANN201
     """If a matrix is subset down to only have columns indexed by cols_not_removed, and then is further subset to.
 
     only contain cols_used_after removal, in that order, than this method returns the index of which columns in the old
@@ -47,7 +46,7 @@ def get_original_columns_used(cols_not_removed, cols_used_after_removal):
     return [cols_not_removed[x] for x in cols_used_after_removal]
 
 
-def run_pca(
+def run_pca(  # pylint: disable=too-many-locals  # noqa: ANN201
     matrix: CountMatrix,
     pca_features: int | None = None,
     pca_bcs: int | None = None,
@@ -122,11 +121,10 @@ def run_pca(
     # But don't transform to log space, in order to preserve the mean-variance relationship
     m = analysis_stats.normalize_by_umi(thresholded_matrix)
     # Get mean and variance of rows
-    (mu, var) = analysis_stats.summarize_columns(m.T)
+    mu, var = analysis_stats.summarize_columns(m.T)
     dispersion = analysis_stats.get_normalized_dispersion(
         mu.squeeze(), var.squeeze()
     )  # TODO set number of bins?
-    # pylint: disable=invalid-unary-operand-type
     pca_feature_indices = np.argsort(dispersion, kind="stable")[-pca_features:]
 
     # Now determine how many components.
@@ -136,7 +134,7 @@ def run_pca(
     if likely_matrix_rank < n_pca_components:
         if min_count_threshold == DEFAULT_RUNPCA_THRESHOLD:
             # Kick back to run_pca stage so it can retry with no threshold, this is for historical reasons
-            raise MatrixRankTooSmallException("Matrix rank is too small")
+            raise MatrixRankTooSmallException("Matrix rank is too small")  # noqa: TRY003
         else:
             print(
                 f"There are fewer nonzero features or barcodes ({likely_matrix_rank}) than requested "
@@ -156,11 +154,11 @@ def run_pca(
     pca_mat = thresholded_matrix.select_barcodes(pca_bc_indices).select_features(
         pca_feature_indices
     )
-    (pca_norm_mat, pca_center, pca_scale) = normalize_and_transpose(pca_mat)
+    pca_norm_mat, pca_center, pca_scale = normalize_and_transpose(pca_mat)
     # we scale here, instead of using irlb's scaling, which is occasionally broken
     sparsefuncs.inplace_column_scale(pca_norm_mat, 1.0 / np.atleast_1d(pca_scale.squeeze()))
     pca_center /= pca_scale
-    (_, d, v, _, _) = irlb(
+    _, d, v, _, _ = irlb(
         pca_norm_mat,
         n_pca_components,
         center=np.atleast_1d(pca_center.squeeze()),
@@ -168,7 +166,7 @@ def run_pca(
     )
 
     # make sure to project the matrix before centering, to avoid densification
-    (full_norm_mat, full_center, full_scale) = normalize_and_transpose(matrix)
+    full_norm_mat, full_center, full_scale = normalize_and_transpose(matrix)
     sparsefuncs.inplace_column_scale(
         full_norm_mat, 1.0 / np.atleast_1d(full_scale.squeeze())
     )  # can have some zeros here
@@ -208,7 +206,8 @@ def run_pca(
     )
 
 
-def normalize_and_transpose(matrix: CountMatrix):
+def normalize_and_transpose(matrix: CountMatrix):  # noqa: ANN201
+    """UMI-normalize, log-transform, and transpose a count matrix, returning it with column mean/stdev."""
     matrix.tocsc()
 
     m = analysis_stats.normalize_by_umi(matrix)
@@ -220,7 +219,7 @@ def normalize_and_transpose(matrix: CountMatrix):
     m = m.T
 
     # compute centering (mean) and scaling (stdev)
-    (c, v) = analysis_stats.summarize_columns(m)
+    c, v = analysis_stats.summarize_columns(m)
     # TODO: Inputs to this function shouldn't have zero variance columns
     v[np.where(v == 0.0)] = 1.0
 
@@ -235,7 +234,7 @@ BYTES_PER_FEATURE = 1e3
 BYTES_PER_BC = 1e3
 
 
-def get_irlb_mem_gb_from_matrix_dim(nonzero_entries, features, bcs, pcs):
+def get_irlb_mem_gb_from_matrix_dim(nonzero_entries, features, bcs, pcs):  # noqa: ANN001, ANN201
     """An approximate model of the memory consumption of PCA preprocessing plus IRLBA.
 
     The key factor is analysis_constants.NUM_IRLB_MATRIX_ENTRIES_PER_MEM_GB
@@ -255,7 +254,7 @@ def get_irlb_mem_gb_from_matrix_dim(nonzero_entries, features, bcs, pcs):
     return max(h5_constants.MIN_MEM_GB, np.ceil(irlba_mem_gb))
 
 
-def save_pca_csv(
+def save_pca_csv(  # noqa: ANN201
     pca_map: Mapping[int, PCA], matrix: CountMatrix, base_dir: str, library_type: str | None = None
 ):
     save_pca_csv_with_bc_feature(
@@ -263,7 +262,12 @@ def save_pca_csv(
     )
 
 
-def save_pca2_csv(pca_map: Mapping[int, PCA], barcodes, base_dir: str, library_type: str):
+def save_pca2_csv(  # noqa: ANN201
+    pca_map: Mapping[int, PCA],
+    barcodes,  # noqa: ANN001
+    base_dir: str,
+    library_type: str,
+):
     """Used only for saving the results of PCA2 in the batch correction pipeline."""
     for n_components, pca in pca_map.items():
         n_components_dir = os.path.join(
@@ -278,7 +282,7 @@ def save_pca2_csv(pca_map: Mapping[int, PCA], barcodes, base_dir: str, library_t
         analysis_io.save_matrix_csv(matrix_fn, pca.transformed_pca_matrix, matrix_header, barcodes)
 
 
-def save_pca_csv_with_bc_feature(
+def save_pca_csv_with_bc_feature(  # noqa: ANN201
     pca_map: Mapping[int, PCA],
     barcodes: Iterable[bytes],
     features: Iterable[FeatureDef],
@@ -298,7 +302,7 @@ def save_pca_csv_with_bc_feature(
         matrix_fn = os.path.join(n_components_dir, "projection.csv")
         n_columns = pca.transformed_pca_matrix.shape[1]
         assert n_columns <= n_components
-        matrix_header = ["Barcode"] + [f"PC-{i+1}" for i in range(n_columns)]
+        matrix_header = ["Barcode"] + [f"PC-{i + 1}" for i in range(n_columns)]
         analysis_io.save_matrix_csv(matrix_fn, pca.transformed_pca_matrix, matrix_header, barcodes)
 
         # FBPCA presently provides 0-sized entries for the following PCA() member variables.
@@ -336,13 +340,15 @@ def save_pca_csv_with_bc_feature(
             )
 
 
-def save_pca_h5(pca_map: Mapping[int, PCA], fname: str, library_type: str | None = None):
+def save_pca_h5(  # noqa: ANN201
+    pca_map: Mapping[int, PCA], fname: str, library_type: str | None = None
+):
     analysis_io.save_dimension_reduction_h5(
         pca_map, fname, analysis_constants.ANALYSIS_H5_PCA_GROUP, library_type
     )
 
 
-def load_pca_from_h5(filename: str):
+def load_pca_from_h5(filename: str):  # noqa: ANN201
     """Load just the PCA info from an analysis h5."""
     return analysis_io.load_dimension_reduction_from_h5(
         filename, analysis_constants.ANALYSIS_H5_PCA_GROUP, PCA

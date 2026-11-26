@@ -1,9 +1,8 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2016 10X Genomics, Inc. All rights reserved.
 #
 """Utilities for annotated contigs with gene/chain information, defining clonotypes and more."""
 
+# pylint: disable=too-many-instance-attributes,too-many-lines,too-many-locals,too-many-nested-blocks,too-many-public-methods
 from __future__ import annotations
 
 import itertools
@@ -94,17 +93,14 @@ def filter_alignment(
     if tk_stats.robust_divide(alignment.score, max_score) < score_ratio:
         return False
 
-    if cr_cigar.get_max_word_length(alignment) < word_size:
-        return False
-
-    return True
+    return not cr_cigar.get_max_word_length(alignment) < word_size
 
 
-def filter_v_alignment(
+def filter_v_alignment(  # noqa: ANN201
     alignment_result: SSWAlignmentResult,
-    score_ratio,
-    match_score=VDJ_ANNOTATION_MATCH_SCORE,
-    v_overlap_frac=VDJ_ANNOTATION_MIN_V_OVERLAP_FRAC,
+    score_ratio,  # noqa: ANN001
+    match_score=VDJ_ANNOTATION_MATCH_SCORE,  # noqa: ANN001
+    v_overlap_frac=VDJ_ANNOTATION_MIN_V_OVERLAP_FRAC,  # noqa: ANN001
 ):
     """Returns True for a passing alignment and False otherwise.
 
@@ -131,10 +127,7 @@ def filter_v_alignment(
 
     ref_alignment_length = float(alignment.ref_end - alignment.ref_begin + 1)
     min_alignment_length = v_overlap_frac * v_gene_length
-    if ref_alignment_length < min_alignment_length:
-        return False
-
-    return True
+    return not ref_alignment_length < min_alignment_length
 
 
 def collect_annotations(
@@ -149,10 +142,12 @@ def collect_annotations(
     for the alignments that passed filter_func.
 
     Args:
-        seq (bytes): the sequence to align.
+        aligner (SSWMultiAligner): aligner used to compute alignments of seq against its references.
         ref_seq (bytes): the sequence used to create the returned Annotation objects.
             ref_seq and seq will often be the same but seq could be a partially
             masked version of ref_seq. The two must have the same length.
+        seq (bytes): the sequence to align.
+        filter_func: callable that returns True for alignment results that should be kept.
 
     Returns:
         list: Annotation objects.
@@ -275,7 +270,7 @@ def search_cdr3_signature(
     return (None, flag)
 
 
-def search_cdr3_signature_no_vj(seq, v_region=None, j_region=None):
+def search_cdr3_signature_no_vj(seq, v_region=None, j_region=None):  # noqa: ANN001, ANN201
     """Search the CDR3 signature in a sequence without guides from annotations.
 
     This could lead to more false positive signature hits than the guided version.
@@ -319,20 +314,18 @@ def search_cdr3_signature_no_vj(seq, v_region=None, j_region=None):
                         cys_pos = frame + cys_idx * 3
                         # Make sure the C of the CDR3 is inside the V
                         if not v_region or (
-                            cys_pos >= v_region.contig_match_start
-                            and cys_pos < v_region.contig_match_end
+                            v_region.contig_match_start <= cys_pos < v_region.contig_match_end
                         ):
                             break
                     elif chr(amino_acids[idx]) in STOP_CODONS:
                         # TODO: I don't think this can actually happen.
                         break
 
-                if cys_idx:
-                    if fgxg_pos - cys_pos < VDJ_MAX_CDR3_LEN:
-                        # include the start of the FGXG
-                        cdr3_seq = seq[cys_pos : (fgxg_pos + 3)]
-                        cdr3_aas = amino_acids[cys_idx : (fgxg_idx + 1)]
-                        return (cdr3_seq, cdr3_aas, cys_pos, fgxg_pos)
+                if cys_idx and fgxg_pos - cys_pos < VDJ_MAX_CDR3_LEN:
+                    # include the start of the FGXG
+                    cdr3_seq = seq[cys_pos : (fgxg_pos + 3)]
+                    cdr3_aas = amino_acids[cys_idx : (fgxg_idx + 1)]
+                    return (cdr3_seq, cdr3_aas, cys_pos, fgxg_pos)
     return None
 
 
@@ -353,6 +346,8 @@ def _bytes_or_none(maybe_str: bytes | str | None) -> bytes | None:
 
 
 class AnnotatedContigDict(TypedDict):
+    """JSON-serializable representation of an AnnotatedContig."""
+
     barcode: bytes | str | None
     contig_name: Any
     sequence: str
@@ -395,34 +390,38 @@ class AnnotatedContig:
         "unannotated_intervals",
     ]
 
-    def __init__(
+    def __init__(  # noqa: ANN204, PLR0913, PLR0917
         self,
-        name,
+        name,  # noqa: ANN001
         sequence: bytes,
-        annotations: list[Annotation] = [],
-        primer_annotations: list[Annotation] = [],
+        annotations: list[Annotation] | None = None,
+        primer_annotations: list[Annotation] | None = None,
         barcode: bytes | None = None,
         is_cell: bool | None = None,
-        clonotype=None,
+        clonotype=None,  # noqa: ANN001
         read_count: int | None = None,
         umi_count: int | None = None,
-        unannotated_intervals=[],
+        unannotated_intervals=None,  # noqa: ANN001
         filtered: bool = True,
-        info_dict={},
-        quals=None,
-        high_confidence=False,
+        info_dict=None,  # noqa: ANN001
+        quals=None,  # noqa: ANN001
+        high_confidence=False,  # noqa: ANN001
     ):
         """The info_dict can contain additional features that are not included in the objects features."""
         self.contig_name = name
         self.sequence: bytes = sequence.upper()
         self.quals = quals
-        self.annotations: list[Annotation] = annotations
-        self.primer_annotations: list[Annotation] = primer_annotations
+        self.annotations: list[Annotation] = annotations if annotations is not None else []
+        self.primer_annotations: list[Annotation] = (
+            primer_annotations if primer_annotations is not None else []
+        )
         self.barcode: bytes | None = barcode
         self.clonotype = clonotype
         self.read_count: int | None = read_count
         self.umi_count: int | None = umi_count
-        self.unannotated_intervals = unannotated_intervals
+        self.unannotated_intervals = (
+            unannotated_intervals if unannotated_intervals is not None else []
+        )
         # True if contig was selected for downstream analysis
         self.filtered: bool = filtered
         self.cdr3_start: int | None = None
@@ -437,13 +436,13 @@ class AnnotatedContig:
         self.frame = None
         self.aa_sequence: bytes | None = None
         self.productive = None
-        self.info_dict = info_dict
+        self.info_dict = info_dict if info_dict is not None else {}
         # The cell-barcode was called as a cell
         self.is_cell: bool | None = is_cell
         self.high_confidence = high_confidence
 
     @classmethod
-    def from_dict(
+    def from_dict(  # noqa: ANN206
         cls,
         annotation_dict: AnnotatedContigDict,
         reference: vdj_reference.VdjReference,
@@ -513,11 +512,12 @@ class AnnotatedContig:
             high_confidence=self.high_confidence,
         )
 
-    def hits(self):
+    def hits(self):  # noqa: ANN201
         """Iterator over the annotations of the contig."""
         return iter(self.annotations)
 
     def get_region_hits(self, region_types: Sequence[str]) -> list[Annotation]:
+        """Return the annotations whose region type is in region_types."""
         for annotation in self.annotations:
             assert isinstance(annotation.feature.region_type, bytes)
         for r in region_types:
@@ -528,7 +528,7 @@ class AnnotatedContig:
             if annotation.feature.region_type.decode() in region_types
         ]
 
-    def get_single_chain(self):
+    def get_single_chain(self):  # noqa: ANN201
         """Returns 'Multi' if ambiguous."""
         chains = self.contig_chains()
         if len(chains) == 0:
@@ -538,7 +538,7 @@ class AnnotatedContig:
         else:
             return b"Multi"
 
-    def get_single_gene_display_name(self, region_types):
+    def get_single_gene_display_name(self, region_types):  # noqa: ANN001, ANN201
         """Returns first if ambiguous."""
         for r in region_types:
             assert isinstance(r, str)
@@ -548,22 +548,22 @@ class AnnotatedContig:
         else:
             return ensure_str(hits[0].feature.display_name)
 
-    def is_single_chain(self):
+    def is_single_chain(self):  # noqa: ANN201
         return len(self.contig_chains()) == 1
 
     def contig_chains(self) -> set[bytes]:
         return {annotation.feature.chain for annotation in self.annotations}
 
-    def has_cdr(self):
-        return not self.cdr3_seq is None and len(self.cdr3_seq) > 0
+    def has_cdr(self):  # noqa: ANN201
+        return self.cdr3_seq is not None and len(self.cdr3_seq) > 0
 
-    def get_cdr_seq(self):
+    def get_cdr_seq(self):  # noqa: ANN201
         """DNA sequence of CDR3."""
         if self.has_cdr():
             return self.cdr3_seq
         return None
 
-    def get_cdr_aa_seq(self):
+    def get_cdr_aa_seq(self):  # noqa: ANN201
         """Amino acid sequence of CDR3."""
         if self.has_cdr():
             return self.cdr3
@@ -586,7 +586,8 @@ class AnnotatedContig:
         cdr_seq = chain + b"_" + seq
         return (chain, cdr_seq)
 
-    def has_full_length_vj_hit(self):
+    def has_full_length_vj_hit(self):  # noqa: ANN201
+        """Return whether the contig has both a full-length V hit and a full-length J hit."""
         has_full_len_v_hit = any(
             ensure_str(annotation.feature.region_type) in VDJ_V_FEATURE_TYPES
             for annotation in self.annotations
@@ -600,14 +601,15 @@ class AnnotatedContig:
         )
         return has_full_len_v_hit and has_full_len_j_hit
 
-    def spans_v_start(self):
+    def spans_v_start(self):  # noqa: ANN201
         return any(
             ensure_str(annotation.feature.region_type) in VDJ_V_FEATURE_TYPES
             and annotation.annotation_match_start == 0
             for annotation in self.annotations
         )
 
-    def get_vj_quals(self):
+    def get_vj_quals(self):  # noqa: ANN201
+        """Return base quality scores spanning the first full V hit through the first full J hit."""
         if self.quals is None:
             return None
         v_regions = [
@@ -638,12 +640,12 @@ class AnnotatedContig:
         )
         return quals
 
-    def get_quals(self):
-        if not self.quals is None:
+    def get_quals(self):  # noqa: ANN201
+        if self.quals is not None:
             return np.array([ord(q) - VDJ_QUAL_OFFSET for q in self.quals])
         return None
 
-    def get_concat_reference_sequence(self):
+    def get_concat_reference_sequence(self):  # noqa: ANN201
         """Return a concatenated reference sequence.
 
         Return value:
@@ -668,7 +670,7 @@ class AnnotatedContig:
 
         return (seqs, ordered_annos)
 
-    def _get_masked_annotations(
+    def _get_masked_annotations(  # noqa: ANN202
         self,
         feature_types: Iterable[str],
         ssw_multi_aligners: Iterable[SSWMultiAligner],
@@ -681,10 +683,10 @@ class AnnotatedContig:
         # V, J, C will be annotated in that order. Skip UTRs and Ds, these will be handled
         # conditionally on the V, J, C annotations.
         for region_type, aligner, align_filter in zip(
-            feature_types, ssw_multi_aligners, ssw_filter_funcs
+            feature_types, ssw_multi_aligners, ssw_filter_funcs, strict=False
         ):
             assert isinstance(region_type, str)
-            if not region_type in VDJ_V_FEATURE_TYPES + VDJ_J_FEATURE_TYPES + VDJ_C_FEATURE_TYPES:
+            if region_type not in VDJ_V_FEATURE_TYPES + VDJ_J_FEATURE_TYPES + VDJ_C_FEATURE_TYPES:
                 continue
 
             # Align against the masked sequence, but create Annotation objects that track the
@@ -712,7 +714,7 @@ class AnnotatedContig:
                 )
         return masked_annotations, vj_hits
 
-    def annotate_features(
+    def annotate_features(  # noqa: ANN201
         self,
         feature_types: Sequence[str],
         ssw_multi_aligners: Sequence[SSWMultiAligner],
@@ -782,7 +784,7 @@ class AnnotatedContig:
 
         return masked_annotations
 
-    def _annotation_from_alignment(
+    def _annotation_from_alignment(  # noqa: ANN202
         self,
         alignment_result: SSWAlignmentResult,
         alignment_filter: Callable[[SSWAlignmentResult], bool],
@@ -822,20 +824,19 @@ class AnnotatedContig:
         """
         alignment_results = ssw_multi_aligner.align(self.sequence)
 
-        annotations: list[Annotation] = []
-
-        for alignment_result in alignment_results:
-            if (
-                annotation := self._annotation_from_alignment(alignment_result, alignment_filter)
-            ) is not None:
-                annotations.append(annotation)
+        annotations = [
+            annotation
+            for alignment_result in alignment_results
+            if (annotation := self._annotation_from_alignment(alignment_result, alignment_filter))
+            is not None
+        ]
 
         # Take top scoring hit for each region type
         top_annotations: list[Annotation] = []
 
-        if top_annotations:
+        if annotations:
 
-            def _by_region(x: Annotation):
+            def _by_region(x: Annotation):  # noqa: ANN202
                 return x.feature.region_type
 
             for _, group in itertools.groupby(sorted(annotations, key=_by_region), _by_region):
@@ -843,7 +844,7 @@ class AnnotatedContig:
 
         return top_annotations
 
-    def get_unannotated_intervals(self):
+    def get_unannotated_intervals(self):  # noqa: ANN201
         """Return a list of Annotation objects corresponding to unannotated regions on the contig."""
         unannotated_intervals = []
         annotation_indicator = np.zeros(len(self.sequence))
@@ -878,7 +879,7 @@ class AnnotatedContig:
 
         return unannotated_intervals
 
-    def get_annotations_bed(self):
+    def get_annotations_bed(self):  # noqa: ANN201
         """Convert this contig's annotations to a list of BED entries.
 
         Yields:
@@ -895,7 +896,8 @@ class AnnotatedContig:
                     ]
                 )
 
-    def annotate_cdr3(self):
+    def annotate_cdr3(self):  # noqa: ANN201, PLR0912, PLR0915
+        """Detect the CDR3 region from the V and J region hits and set the cdr3* attributes."""
         v_regions = self.get_region_hits(VDJ_V_FEATURE_TYPES)
         j_regions = self.get_region_hits(VDJ_J_FEATURE_TYPES)
 
@@ -928,7 +930,7 @@ class AnnotatedContig:
                 # Full V and V begins with a start codon (because it's an L-REGION+V-REGION).
                 # Force the frame to 0.
                 # Search for a CDR3 in frame 0.
-                (cdr_pos, flag) = search_cdr3_signature(v_region, j_region, 0)
+                cdr_pos, flag = search_cdr3_signature(v_region, j_region, 0)
                 flags.append(flag)
                 flags.append("FULL_V_HAS_START")
                 self.start_codon_pos = v_start
@@ -944,7 +946,7 @@ class AnnotatedContig:
                         and (i + 3) <= len(seq)
                         and ensure_str(seq[i : (i + 3)]) in START_CODONS
                     ):
-                        (cdr_pos, flag) = search_cdr3_signature(v_region, j_region, 0)
+                        cdr_pos, flag = search_cdr3_signature(v_region, j_region, 0)
                         self.start_codon_pos = i
                         flags.append(flag)
                         flags.append("FULL_V_ALT_START")
@@ -956,7 +958,7 @@ class AnnotatedContig:
                 # Look for a CDR3 sequence in all frames
 
                 for frame in [0, 1, 2]:
-                    ((cdr_pos), flag) = search_cdr3_signature(v_region, j_region, frame)
+                    (cdr_pos), flag = search_cdr3_signature(v_region, j_region, frame)
 
                     if cdr_pos:
                         flags.append(flag)
@@ -989,8 +991,8 @@ class AnnotatedContig:
 
             if v_region is not None:
                 res = search_cdr3_signature_no_vj(self.sequence, v_region, j_region)
-                if not res is None:
-                    (cdr3_seq, cdr3_aas, cys_pos, fgxg_pos) = res
+                if res is not None:
+                    cdr3_seq, cdr3_aas, cys_pos, fgxg_pos = res
                     self.cdr3 = cdr3_aas
                     self.cdr3_seq = cdr3_seq
                     self.cdr3_start = cys_pos
@@ -1063,10 +1065,10 @@ class AnnotatedContig:
 
         self.cdr3_flag = "|".join([f for f in flags if f])
 
-    def codon(self, i):
+    def codon(self, i):  # noqa: ANN001, ANN201
         return self.sequence[i : (i + 3)] if i + 3 <= len(self.sequence) else b""
 
-    def contains_annotations(self, other_contig):
+    def contains_annotations(self, other_contig):  # noqa: ANN001, ANN201
         """True if this contig contains all the annotations of the other_contig.
 
         We only check the gene_name to test if the two annotations are the same.
@@ -1089,42 +1091,42 @@ class AnnotatedContig:
         # Get sequence from beginning of V to end of J (this will contain D if present)
         start = np.min([v_region.contig_match_start for v_region in v_regions])
         stop = np.max([j_region.contig_match_end for j_region in j_regions])
-        if re.search(self.sequence[start:stop], other_contig.sequence):
-            return True
-        return False
+        return bool(re.search(self.sequence[start:stop], other_contig.sequence))
 
-    def __len__(self):
+    def __len__(self):  # noqa: ANN204
         return len(self.sequence)
 
-    def annotation_str(self):
+    def annotation_str(self):  # noqa: ANN201
+        """Return a semicolon-joined summary of V/D/J/C feature display names, ordered by position."""
         features_to_output = (
             VDJ_V_FEATURE_TYPES + VDJ_J_FEATURE_TYPES + VDJ_C_FEATURE_TYPES + VDJ_D_FEATURE_TYPES
         )
 
-        annotation_strs = []
-        for anno in self.annotations:
-            if ensure_str(anno.feature.region_type) in features_to_output:
-                annotation_strs.append(
-                    (
-                        anno.contig_match_start,
-                        anno.annotation_match_start,
-                        anno.contig_match_end - anno.contig_match_start,
-                        anno.annotation_length,
-                        anno.feature.display_name,
-                    )
-                )
+        annotation_strs = [
+            (
+                anno.contig_match_start,
+                anno.annotation_match_start,
+                anno.contig_match_end - anno.contig_match_start,
+                anno.annotation_length,
+                anno.feature.display_name,
+            )
+            for anno in self.annotations
+            if ensure_str(anno.feature.region_type) in features_to_output
+        ]
         annotation_strs = [f"{x[4]}" for x in sorted(annotation_strs, key=lambda x: x[0])]
         return ";".join(annotation_strs)
 
-    def __str__(self):
+    def __str__(self):  # noqa: ANN204
         annotation_str = ";".join([str(anno) for anno in self.annotations])
         return f"Contig {self.contig_name}: {annotation_str}"
 
-    def __repr__(self):
+    def __repr__(self):  # noqa: ANN204
         return self.to_dict().__repr__()
 
 
 class AnnotationDict(TypedDict):
+    """JSON-serializable representation of an Annotation."""
+
     feature: vdj_reference.VdjAnnotationFeatureDict
     cigar: bytes | None
     annotation_length: int
@@ -1150,7 +1152,7 @@ class Annotation:
         "sequence",
     ]
 
-    def __init__(
+    def __init__(  # noqa: ANN204, PLR0913, PLR0917
         self,
         feature: vdj_reference.VdjAnnotationFeature,
         cigar: bytes | None,
@@ -1160,7 +1162,7 @@ class Annotation:
         annotation_match_end: int,
         contig_match_start: int,
         contig_match_end: int,
-        mismatches,
+        mismatches,  # noqa: ANN001
         contig_seq: bytes | None = None,
     ):
         """Constructor.
@@ -1184,7 +1186,10 @@ class Annotation:
             self.sequence = contig_seq[contig_match_start:contig_match_end].upper()
 
     @classmethod
-    def from_alignment_result(cls, alignment_result: SSWAlignmentResult, sequence: bytes | None):
+    def from_alignment_result(  # noqa: ANN206
+        cls, alignment_result: SSWAlignmentResult, sequence: bytes | None
+    ):
+        """Build an Annotation from an SSW alignment result and the aligned contig sequence."""
         alignment = alignment_result.alignment
         assert alignment is not None
 
@@ -1208,10 +1213,10 @@ class Annotation:
         return annotation
 
     @staticmethod
-    def _inferred_values():
+    def _inferred_values():  # noqa: ANN205
         return ["chain_type", "sequence"]
 
-    def annotate_mismatches(self, contig_sequence, feature_sequence):
+    def annotate_mismatches(self, contig_sequence, feature_sequence):  # noqa: ANN001, ANN201
         """Mark mismatches between the contig and the reference.
 
         Args:
@@ -1232,8 +1237,8 @@ class Annotation:
 
         mismatch_annotation_json_keys = ["region_type", "contig_match_start", "contig_match_end"]
 
-        for length, category in cigar_tuples:
-            length = int(length)
+        for length_raw, category in cigar_tuples:
+            length = int(length_raw)
             all_operations.extend(length * [category])
 
             if category == b"D":
@@ -1243,6 +1248,7 @@ class Annotation:
                     zip(
                         mismatch_annotation_json_keys,
                         [category, start_position, start_position + 1],
+                        strict=False,
                     )
                 )
                 # This is the only case where the length cannot be inferred from the start and end positions
@@ -1254,6 +1260,7 @@ class Annotation:
                         zip(
                             mismatch_annotation_json_keys,
                             [category, start_position, start_position + length],
+                            strict=False,
                         )
                     )
                 )
@@ -1279,6 +1286,7 @@ class Annotation:
                             zip(
                                 mismatch_annotation_json_keys,
                                 ["MISMATCH", contig_position, contig_position + 1],
+                                strict=False,
                             )
                         )
                     )
@@ -1300,6 +1308,7 @@ class Annotation:
         reference: vdj_reference.VdjReference,
         contig_seq: str | bytes | None = None,
     ) -> Annotation:
+        """Build an Annotation from its JSON-serializable dict representation."""
         return cls(
             feature=vdj_reference.convert_dict_to_vdj_feature(
                 annotation_dict["feature"], reference
@@ -1316,42 +1325,43 @@ class Annotation:
         )
 
     def to_dict(self) -> AnnotationDict:
+        """Return a JSON-serializable dict representation of this Annotation."""
         out_dict = {slot: getattr(self, slot) for slot in self.__slots__}
         out_dict["feature"] = vdj_reference.convert_vdj_feature_to_dict(self.feature)
         for val in self._inferred_values():
             out_dict.pop(val, None)
         return out_dict
 
-    def copy(self):
+    def copy(self):  # noqa: ANN201
         return self.from_dict(self.to_dict(), self.sequence)
 
-    def __eq__(self, other):
+    def __eq__(self, other):  # noqa: ANN001, ANN204
         """Two annotations are the same if they have the same sequence.
 
         If the sequence is missing, rely on the annotated gene name.
         """
         if not isinstance(other, self.__class__):
             return False
-        if not self.sequence is None and self.sequence == other.sequence:
+        if self.sequence is not None and self.sequence == other.sequence:
             return True
         return (
             self.feature.gene_name == other.feature.gene_name
             and self.feature.allele_name == other.feature.allele_name
         )
 
-    def __hash__(self):
+    def __hash__(self):  # noqa: ANN204
         """Hash is based on either the sequence or gene name."""
-        if not self.sequence is None:
+        if self.sequence is not None:
             return hash(self.sequence)
         return hash((self.feature.gene_name, self.feature.allele_name))
 
-    def __ne__(self, other):
+    def __ne__(self, other):  # noqa: ANN001, ANN204
         return not self.__eq__(other)
 
-    def __str__(self):
+    def __str__(self):  # noqa: ANN204
         return f"{self.feature.display_name}(cigar:{self.cigar})"
 
-    def __repr__(self):
+    def __repr__(self):  # noqa: ANN204
         return self.to_dict().__repr__()
 
 
@@ -1361,19 +1371,29 @@ class CellContigs:
     (eg. representing a clonotype or all the contigs in a cell)
     """
 
-    def __init__(self, name, contigs: Iterable[AnnotatedContig], info_dict={}):
+    def __init__(  # noqa: ANN204
+        self,
+        name,  # noqa: ANN001
+        contigs: Iterable[AnnotatedContig],
+        info_dict=None,  # noqa: ANN001
+    ):
         self.name = name
         self.chains = list(contigs)
-        self.info_dict = info_dict
+        self.info_dict = info_dict if info_dict is not None else {}
 
     @classmethod
-    def empty(cls, name):
+    def empty(cls, name):  # noqa: ANN001, ANN206
         return cls(name, [], {})
 
-    def contigs(self):
+    def contigs(self):  # noqa: ANN201
         return iter(self.chains)
 
-    def is_paired(self, require_full_len=True, require_productive=True, require_high_conf=True):
+    def is_paired(  # noqa: ANN201
+        self,
+        require_full_len=True,  # noqa: ANN001
+        require_productive=True,  # noqa: ANN001
+        require_high_conf=True,  # noqa: ANN001
+    ):
         """True if this cell has contigs matching some VDJ gene pair."""
         good_pairs: list[set[str]] = [set(p.split("_")) for p in VDJ_GENE_PAIRS]
         chains: set[str] = set()
@@ -1417,11 +1437,11 @@ class CellContigs:
         """True if it has a chain that contains all the annotations of the given other contig.
 
         Args:
-            contig (AnnotatedContig):
+            other_contig: the contig to compare against
         """
         return any(contig.contains_annotations(other_contig) for contig in self.chains)
 
-    def has_exact_vj_hit(self, other_contig):
+    def has_exact_vj_hit(self, other_contig):  # noqa: ANN001, ANN201
         """Returns True if this cell has an exact hit in the other contig.
 
         True if this cell has some contig whose V(D)J region is perfectly
@@ -1430,13 +1450,9 @@ class CellContigs:
         if other_contig is None:
             return False
 
-        for contig in self.chains:
-            if contig.is_exact_vj_hit(other_contig):
-                return True
+        return any(contig.is_exact_vj_hit(other_contig) for contig in self.chains)
 
-        return False
-
-    def to_dict_list(self):
+    def to_dict_list(self):  # noqa: ANN201
         """Return as a list of AnnotatedContig dicts.
 
         Information from this object's info_dict is passed to the contigs.
@@ -1450,25 +1466,30 @@ class CellContigs:
             out_dicts.append(contig_out)
         return out_dicts
 
-    def copy(self):
+    def copy(self):  # noqa: ANN201
         return CellContigs(
             self.name, [contig.copy() for contig in self.chains], dict(self.info_dict)
         )
 
-    def __str__(self):
+    def __str__(self):  # noqa: ANN204
         return "Cell {}:\n{}".format(self.name, "\n".join([str(chain) for chain in self.chains]))
 
-    def __repr__(self):
+    def __repr__(self):  # noqa: ANN204
         return self.to_dict_list().__repr__()
 
 
-def load_contig_list_from_json(json_file, reference_path):
+def load_contig_list_from_json(json_file, reference_path):  # noqa: ANN001, ANN201
     """Returns a list of AnnotatedContig objects from an open json file."""
     reference = vdj_reference.VdjReference(reference_path)
     return [AnnotatedContig.from_dict(x, reference) for x in json.load(json_file)]
 
 
-def load_cell_contigs_from_json(json_file, reference_path, group_key: str, require_high_conf=True):
+def load_cell_contigs_from_json(  # noqa: ANN201
+    json_file,  # noqa: ANN001
+    reference_path,  # noqa: ANN001
+    group_key: str,
+    require_high_conf=True,  # noqa: ANN001
+):
     """Returns a list of CellContig objects based on annotations in a json.
 
     The json is assumed to contain a list of AnnotatedContigs (in dict form).
@@ -1476,7 +1497,10 @@ def load_cell_contigs_from_json(json_file, reference_path, group_key: str, requi
     into a CellContig object.
 
     Args:
+        json_file: open file object containing a JSON list of AnnotatedContigs.
+        reference_path: path to the VDJ reference used to construct the AnnotatedContigs.
         group_key: must be 'barcode' or 'clonotype'
+        require_high_conf: if True, only high-confidence contigs are included in the groups.
     """
     assert group_key in ("barcode", "clonotype")
     with open(json_file) as json_file_obj:
@@ -1484,18 +1508,18 @@ def load_cell_contigs_from_json(json_file, reference_path, group_key: str, requi
 
     cell_contigs = []
 
-    def key_func(x):
+    def key_func(x):  # noqa: ANN001, ANN202
         return getattr(x, group_key)
 
     anno_iter = itertools.groupby(sorted(annotations, key=key_func), key=key_func)
     for clonotype_name, contig_annotations in anno_iter:  # type: tuple[bytes, Any]
-        contigs = []
-        for new_contig in contig_annotations:  # type: AnnotatedContig
-            # Note, for consensus contigs is_cell=None
-            if new_contig.is_cell is not False and (
-                new_contig.high_confidence or not require_high_conf
-            ):
-                contigs.append(new_contig)
+        # Note, for consensus contigs is_cell=None
+        contigs = [
+            new_contig
+            for new_contig in contig_annotations
+            if new_contig.is_cell is not False
+            and (new_contig.high_confidence or not require_high_conf)
+        ]
 
         if len(contigs) > 0:
             cell_contigs.append(CellContigs(clonotype_name, contigs))
@@ -1503,11 +1527,15 @@ def load_cell_contigs_from_json(json_file, reference_path, group_key: str, requi
     return cell_contigs
 
 
-def save_annotation_list_json(out_file, contigs: Iterable[AnnotatedContig]):
+def save_annotation_list_json(out_file, contigs: Iterable[AnnotatedContig]):  # noqa: ANN001, ANN201
     tk_safe_json.dump_numpy((c.to_dict() for c in contigs), out_file, pretty=True)
 
 
-def save_contig_list_csv(csv, contigs: Iterable[AnnotatedContig], write_inferred=True):
+def save_contig_list_csv(  # noqa: ANN201
+    csv,  # noqa: ANN001
+    contigs: Iterable[AnnotatedContig],
+    write_inferred=True,  # noqa: ANN001
+):
     """Write contigs to an open csv file."""
     columns = [
         "barcode",
@@ -1536,7 +1564,7 @@ def save_contig_list_csv(csv, contigs: Iterable[AnnotatedContig], write_inferred
     save_annotation_list_csv(csv, contigs, columns)
 
 
-def save_consensus_list_csv(csv, contigs):
+def save_consensus_list_csv(csv, contigs):  # noqa: ANN001, ANN201
     """Write consensus contigs to an open csv file."""
     columns = [
         "clonotype_id",
@@ -1557,13 +1585,13 @@ def save_consensus_list_csv(csv, contigs):
     save_annotation_list_csv(csv, contigs, columns)
 
 
-def ensure_str_or_none(x):
+def ensure_str_or_none(x):  # noqa: ANN001, ANN201
     if x is None:
         return x
     return ensure_str(x)
 
 
-def save_annotation_list_csv(csv, contigs, columns):
+def save_annotation_list_csv(csv, contigs, columns):  # noqa: ANN001, ANN201
     """Write AnnotatedContigs to an open csv file."""
     col_set = set(columns)
 
@@ -1601,7 +1629,9 @@ def save_annotation_list_csv(csv, contigs, columns):
             vdj_utils.write_csv_row([row[k] for k in columns], csv)
 
 
-def save_clonotype_info_csv(csv: TextIO, consensus_contigs: Iterable[AnnotatedContig]):
+def save_clonotype_info_csv(  # noqa: ANN201
+    csv: TextIO, consensus_contigs: Iterable[AnnotatedContig]
+):
     """Write a CSV containing clonotype info to an open csv file.
 
     Takes a list of AnnotatedContigs corresponding to consensuses.
@@ -1629,7 +1659,7 @@ def save_clonotype_info_csv(csv: TextIO, consensus_contigs: Iterable[AnnotatedCo
 
     # Generate cdr3 annotation strings (for nt and aa), chain:cdr3;chain:cdr3
     # sorted by (chain, cdr3_seq, cdr3_aa)
-    def get_cdr3_list_string(chain_cdr3s):
+    def get_cdr3_list_string(chain_cdr3s):  # noqa: ANN001, ANN202
         cdr3s_nt = []
         cdr3s_aa = []
         for chain, nt, aa in sorted(chain_cdr3s):
@@ -1655,7 +1685,7 @@ def save_clonotype_info_csv(csv: TextIO, consensus_contigs: Iterable[AnnotatedCo
         vdj_utils.write_csv_row([row[k] for k in columns], csv)
 
 
-def get_clonotype_vdj_pair(sequence_ids, clonotype_tuple, vdj_gene_pairs):
+def get_clonotype_vdj_pair(sequence_ids, clonotype_tuple, vdj_gene_pairs):  # noqa: ANN001, ANN201
     """Get the VDJ gene pair associated with the clonotype.
 
     If the gene pair is not in vdj_gene_pairs, it will return None.
@@ -1666,14 +1696,14 @@ def get_clonotype_vdj_pair(sequence_ids, clonotype_tuple, vdj_gene_pairs):
     return vdj_gene_pairs.get(genes, None)
 
 
-def report_clonotypes(
-    reporter,
+def report_clonotypes(  # noqa: ANN201
+    reporter,  # noqa: ANN001
     prefix: str,
-    cell_barcodes,
-    clonotype_ids,
-    sequence_ids,
-    barcode_contigs,
-    bc_clonotype_assignments,
+    cell_barcodes,  # noqa: ANN001
+    clonotype_ids,  # noqa: ANN001
+    sequence_ids,  # noqa: ANN001
+    barcode_contigs,  # noqa: ANN001
+    bc_clonotype_assignments,  # noqa: ANN001
 ):
     """Group barcodes into clonotypes.
 
@@ -1703,8 +1733,8 @@ def report_clonotypes(
     """
     clonotype_counts = np.bincount(bc_clonotype_assignments.values())
 
-    freq_metric = reporter._get_metric_attr("vdj_clonotype_freq", prefix)
-    prop_metric = reporter._get_metric_attr("vdj_clonotype_prop", prefix)
+    freq_metric = reporter.get_metric_attr("vdj_clonotype_freq", prefix)
+    prop_metric = reporter.get_metric_attr("vdj_clonotype_prop", prefix)
 
     # Cells grouped by clonotype assignment. All cells left unassigned will be
     # in the "None" group.
@@ -1716,7 +1746,7 @@ def report_clonotypes(
     grouped_barcodes = sorted(
         ((cl, list(b)) for (cl, b) in grouped_barcodes), key=lambda x: len(x[1]), reverse=True
     )
-    unassigned_metric = reporter._get_metric_attr("vdj_unassigned_clonotype_bc_frac", prefix)
+    unassigned_metric = reporter.get_metric_attr("vdj_unassigned_clonotype_bc_frac", prefix)
 
     observed_barcodes = []
 
@@ -1743,7 +1773,7 @@ def report_clonotypes(
 
             vdj_gene_pair = get_clonotype_vdj_pair(sequence_ids, clonotype_ids[cl], vdj_gene_pairs)
 
-            is_cl_paired = not vdj_gene_pair is None
+            is_cl_paired = vdj_gene_pair is not None
 
             assert prefix in VDJ_CLONOTYPE_TYPES
             clonotype_name = vdj_utils.format_clonotype_id(
@@ -1766,7 +1796,7 @@ def report_clonotypes(
                 for contig in bc.contigs():
                     _, cdr_seq = contig.clonotype_seq()
 
-                    if not cdr_seq in clonotype_chains:
+                    if cdr_seq not in clonotype_chains:
                         continue
 
                     out_contigs[cdr_seq].append(contig.contig_name)
@@ -1795,18 +1825,18 @@ def report_clonotypes(
 
             out_clonotypes[clonotype_name] = out_clonotype
 
-        unassigned_metric.add(len(bc_contig_lists), filter=(cl is None))
+        unassigned_metric.add(len(bc_contig_lists), filter=cl is None)
 
         for gp in reporter.canonical_vdj_gene_pairs:
             # Due to the way we define clonotypes, paired here implies productive.
             # And due to the way we define productive, this also means full length.
-            paired_cls_metric = reporter._get_metric_attr("vdj_paired_clonotype_frac", gp, prefix)
-            bcs_in_paired_cls_metric = reporter._get_metric_attr(
+            paired_cls_metric = reporter.get_metric_attr("vdj_paired_clonotype_frac", gp, prefix)
+            bcs_in_paired_cls_metric = reporter.get_metric_attr(
                 "vdj_paired_clonotype_bc_frac", gp, prefix
             )
 
-            diversity_metric = reporter._get_metric_attr("vdj_clonotype_diversity", gp, prefix)
-            paired_diversity_metric = reporter._get_metric_attr(
+            diversity_metric = reporter.get_metric_attr("vdj_clonotype_diversity", gp, prefix)
+            paired_diversity_metric = reporter.get_metric_attr(
                 "vdj_paired_clonotype_diversity", gp, prefix
             )
 
@@ -1820,7 +1850,7 @@ def report_clonotypes(
                 )
 
                 if gp in (vdj_gene_pair, MULTI_REFS_PREFIX):
-                    num_clonotypes_metric = reporter._get_metric_attr(
+                    num_clonotypes_metric = reporter.get_metric_attr(
                         "vdj_clonotype_count", gp, prefix
                     )
                     num_clonotypes_metric.add(1)
@@ -1832,17 +1862,17 @@ def report_clonotypes(
     # These barcodes have no annotations at all and no clonotype assignments
     remaining_barcodes = cell_barcodes.difference(set(observed_barcodes))
     for gp in reporter.canonical_vdj_gene_pairs:
-        bcs_in_paired_cls_metric = reporter._get_metric_attr(
+        bcs_in_paired_cls_metric = reporter.get_metric_attr(
             "vdj_paired_clonotype_bc_frac", gp, prefix
         )
         bcs_in_paired_cls_metric.add(len(remaining_barcodes), filter=False)
     unassigned_metric.add(len(remaining_barcodes), filter=True)
 
-    metric = reporter._get_metric_attr("cdrs_per_bc_histogram", prefix)
+    metric = reporter.get_metric_attr("cdrs_per_bc_histogram", prefix)
     metric.add_many(np.array([len(clonotype_ids[c]) for c in bc_clonotype_assignments.values()]))
     metric.add_many(np.zeros((len(remaining_barcodes),), dtype=int))
 
-    metric = reporter._get_metric_attr("major_clonotype_bc_frac", prefix)
+    metric = reporter.get_metric_attr("major_clonotype_bc_frac", prefix)
     if len(clonotype_counts) > 0:
         metric.set_value(np.max(clonotype_counts), len(cell_barcodes))
     else:
@@ -1851,7 +1881,7 @@ def report_clonotypes(
     return out_clonotypes
 
 
-def label_contigs_with_consensus(clonotypes, contigs, prefix):
+def label_contigs_with_consensus(clonotypes, contigs, prefix):  # noqa: ANN001, ANN201
     """Adds clonotype and consensus info to a list of AnnotatedContig objects.
 
     Args:
@@ -1864,7 +1894,7 @@ def label_contigs_with_consensus(clonotypes, contigs, prefix):
 
     bc_assignments = {}
     # iterate over clonotypes
-    for _, clonotype_info in clonotypes.items():
+    for clonotype_info in clonotypes.values():
         # keep track of barcode to clonotype assignments.
         for bc in clonotype_info["barcodes"]:
             bc_assignments[bc] = clonotype_info["clonotype_id"]

@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
 """Differential expression analysis for single-cell RNA-seq."""
@@ -47,7 +45,6 @@ def compute_sseq_params(
     Returns:
       A dictionary containing the sSeq parameters and some diagnostic info.
     """
-    # pylint: disable=invalid-name
     if not x.has_sorted_indices:
         x = x.sorted_indices()
     return compute_sseq_params_o3(x, zeta_quantile)
@@ -82,7 +79,7 @@ def get_local_sseq_params_from_presubset_matrix(
     return compute_sseq_params(matrix_groups), new_group_a, new_group_b, matrix_groups
 
 
-def adjust_pvalue_bh(p: np.ndarray[tuple[int], np.dtype[np.float64]]):
+def adjust_pvalue_bh(p: np.ndarray[tuple[int], np.dtype[np.float64]]):  # noqa: ANN201
     """Multiple testing correction of p-values using the Benjamini-Hochberg procedure."""
     descending: np.ndarray[tuple[int], np.dtype[np.intp]] = np.argsort(p)[::-1]
     # q = p * N / k where p = p-value, N = # tests, k = p-value rank
@@ -121,7 +118,7 @@ def sseq_differential_expression(
         x = x.sorted_indices()
     diff_exp_results = sseq_differential_expression_o3(
         x, cond_a, cond_b, sseq_params, big_count, threads=threads
-    )  # pylint: disable=invalid-name
+    )
     de_result = pd.DataFrame(
         {
             "tested": sseq_params["use_g"],
@@ -178,14 +175,14 @@ def run_differential_expression(
     return DifferentialExpression(all_de_results)
 
 
-def save_differential_expression_csv(
+def save_differential_expression_csv(  # noqa: ANN201
     clustering_key: str | None,
-    de: DifferentialExpression,  # pylint: disable=invalid-name
+    de: DifferentialExpression,
     matrix: CountMatrix,
     base_dir: str,
-    cluster_names=None,
+    cluster_names=None,  # noqa: ANN001
     file_name: str = "differential_expression",
-    cell_types=None,
+    cell_types=None,  # noqa: ANN001
 ):
     """Write diffexp results to CSV."""
     out_dir = base_dir
@@ -206,9 +203,9 @@ def save_differential_expression_csv(
             ]
         elif cluster_names is None:
             diff_expression_header += [
-                f"Cluster {i+1} Mean Counts",
-                f"Cluster {i+1} Log2 fold change",
-                f"Cluster {i+1} Adjusted p value",
+                f"Cluster {i + 1} Mean Counts",
+                f"Cluster {i + 1} Log2 fold change",
+                f"Cluster {i + 1} Adjusted p value",
             ]
         else:
             diff_expression_header += [
@@ -226,7 +223,7 @@ def save_differential_expression_csv(
 def save_differential_expression_csv_from_features(
     clustering_key: str,
     de: DifferentialExpression,
-    diff_expression_prefixes,
+    diff_expression_prefixes,  # noqa: ANN001
     base_dir: str,
 ) -> None:
     """Write diffexp results to CSV."""
@@ -239,9 +236,9 @@ def save_differential_expression_csv_from_features(
     n_clusters = de.data.shape[1] // 3
     for i in range(n_clusters):
         diff_expression_header += [
-            f"Cluster {i+1} Mean Counts",
-            f"Cluster {i+1} Log2 fold change",
-            f"Cluster {i+1} Adjusted p value",
+            f"Cluster {i + 1} Mean Counts",
+            f"Cluster {i + 1} Log2 fold change",
+            f"Cluster {i + 1} Adjusted p value",
         ]
 
     analysis_io.save_matrix_csv(
@@ -249,9 +246,8 @@ def save_differential_expression_csv_from_features(
     )
 
 
-def save_differential_expression_h5(f, clustering_key, de):
+def save_differential_expression_h5(f, clustering_key, de):  # noqa: ANN001, ANN201
     """Write diffexp results to H5File `f`."""
-    # pylint: disable=invalid-name
     group = f.create_group(f.root, analysis_constants.ANALYSIS_H5_DIFFERENTIAL_EXPRESSION_GROUP)
 
     analysis_io.save_h5(f, group, clustering_key, de)

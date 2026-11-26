@@ -1,9 +1,8 @@
 //! Martian stage PARSE_AGGR_CSV
-#![expect(missing_docs)]
 
 use crate::errors::{FieldResolutionErrors, ParseAggrCsvErrors};
 use anyhow::{Context, Result, bail};
-use cr_types::csv_parser::CsvParser;
+use cr_types::CsvParser;
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, MartianType, make_mro};
@@ -129,8 +128,8 @@ fn process_multi_libraries(
             })
             .join("\n");
         bail!(
-            "The multi outs folders supplied as inputs to aggr contain an inconsistent set of \
-            libraries:\n{desc}\n\nIn order to aggr multi outs, we require that all the individual \
+            "The outs folders supplied as inputs to aggr contain an inconsistent set of \
+            libraries:\n{desc}\n\nIn order to aggr these outs, we require that all the individual \
             inputs contains the same set of library types. If you would like to aggr just one \
             library type, you can supply the `molecule_info` (for count) or the `vdj_contig_info` \
             (for vdj)"
@@ -578,7 +577,7 @@ fn detect_pipe_case<T: AsRef<str>>(
                     VdjParser::known_csv_field_names(),
                 ),
                 (
-                    "multi",
+                    "count --config",
                     "output folder",
                     MultiParser::known_csv_field_names(),
                 ),
@@ -657,7 +656,7 @@ pub struct ParseAggrCsvStageOutputs {
     disable_vdj_aggr: bool,
 }
 
-// This is our stage struct
+/// Martian stage PARSE_AGGR_CSV
 pub struct ParseAggrCsv;
 
 fn handle_deprecated_headers(csv: &Path) -> Result<()> {
@@ -680,7 +679,7 @@ fn handle_deprecated_headers(csv: &Path) -> Result<()> {
     Ok(())
 }
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for ParseAggrCsv {
     type StageInputs = ParseAggrCsvStageInputs;
     type StageOutputs = ParseAggrCsvStageOutputs;

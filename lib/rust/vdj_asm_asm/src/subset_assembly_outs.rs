@@ -1,36 +1,35 @@
-//! SubsetAssemblyOuts stage code
-#![expect(missing_docs)]
+//! Martian stage SUBSET_ASSEMBLY_OUTS
 
 use crate::BarcodeDataBriefFile;
 use crate::assembly::BarcodeDataFile;
 use crate::assembly_types::UmiSummaryRow;
 use anyhow::Result;
-use barcode::whitelist::BarcodeId;
-use cr_types::chemistry::{ChemistryDefs, ChemistryDefsExt};
-use cr_types::{BarcodeMultiplexingType, Fingerprint, FingerprintFile, ReadLevel};
+use barcode::BarcodeId;
+use cr_lib::map_multiplexing_seq_to_id;
+use cr_types::{BarcodeMultiplexingType, ChemistryDef};
+use io::hard_link_martianfile;
 use itertools::Itertools;
-use martian::prelude::*;
+use martian::{MartianMain, MartianRover};
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::{Json, JsonFile, JsonFormat};
 use martian_filetypes::tabular_file::TsvFile;
 use martian_filetypes::{FileTypeRead, FileTypeWrite, LazyFileTypeIO, LazyWrite};
 use metric::{Histogram, SimpleHistogram, TxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use vdj_ann::annotate::ContigAnnotation;
-use vdj_filter_barcodes::filter_barcode_level::map_multiplexing_seq_to_id;
+use vdj_ann::ContigAnnotation;
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+#[expect(missing_docs)]
 pub struct SubsetAssemblyOutsStageInputs {
     pub per_sample: bool,
     pub multiplexing_method: Option<BarcodeMultiplexingType>,
-    pub vdj_chemistry_def: ChemistryDefs,
-    pub sample_fingerprint: Option<FingerprintFile>,
+    pub vdj_chemistry_def: ChemistryDef,
+    pub sample_barcode_ids: Option<TxHashSet<String>>,
     pub contig_annotations: Option<JsonFile<Vec<ContigAnnotation>>>,
     pub merged_annotations: Option<JsonFile<Vec<ContigAnnotation>>>,
     pub total_read_pairs: i64,
     pub corrected_barcode_counts: JsonFile<SimpleHistogram<String>>,
-    pub umi_summary: TsvFile<UmiSummaryRow>,
+    pub umi_summary: Option<TsvFile<UmiSummaryRow>>,
     pub barcode_brief: BarcodeDataBriefFile,
     pub barcode_full: BarcodeDataFile,
 }
@@ -40,38 +39,37 @@ pub struct SubsetAssemblyOutsStageOutputs {
     pub contig_annotations: JsonFile<Vec<ContigAnnotation>>,
     pub total_read_pairs: Option<i64>,
     pub corrected_barcode_counts: Option<JsonFile<SimpleHistogram<String>>>,
-    pub umi_summary: TsvFile<UmiSummaryRow>,
+    pub umi_summary: Option<TsvFile<UmiSummaryRow>>,
     pub barcode_brief: BarcodeDataBriefFile,
     pub barcode_full: BarcodeDataFile,
 }
 
+/// Martian stage SUBSET_ASSEMBLY_OUTS
 pub struct SubsetAssemblyOuts;
 
+/// Return the barcodes of the specified sample barcode IDs.
 fn get_valid_barcodes_read_level_multiplexing(
-    vdj_chemistry_def: &ChemistryDefs,
-    fingerprints: &[Fingerprint],
+    vdj_chemistry_def: &ChemistryDef,
+    sample_barcode_ids: &TxHashSet<BarcodeId>,
     contig_annotations: &JsonFile<Vec<ContigAnnotation>>,
-) -> TxHashSet<String> {
-    let overhang_read_component = vdj_chemistry_def.overhang_read_barcode().unwrap();
-    let overhang_range = overhang_read_component.offset()
-        ..overhang_read_component.offset() + overhang_read_component.length();
-    let overhang_seq_to_id = overhang_read_component.build_seq_to_id_map().unwrap();
-    let valid_overhang_ids: HashSet<BarcodeId> = fingerprints
-        .iter()
-        .flat_map(Fingerprint::tag_names)
-        .map(|tag_name| BarcodeId::pack(tag_name))
-        .collect();
-    let mut valid_bcs = TxHashSet::default();
-    let contig_reader = contig_annotations.lazy_reader().unwrap();
-    for ann in contig_reader {
-        let ann: ContigAnnotation = ann.unwrap();
-        let this_overhang =
-            map_multiplexing_seq_to_id(&ann.barcode, &overhang_seq_to_id, &overhang_range);
-        if valid_overhang_ids.contains(&this_overhang) {
-            valid_bcs.insert(ann.barcode.clone());
-        }
-    }
-    valid_bcs
+) -> Result<TxHashSet<String>> {
+    let sample_barcode_range = vdj_chemistry_def.sample_barcode_range();
+    let sample_barcode_seq_to_id = vdj_chemistry_def
+        .sample_barcode()
+        .unwrap()
+        .build_seq_to_id_map()?;
+
+    contig_annotations
+        .lazy_reader()?
+        .map_ok(|x| x.barcode)
+        .filter_ok(|barcode| {
+            sample_barcode_ids.contains(&map_multiplexing_seq_to_id(
+                barcode,
+                &sample_barcode_seq_to_id,
+                &sample_barcode_range,
+            ))
+        })
+        .try_collect()
 }
 
 /// Return barcodes declared a cell by both the VDJ assembler and Gene Expression
@@ -82,13 +80,14 @@ fn get_valid_barcodes_cell_level_multiplexing(
         .lazy_reader()?
         .filter_ok(|x| x.is_asm_cell.unwrap_or(false) && x.is_gex_cell.unwrap_or(false))
         .map_ok(|x| x.barcode)
-        .collect()
+        .try_collect()
 }
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for SubsetAssemblyOuts {
     type StageInputs = SubsetAssemblyOutsStageInputs;
     type StageOutputs = SubsetAssemblyOutsStageOutputs;
+
     fn main(&self, args: Self::StageInputs, rover: MartianRover) -> Result<Self::StageOutputs> {
         let annot = match (args.contig_annotations, args.merged_annotations) {
             (Some(annot), None) => annot,
@@ -97,34 +96,44 @@ impl MartianMain for SubsetAssemblyOuts {
             (Some(_), Some(_)) => unreachable!(),
         };
 
-        if !args.per_sample || args.multiplexing_method.is_none() {
+        let (true, Some(multiplexing_method)) = (args.per_sample, args.multiplexing_method) else {
             return Ok(SubsetAssemblyOutsStageOutputs {
-                contig_annotations: annot,
+                contig_annotations: hard_link_martianfile(annot, &rover)?,
                 total_read_pairs: Some(args.total_read_pairs),
-                corrected_barcode_counts: Some(args.corrected_barcode_counts),
-                umi_summary: args.umi_summary,
-                barcode_brief: args.barcode_brief,
-                barcode_full: args.barcode_full,
+                corrected_barcode_counts: Some(hard_link_martianfile(
+                    args.corrected_barcode_counts,
+                    &rover,
+                )?),
+                umi_summary: args
+                    .umi_summary
+                    .map(|f| hard_link_martianfile(f, &rover))
+                    .transpose()?,
+                barcode_brief: hard_link_martianfile(args.barcode_brief, &rover)?,
+                barcode_full: hard_link_martianfile(args.barcode_full, &rover)?,
             });
-        }
+        };
 
-        let (is_read_level_multiplexed, valid_bcs) = match args.multiplexing_method.unwrap() {
-            BarcodeMultiplexingType::ReadLevel(ReadLevel::OH) => (
-                true,
+        let is_read_level_multiplexed = match multiplexing_method {
+            BarcodeMultiplexingType::CellLevel(_) => false,
+            BarcodeMultiplexingType::ReadLevel(_) => true,
+        };
+
+        let valid_bcs = match multiplexing_method {
+            BarcodeMultiplexingType::ReadLevel(_) => {
+                let sample_barcode_ids = args
+                    .sample_barcode_ids
+                    .unwrap()
+                    .into_iter()
+                    .map(|x| BarcodeId::pack(&x))
+                    .collect();
                 get_valid_barcodes_read_level_multiplexing(
                     &args.vdj_chemistry_def,
-                    &args.sample_fingerprint.unwrap().read()?,
+                    &sample_barcode_ids,
                     &annot,
-                ),
-            ),
+                )?
+            }
             BarcodeMultiplexingType::CellLevel(_) => {
-                (false, get_valid_barcodes_cell_level_multiplexing(&annot)?)
-            }
-            BarcodeMultiplexingType::ReadLevel(ReadLevel::RTL) => {
-                panic!("Unsupported multiplexing method!")
-            }
-            BarcodeMultiplexingType::ReadLevel(ReadLevel::CMX) => {
-                panic!("Unsupported multiplexing method!")
+                get_valid_barcodes_cell_level_multiplexing(&annot)?
             }
         };
 
@@ -171,16 +180,22 @@ impl MartianMain for SubsetAssemblyOuts {
             rover.make_path("corrected_barcode_counts");
         corrected_barcode_counts_file.write(&bc_counts_corrected)?;
 
-        // subset umi_summary.tsv
-        let umi_summary_file: TsvFile<UmiSummaryRow> = rover.make_path("umi_summary");
-        let mut umi_summary_writer = umi_summary_file.lazy_writer()?;
-        for row in args.umi_summary.lazy_reader()? {
-            let row = row?;
-            if valid_bcs.contains(&row.barcode) {
-                umi_summary_writer.write_item(&row)?;
-            }
-        }
-        umi_summary_writer.finish()?;
+        // subset umi_summary.tsv (only present for non-CS runs)
+        let umi_summary_file: Option<TsvFile<UmiSummaryRow>> =
+            if let Some(umi_summary) = args.umi_summary {
+                let f: TsvFile<UmiSummaryRow> = rover.make_path("umi_summary");
+                let mut umi_summary_writer = f.lazy_writer()?;
+                for row in umi_summary.lazy_reader()? {
+                    let row = row?;
+                    if valid_bcs.contains(&row.barcode) {
+                        umi_summary_writer.write_item(&row)?;
+                    }
+                }
+                umi_summary_writer.finish()?;
+                Some(f)
+            } else {
+                None
+            };
 
         Ok(SubsetAssemblyOutsStageOutputs {
             contig_annotations: contig_ann_json_file,

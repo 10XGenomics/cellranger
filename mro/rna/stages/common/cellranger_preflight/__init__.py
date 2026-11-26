@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 #
+"""Preflight checks for the cellranger count pipelines."""
 
 from __future__ import annotations
 
@@ -33,13 +32,13 @@ stage CELLRANGER_PREFLIGHT(
     in  string           targeting_method,
     src py               "stages/common/cellranger_preflight",
 ) using (
-    mem_gb   = 8,
+    mem_gb   = 5,
     volatile = strict,
 )
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """CELLRANGER_PREFLIGHT stage inputs."""
 
     full_check: bool
@@ -55,19 +54,20 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     targeting_method: str
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """CELLRANGER_PREFLIGHT stage outputs."""
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """CELLRANGER_PREFLIGHT chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """CELLRANGER_PREFLIGHT chunk outputs."""
 
 
-def run_preflight_checks(args: ChunkInputs):
+def run_preflight_checks(args: ChunkInputs):  # noqa: ANN201
+    """Run sample, reference, and common input validation checks before pipeline execution."""
     cr_preflight.check_os()
 
     sdefs = [SampleDef.from_dict(sdef) for sdef in args.sample_def]
@@ -96,7 +96,7 @@ def run_preflight_checks(args: ChunkInputs):
     )
 
 
-def main(args: ChunkInputs, _outs: ChunkOutputs):
+def main(args: ChunkInputs, _outs: ChunkOutputs):  # noqa: ANN201
     try:
         run_preflight_checks(args)
     except (

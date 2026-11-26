@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import martian
 
+from cellranger.websummary.deprecation import deprecation_alarm
 from websummary import summarize
 
 if TYPE_CHECKING:
@@ -27,7 +28,7 @@ stage BUILD_COMBINED_WEB_SUMMARY(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """BUILD_COMBINED_WEB_SUMMARY stage inputs."""
 
     vdj_t_data: mro_filetypes.json | None
@@ -37,7 +38,7 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     antigen_data: mro_filetypes.json | None
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """BUILD_COMBINED_WEB_SUMMARY stage outputs."""
 
     web_summary: mro_filetypes.html
@@ -58,7 +59,7 @@ VDJ_T_GD_TAB_KEY = "vdj_t_gd_tab"
 VDJ_B_TAB_KEY = "vdj_b_tab"
 
 
-def main(args: StageInputs, outs: StageOutputs):
+def main(args: StageInputs, outs: StageOutputs):  # noqa: ANN201
     inner_data = {}
     if args.count_data is not None:
         with open(args.count_data) as f:
@@ -81,6 +82,12 @@ def main(args: StageInputs, outs: StageOutputs):
         with open(args.antigen_data) as f:
             antigen_data = json.load(f)
         inner_data[ANTIGEN_TAB_KEY] = antigen_data
+
+    # Banner at the top of the aggr web summary. The key is created here because a VDJ-only
+    # aggr has no count data to bring one along.
+    inner_data.setdefault(ALARM_KEY, {}).setdefault(ALARM_KEY, []).append(
+        deprecation_alarm("cellranger aggr")
+    )
 
     websummary_data = {
         TOP_LEVEL_KEY: inner_data,

@@ -1,7 +1,6 @@
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 """Shared ploting code for the web summary."""
 
-
 from __future__ import annotations
 
 import copy
@@ -31,7 +30,7 @@ del SPATIAL_PLOT_CONFIG[TO_IMAGE_BUTTON_OPTIONS]
 SPATIAL_PLOT_CONFIG[SHOW_AXIS_DRAG_HANDLES] = False
 
 
-def get_layout_from_chart(chart) -> dict:
+def get_layout_from_chart(chart) -> dict:  # noqa: ANN001
     """Gets the layout from a plotly chart that's either a naked dict or an object.
 
     Args:
@@ -45,11 +44,11 @@ def get_layout_from_chart(chart) -> dict:
     elif hasattr(chart, "layout"):
         layout = chart.layout
     else:
-        raise TypeError("Must pass an object or dictionary to update layout font.")
+        raise TypeError("Must pass an object or dictionary to update layout font.")  # noqa: TRY003
     return layout
 
 
-def add_font_to_layout(chart, font=DEFAULT_WEB_FONT):
+def add_font_to_layout(chart, font=DEFAULT_WEB_FONT):  # noqa: ANN001, ANN201
     """Updates a charts `layout` dictionary to use a specific font."""
     fnt = {"family": font}
     layout = get_layout_from_chart(chart)

@@ -30,7 +30,7 @@ NEW_BARCODE_KEY = "new_barcode"
 OLD_BARCODES_KEY = "old_barcodes"
 
 
-def split(args):
+def split(args):  # noqa: ANN001, ANN201
     if not args.metacell_json:
         return {"chunks": [], "join": {"__mem_gb": 1}}
     else:
@@ -38,7 +38,7 @@ def split(args):
         return {"chunks": [], "join": {"__mem_gb": mem_gb}}
 
 
-def join(args, outs, _chunk_defs, _chunk_outs):
+def join(args, outs, _chunk_defs, _chunk_outs):  # noqa: ANN001, ANN201
     if not args.filtered_matrix:
         martian.clear(outs=outs)
         return
@@ -66,7 +66,6 @@ def join(args, outs, _chunk_defs, _chunk_outs):
     col_indices = list(range(len(row_indices)))
     cur_col_index = len(row_indices)
     for new_meta_cell_ind, meta_cell in enumerate(metacell_list):
-
         new_bcs.append(meta_cell[NEW_BARCODE_KEY].encode())
 
         row_indices_to_keep = cmatrix.bcs_to_ints([x.encode() for x in meta_cell[OLD_BARCODES_KEY]])

@@ -1,18 +1,14 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2016 10X Genomics, Inc. All rights reserved.
 #
-# Manage data used by the webshim
-
+"""Manage data used by the webshim."""
 
 from __future__ import annotations
 
-import collections
 import json
 import os
 from collections.abc import Sequence
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import h5py
 import numpy as np
@@ -25,10 +21,6 @@ import cellranger.matrix as cr_matrix
 import cellranger.utils as cr_utils
 import cellranger.vdj.utils as vdj_utils
 import cellranger.webshim.constants.gex as gex_constants
-
-if TYPE_CHECKING:
-    from cellranger.analysis.singlegenome import Projection
-
 from cellranger.websummary.sample_properties import (
     AggrCountSampleProperties,
     CountSampleProperties,
@@ -36,14 +28,26 @@ from cellranger.websummary.sample_properties import (
     SampleProperties,
 )
 
+if TYPE_CHECKING:
+    from cellranger.analysis.singlegenome import Projection
+
 FILTERED_BCS_TRANSCRIPTOME_UNION = "filtered_bcs_transcriptome_union"
 
-BarcodeRankPlotSegment = collections.namedtuple(
-    "BarcodeRankPlotSegment", ["start", "end", "cell_density", "legend"]
-)
+
+class BarcodeRankPlotSegment(NamedTuple):  # pylint: disable=missing-class-docstring
+    start: int
+    end: int
+    cell_density: float
+    legend: bool
 
 
-def get_plot_segment(start_index, end_index, sorted_bc, cell_barcodes: set[bytes], legend=False):
+def get_plot_segment(  # noqa: ANN201
+    start_index,  # noqa: ANN001
+    end_index,  # noqa: ANN001
+    sorted_bc,  # noqa: ANN001
+    cell_barcodes: set[bytes],
+    legend=False,  # noqa: ANN001
+):
     """Helper function to build a plot segment."""
     assert end_index > start_index
     num_cells = sum(1 for i in range(start_index, end_index) if sorted_bc[i] in cell_barcodes)
@@ -53,8 +57,44 @@ def get_plot_segment(start_index, end_index, sorted_bc, cell_barcodes: set[bytes
     )
 
 
-def generate_counter_barcode_rank_plot_data(
-    cell_barcodes: set[bytes], barcode_summary, key, restrict_barcodes: set[bytes]
+BARCODE_SUMMARY_MASK_CHUNK_ROWS = 1 << 20
+
+
+def barcode_summary_row_mask(barcode_summary: h5py.File, barcodes: np.ndarray) -> np.ndarray:
+    """Return a boolean mask over the barcode summary rows whose barcode is in `barcodes`.
+
+    The barcode summary sequences are streamed in chunks. Besides `barcodes` and
+    the mask, this holds `barcodes` widened to the summary's dtype, plus a sorted
+    copy of it if `barcodes` is not already sorted, and one chunk of the summary.
+
+    Args:
+        barcode_summary: The barcode_summary.h5.
+        barcodes: Barcodes as a fixed-width bytes array, in any order.
+
+    Returns:
+        A boolean array with one element per row of `bc_sequence`.
+    """
+    bc_sequence = barcode_summary["bc_sequence"]
+    mask = np.zeros(len(bc_sequence), dtype=bool)
+    if len(barcodes) == 0:
+        return mask
+    # Widen rather than narrow, so that no barcode is truncated into a false match.
+    haystack = barcodes.astype(np.promote_types(barcodes.dtype, bc_sequence.dtype), copy=False)
+    if not np.all(haystack[1:] >= haystack[:-1]):
+        haystack = np.sort(haystack)
+    for start in range(0, len(bc_sequence), BARCODE_SUMMARY_MASK_CHUNK_ROWS):
+        chunk = bc_sequence[start : start + BARCODE_SUMMARY_MASK_CHUNK_ROWS]
+        index = np.searchsorted(haystack, chunk)
+        np.minimum(index, len(haystack) - 1, out=index)
+        mask[start : start + len(chunk)] = haystack[index] == chunk
+    return mask
+
+
+def generate_counter_barcode_rank_plot_data(  # noqa: ANN201
+    cell_barcodes: set[bytes],
+    barcode_summary,  # noqa: ANN001
+    key,  # noqa: ANN001
+    restrict_barcode_mask: np.ndarray | None,
 ):
     """A helper function to generate the data required to generate the barcode rank.
 
@@ -73,26 +113,18 @@ def generate_counter_barcode_rank_plot_data(
         - barcode_summary: The barcode summary from the h5.
         - key: Specifies the entry to look up in barcode summary
             for getting the UMI counts
-        - restrict_barcodes: Optional set of cell barcodes to restrict to; if
-            empty, include all barcodes.
+        - restrict_barcode_mask: Optional boolean mask over the barcode summary rows
+            to restrict to (see `barcode_summary_row_mask`); if None, include
+            all barcodes.
     Output:
         - sorted_counts: UMI counts sorted in descending order
         - plot_segments: List of BarcodeRankPlotSegment
     """
-    if restrict_barcodes:
-        bc_summary_seq = barcode_summary["bc_sequence"][:]
-        # numpy isin has up to 6x memory overhead and can't take advantage of
-        # the fact that we can provide set-based membership.
-        isin = np.full(bc_summary_seq.shape, False)
-        for i, bc in enumerate(bc_summary_seq):
-            if bc in restrict_barcodes:
-                isin[i] = True
-        restrict_indices = np.nonzero(isin)
-        counts_per_bc = barcode_summary[key][:][restrict_indices]
-        barcode_sequences = bc_summary_seq[restrict_indices]
-    else:
-        counts_per_bc = barcode_summary[key][:]
-        barcode_sequences = barcode_summary["bc_sequence"][:]
+    counts_per_bc = barcode_summary[key][:]
+    barcode_sequences = barcode_summary["bc_sequence"][:]
+    if restrict_barcode_mask is not None:
+        counts_per_bc = counts_per_bc[restrict_barcode_mask]
+        barcode_sequences = barcode_sequences[restrict_barcode_mask]
 
     srt_order = compute_sort_order(counts_per_bc, barcode_sequences, cell_barcodes)
 
@@ -110,12 +142,14 @@ def generate_counter_barcode_rank_plot_data(
     return counts_per_bc, plot_segments
 
 
-class SampleData:
-    def __init__(
+class SampleData:  # pylint: disable=too-many-instance-attributes
+    """Loads and holds per-sample analysis results and metrics used by the webshim."""
+
+    def __init__(  # noqa: ANN204
         self,
-        sample_properties,
-        sample_data_paths,
-        plot_preprocess_func,
+        sample_properties,  # noqa: ANN001
+        sample_data_paths,  # noqa: ANN001
+        plot_preprocess_func,  # noqa: ANN001
         projections: Sequence[Projection],
     ):
         if sample_properties:  # Can be None
@@ -210,7 +244,8 @@ class SampleData:
             else None
         )
 
-    def get_analysis(self, analysis_type):
+    def get_analysis(self, analysis_type):  # noqa: ANN001, ANN201
+        """Return the loaded analysis object of the given type, or None if not present."""
         if self.analyses is None:
             return None
         r = [a for a in self.analyses if isinstance(a, analysis_type)]
@@ -220,7 +255,7 @@ class SampleData:
         else:
             return r[0]
 
-    def counter_barcode_rank_plot_data(self, key):
+    def counter_barcode_rank_plot_data(self, key):  # noqa: ANN001, ANN201
         """Generate the data required to generate the barcode rank.
 
         plot for RNA counter. The barcode rank plot consists of
@@ -245,10 +280,10 @@ class SampleData:
             self.cell_barcodes,
             self.barcode_summary,
             key,
-            restrict_barcodes=set(),
+            restrict_barcode_mask=None,
         )
 
-    def vdj_barcode_rank_plot_data(self):
+    def vdj_barcode_rank_plot_data(self):  # noqa: ANN201
         """Generate the data required to generate the barcode rank plot for VDJ."""
         assert self.cell_barcodes is not None
         counts_per_bc = self.vdj_all_contig_annotations["umis"].to_numpy()
@@ -267,10 +302,10 @@ class SampleData:
         plot_segments = _compute_plot_segments(sorted_bc, sorted_counts, self.cell_barcodes)
         return sorted_counts, plot_segments
 
-    def is_targeted(self):
+    def is_targeted(self):  # noqa: ANN201
         return self.has_target_set
 
-    def is_antibody_only(self):
+    def is_antibody_only(self):  # noqa: ANN201
         """Returns true if data is antibody only, currently determined by the presence of a metric.
 
         Returns:
@@ -279,7 +314,12 @@ class SampleData:
         return self.summary is not None and FILTERED_BCS_TRANSCRIPTOME_UNION not in self.summary
 
 
-def compute_sort_order(counts_per_bc, bc_sequences, cell_barcodes: set[bytes]):
+def compute_sort_order(  # noqa: ANN201
+    counts_per_bc,  # noqa: ANN001
+    bc_sequences,  # noqa: ANN001
+    cell_barcodes: set[bytes],
+):
+    """Return indices sorting barcodes by count descending, with cell barcodes ranked above ties."""
     assert len(counts_per_bc) == len(bc_sequences)
     is_cell = np.full(len(counts_per_bc), False)
     for i, bc in enumerate(bc_sequences):
@@ -289,7 +329,11 @@ def compute_sort_order(counts_per_bc, bc_sequences, cell_barcodes: set[bytes]):
     return srt_order[::-1]
 
 
-def _compute_plot_segments(sorted_bc, sorted_counts, cell_barcodes: set[bytes]):
+def _compute_plot_segments(  # noqa: ANN202
+    sorted_bc,  # noqa: ANN001
+    sorted_counts,  # noqa: ANN001
+    cell_barcodes: set[bytes],
+):
     """Break up the barcode space into segments.
 
     The first segment is a chunk of the top contiguous barcodes that are all called as cells.
@@ -336,8 +380,12 @@ def _compute_plot_segments(sorted_bc, sorted_counts, cell_barcodes: set[bytes]):
     return plot_segments
 
 
-def _segment_log_plot_by_length(
-    y_data, x_start, x_end, min_x_span: int = 20, segment_normalized_max_len: float = 0.02
+def _segment_log_plot_by_length(  # noqa: ANN202
+    y_data,  # noqa: ANN001
+    x_start,  # noqa: ANN001
+    x_end,  # noqa: ANN001
+    min_x_span: int = 20,
+    segment_normalized_max_len: float = 0.02,
 ):
     """Given the extent of the mixed region [x_start, x_end), compute.
 
@@ -371,37 +419,40 @@ def _segment_log_plot_by_length(
     return segment_idx
 
 
-def load_metrics_summary(summary_path):
+def load_metrics_summary(summary_path):  # noqa: ANN001, ANN201
+    """Load the metrics summary JSON file, or return None if no path is given."""
     if summary_path is None:
         return None
     with open(summary_path) as f:
         return json.load(f)
 
 
-def load_feature_counts(feature_metrics_path):
+def load_feature_counts(feature_metrics_path):  # noqa: ANN001, ANN201
     if feature_metrics_path is None:
         return None
     return SummaryFeatureCounts.from_file(feature_metrics_path)
 
 
-def load_antibody_data(antibody_histograms_path):
+def load_antibody_data(antibody_histograms_path):  # noqa: ANN001, ANN201
+    """Load an antibody histograms JSON file, or return None if no path is given."""
     if antibody_histograms_path is None:
         return None
     with open(antibody_histograms_path) as f:
         return json.load(f)
 
 
-def load_treemap_data(antibody_treemap_path):
+def load_treemap_data(antibody_treemap_path):  # noqa: ANN001, ANN201
+    """Load an antibody treemap JSON file, or return None if no path is given."""
     if antibody_treemap_path is None:
         return None
     with open(antibody_treemap_path) as f:
         return json.load(f)
 
 
-def load_analyses(
-    base_dir,
-    plot_preprocess_func,
-    sample_properties,
+def load_analyses(  # noqa: ANN201
+    base_dir,  # noqa: ANN001
+    plot_preprocess_func,  # noqa: ANN001
+    sample_properties,  # noqa: ANN001
     projections: Sequence[Projection],
 ):
     """Returns (analysis_object, original_cluster_sizes)."""
@@ -445,7 +496,7 @@ def load_analyses(
     return plot_preprocess_func(analyses), original_cluster_sizes
 
 
-def load_barcode_summary(h5_path):
+def load_barcode_summary(h5_path):  # noqa: ANN001, ANN201
     if h5_path is None:
         return None
     return h5py.File(h5_path, "r")
@@ -454,7 +505,7 @@ def load_barcode_summary(h5_path):
 class SummaryFeatureCounts:
     """Stores and queries a dataframe that summarizes relevant features per gene."""
 
-    def __init__(self, df: pd.DataFrame, filepath=None):
+    def __init__(self, df: pd.DataFrame, filepath=None):  # noqa: ANN001, ANN204
         """Stores and queries a dataframe that summarizes relevant features per gene.
 
         There should be one row per gene and any number of columns.
@@ -468,20 +519,20 @@ class SummaryFeatureCounts:
         self.filepath = filepath
 
     @classmethod
-    def from_file(cls, path) -> SummaryFeatureCounts:
+    def from_file(cls, path) -> SummaryFeatureCounts:  # noqa: ANN001
         """Loads the features from a csv file."""
         path = ensure_str(path)
         assert os.path.isfile(path)
         return cls(pd.read_csv(ensure_str(path)), path)
 
-    def to_csv(self, path):
+    def to_csv(self, path):  # noqa: ANN001, ANN201
         path = ensure_str(path)
         self.df.to_csv(path, index=False)
 
     def get_df(self) -> pd.DataFrame:
         return self.df
 
-    def get_value_for_feature(self, feature_id, key):
+    def get_value_for_feature(self, feature_id, key):  # noqa: ANN001, ANN201
         """Get the given key for the given feature."""
         if feature_id not in self.feature_dict:
             return None

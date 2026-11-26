@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2014 10X Genomics, Inc. All rights reserved.
 #
 
@@ -23,14 +21,12 @@ from six import ensure_str
 # On linux, provide a method to set PDEATHSIG on child processes.
 def __make_pdeathsig() -> Callable[[], None] | None:
     if sys.platform.startswith("linux"):
-        # pylint: disable=import-outside-toplevel
         import ctypes  # noqa: PLC0415
         import ctypes.util  # noqa: PLC0415
         from signal import SIGKILL  # noqa: PLC0415
 
         libc: ctypes.CDLL = ctypes.CDLL(ctypes.util.find_library("c"))
-        # pylint: disable-next=invalid-name
-        PR_SET_PDEATHSIG: ctypes.c_int = ctypes.c_int(1)  # <sys/prctl.h>
+        PR_SET_PDEATHSIG: ctypes.c_int = ctypes.c_int(1)  # <sys/prctl.h>  # noqa: N806
         zero = ctypes.c_ulong(0)
         sigkill = ctypes.c_ulong(SIGKILL)
 
@@ -54,16 +50,19 @@ def _str_args(args: Sequence[str] | Sequence[bytes]) -> list[str]:
     if isinstance(args, Sequence):
         return [ensure_str(x) for x in args]
     else:
-        raise ValueError("Command must be a sequence.")
+        raise ValueError("Command must be a sequence.")  # noqa: TRY003, TRY004
 
 
-def check_call(args: Sequence[str] | Sequence[bytes], *wargs, **kwargs) -> int:
+def check_call(
+    args: Sequence[str] | Sequence[bytes],
+    *wargs,  # noqa: ANN002
+    **kwargs,  # noqa: ANN003
+) -> int:
     """See `subprocess.check_call`."""
-    # pylint: disable=no-value-for-parameter
     logging.log(logging.INFO, "subprocess check_call: %s", " ".join(_str_args(args)))
     if "preexec_fn" not in kwargs:
         kwargs["preexec_fn"] = child_preexec_set_pdeathsig
-    return subprocess.check_call(args, *wargs, **kwargs)
+    return subprocess.check_call(args, *wargs, **kwargs)  # noqa: S603
 
 
 @overload
@@ -71,7 +70,7 @@ def check_output(
     args: Sequence[str] | Sequence[bytes],
     *,
     encoding: None = None,
-    **kwargs,
+    **kwargs,  # noqa: ANN003
 ) -> bytes: ...
 
 
@@ -80,7 +79,7 @@ def check_output(
     args: Sequence[str] | Sequence[bytes],
     *,
     encoding: str,
-    **kwargs,
+    **kwargs,  # noqa: ANN003
 ) -> str: ...
 
 
@@ -88,58 +87,53 @@ def check_output(
     args: Sequence[str] | Sequence[bytes], *, encoding: str | None = None, **kwargs
 ) -> str | bytes:
     """See `subprocess.check_output`."""
-    # pylint: disable=no-value-for-parameter
     logging.log(logging.INFO, "subprocess check_output: %s", " ".join(_str_args(args)))
     if "preexec_fn" not in kwargs:
         kwargs["preexec_fn"] = child_preexec_set_pdeathsig
-    return subprocess.check_output(args, encoding=encoding, **kwargs)
+    return subprocess.check_output(args, encoding=encoding, **kwargs)  # noqa: S603
 
 
-def call(args: Sequence[str] | Sequence[bytes], *wargs, **kwargs) -> int:
+def call(args: Sequence[str] | Sequence[bytes], *wargs, **kwargs) -> int:  # noqa: ANN002, ANN003
     """See `subprocess.call`."""
-    # pylint: disable=no-value-for-parameter
     logging.log(logging.INFO, "subprocess call: %s", " ".join(_str_args(args)))
     if "preexec_fn" not in kwargs:
         kwargs["preexec_fn"] = child_preexec_set_pdeathsig
-    return subprocess.call(args, *wargs, **kwargs)
+    return subprocess.call(args, *wargs, **kwargs)  # noqa: S603
 
 
 @overload
-def Popen(  # pylint: disable=invalid-name
+def Popen(
     args: Sequence[str] | Sequence[bytes],
     *,
     encoding: None = None,
-    **kwargs,
+    **kwargs,  # noqa: ANN003
 ) -> subprocess.Popen[bytes]: ...
 
 
 @overload
-def Popen(  # pylint: disable=invalid-name
+def Popen(
     args: Sequence[str] | Sequence[bytes],
     *,
     encoding: str,
-    **kwargs,
+    **kwargs,  # noqa: ANN003
 ) -> subprocess.Popen[str]: ...
 
 
-def Popen(  # pylint: disable=invalid-name
+def Popen(  # noqa: N802
     args: Sequence[str] | Sequence[bytes], *, encoding: str | None = None, **kwargs
 ) -> subprocess.Popen[bytes] | subprocess.Popen[str]:
     """See `subprocess.Popen`."""
-    # pylint: disable=no-value-for-parameter
     logging.log(logging.INFO, "subprocess Popen: %s", " ".join(_str_args(args)))
     if "preexec_fn" not in kwargs:
         kwargs["preexec_fn"] = child_preexec_set_pdeathsig
-    return subprocess.Popen(  # pylint: disable=consider-using-with
-        args, encoding=encoding, **kwargs
-    )
+    return subprocess.Popen(args, encoding=encoding, **kwargs)  # noqa: S603
 
 
-def pipeline(
+def pipeline(  # noqa: ANN201
     cmds: Sequence[Sequence[str] | Sequence[bytes]],
-    stdin: None | str | bytes | IO[bytes] = None,
+    stdin: str | bytes | IO[bytes] | None = None,
     close_input: bool = False,
-    stdout: None | str | bytes | IO[bytes] = None,
+    stdout: str | bytes | IO[bytes] | None = None,
     close_output: bool = False,
     log: bool = True,
 ):
@@ -204,11 +198,11 @@ def pipeline(
     )
 
 
-def _pipeline(
+def _pipeline(  # noqa: ANN202
     cmds: Sequence[Sequence[str] | Sequence[bytes]],
-    input_file: None | str | bytes | IO[bytes],
+    input_file: str | bytes | IO[bytes] | None,
     close_input: bool,
-    output_file: None | str | bytes | IO[bytes],
+    output_file: str | bytes | IO[bytes] | None,
     close_output: bool,
 ):
     # This is mostly mimiking the implementation of subprocess.call()
@@ -249,12 +243,12 @@ def _is_file_handle(obj) -> bool:
 
 
 def _get_pipeline_proc(
-    cmd,
+    cmd,  # noqa: ANN001
     input_file: bytes | int | str | IO[bytes] | None,
     close_input: bool,
     output_file: bytes | int | str | IO[bytes] | None,
     close_output: bool,
-    final,
+    final,  # noqa: ANN001
 ) -> subprocess.Popen[bytes]:
     """Starts a command with the given input and output.
 
@@ -264,14 +258,14 @@ def _get_pipeline_proc(
     if input_file and not _is_file_handle(input_file):
         if TYPE_CHECKING:
             assert not isinstance(input_file, IO)
-        input_file = open(input_file, "rb")  # pylint: disable=consider-using-with
+        input_file = open(input_file, "rb")  # noqa: SIM115
         close_input = True
     if TYPE_CHECKING and input_file is not None:
         assert isinstance(input_file, IO)
     proc = None
     try:
         if not final:
-            proc = subprocess.Popen(  # pylint: disable=bad-option-value,subprocess-popen-preexec-fn,consider-using-with
+            proc = subprocess.Popen(  # noqa: S603
                 cmd,
                 stdin=input_file,
                 stdout=subprocess.PIPE,
@@ -281,12 +275,14 @@ def _get_pipeline_proc(
         if output_file and not _is_file_handle(output_file):
             if TYPE_CHECKING:
                 assert not isinstance(output_file, IO)
-            output_file = open(output_file, "wb")  # pylint: disable=consider-using-with
+            output_file = open(  # noqa: SIM115
+                output_file, "wb"
+            )
             close_output = True
         if TYPE_CHECKING and output_file is not None:
             assert isinstance(output_file, IO)
         try:
-            proc = subprocess.Popen(  # pylint: disable=bad-option-value,subprocess-popen-preexec-fn,consider-using-with
+            proc = subprocess.Popen(  # noqa: S603
                 cmd,
                 stdin=input_file,
                 stdout=output_file,

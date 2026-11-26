@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
+"""Stage VLOUPE_PREPROCESS: build a vloupe file for Loupe V(D)J Browser."""
 
 import json
 import os
@@ -28,12 +27,12 @@ stage VLOUPE_PREPROCESS(
     out vloupe      output_for_vloupe,
     src py          "stages/vloupe/vloupe_preprocess",
 ) using (
-    mem_gb = 15,
+    mem_gb = 8,
 )
 """
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     """Run the vlconverter executable with inputs that should be available in the outs.
 
     folder at the end of the pipeline run.  This will generate "output_for_vloupe.vloupe"

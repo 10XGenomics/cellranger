@@ -1,6 +1,5 @@
-#![expect(missing_docs)]
 use anyhow::{Result, bail, ensure};
-use clap::{self, Parser};
+use clap::Parser;
 use ordered_float::NotNan;
 use serde::Serialize;
 use std::collections::HashMap;

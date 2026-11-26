@@ -1,20 +1,27 @@
-#![expect(missing_docs)]
-use crate::{UmiQual, UmiSeq, is_valid};
+use crate::{Umi, UmiQual, UmiSeq};
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Debug)]
+/// UMI sequence and quality
+#[derive(Serialize, Deserialize)]
 pub struct UmiInfo {
+    /// UMI sequence
     pub seq: UmiSeq,
+
+    /// UMI quality
     pub qual: UmiQual,
+
+    /// UMI validity
     pub is_valid: bool,
 }
 
 impl UmiInfo {
+    /// Create a `UmiInfo` from sequence and quality
     pub fn new(seq: UmiSeq, qual: UmiQual) -> UmiInfo {
+        let is_valid = Umi::is_valid_seq(&seq);
         UmiInfo {
-            is_valid: is_valid(&seq, &qual),
             seq,
             qual,
+            is_valid,
         }
     }
 }

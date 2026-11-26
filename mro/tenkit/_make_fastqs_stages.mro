@@ -22,6 +22,8 @@ stage MAKE_FASTQS_PREFLIGHT_LOCAL(
     in  string bases_mask,
     in  string all_mkfastq_args,
     src py     "stages/make_fastqs/make_fastqs_preflight_local",
+) using (
+    volatile = strict,
 )
 
 stage MAKE_FASTQS_PREFLIGHT(
@@ -31,6 +33,8 @@ stage MAKE_FASTQS_PREFLIGHT(
     in  bool check_executables,
     in  int  max_bcl2fastq_threads,
     src py   "stages/make_fastqs/make_fastqs_preflight",
+) using (
+    volatile = strict,
 )
 
 stage PREPARE_SAMPLESHEET(

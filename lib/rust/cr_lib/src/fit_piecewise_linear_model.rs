@@ -1,4 +1,3 @@
-#![deny(missing_docs)]
 use itertools::Itertools;
 use ndarray::prelude::*;
 use ndarray::{Array1, NdFloat, Zip, concatenate};

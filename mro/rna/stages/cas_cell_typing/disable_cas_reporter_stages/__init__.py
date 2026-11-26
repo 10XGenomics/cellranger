@@ -22,7 +22,7 @@ stage DISABLE_CAS_REPORTER_STAGES(
 """
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.cell_types:
         outs.disable_differential_expression = True
         return
@@ -33,7 +33,7 @@ def main(args, outs):
         )
         hdrs = reader.fieldnames
         if not hdrs or (BARCODE_KEY not in hdrs and COARSE_CELL_TYPES_KEY not in hdrs):
-            raise ValueError("Invalid cell type CSV file.")
+            raise ValueError("Invalid cell type CSV file.")  # noqa: TRY003
 
         set_of_cell_types = {row[COARSE_CELL_TYPES_KEY] for row in reader}
         outs.disable_differential_expression = len(set_of_cell_types) < 2

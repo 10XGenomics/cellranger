@@ -1,11 +1,9 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 #
 #
 
 """Feature Assignments object."""
-# pylint: disable=invalid-name, inconsistent-return-statements
+
 from __future__ import annotations
 
 import itertools
@@ -44,30 +42,30 @@ class CellsPerFeature(MutableMapping[bytes, list[bytes]]):
             "Tag3": ["BC1", "BC3"],
     """
 
-    def __init__(self):
+    def __init__(self):  # noqa: ANN204
         """Initialize like a dictionary."""
         self._data: dict[bytes, list[bytes]] = {}
 
-    def __getitem__(self, item: bytes):
+    def __getitem__(self, item: bytes):  # noqa: ANN204
         """Returns a list for a given assignment."""
         assert isinstance(item, bytes)
         return self._data[item]
 
-    def __setitem__(self, key: bytes, value: list[bytes]):
+    def __setitem__(self, key: bytes, value: list[bytes]):  # noqa: ANN204
         assert isinstance(value, list)
         self._data[key] = value
 
-    def __delitem__(self, key: bytes):
+    def __delitem__(self, key: bytes):  # noqa: ANN204
         assert isinstance(key, bytes)
         del self._data[key]
 
-    def __iter__(self):
+    def __iter__(self):  # noqa: ANN204
         return iter(self._data)
 
-    def __len__(self):
+    def __len__(self):  # noqa: ANN204
         return len(self._data)
 
-    def save_to_file(self, filename):
+    def save_to_file(self, filename):  # noqa: ANN001, ANN201
         """Encodes the file.
 
         Args:
@@ -138,7 +136,7 @@ class CellsPerFeature(MutableMapping[bytes, list[bytes]]):
             if count >= 2
         }
 
-    def get_set_of_unique_bcs(self):
+    def get_set_of_unique_bcs(self):  # noqa: ANN201
         """Get a list of all the unique barcodes from all assigned features.
 
         Returns:
@@ -163,19 +161,23 @@ class SampleBarcodes(CellsPerFeature):
     @staticmethod
     def from_dictionary(data: Mapping[bytes | str, Iterable[bytes | str]]) -> SampleBarcodes:
         """Create a SampleBarcodes object from a dictionary."""
-        data_bytes = CellsPerFeature.from_dictionary(data)._data  # pylint: disable=protected-access
+        data_bytes = CellsPerFeature.from_dictionary(  # noqa: SLF001, pylint: disable=protected-access
+            data
+        )._data
         sample_barcodes = SampleBarcodes()
         sample_barcodes._data = data_bytes  # pylint: disable=protected-access
         return sample_barcodes
 
     @staticmethod
     def load_from_file(filename: str | bytes | None) -> SampleBarcodes:
-        data = CellsPerFeature.load_from_file(filename)._data  # pylint: disable=protected-access
+        data = CellsPerFeature.load_from_file(  # noqa: SLF001, pylint: disable=protected-access
+            filename
+        )._data
         sample_barcodes = SampleBarcodes()
         sample_barcodes._data = data  # pylint: disable=protected-access
         return sample_barcodes
 
-    def get_multiplets(self):
+    def get_multiplets(self):  # noqa: ANN201
         """Override the parent class' get_multiplets.
 
         Tag data are expected to overlap (multiplets)
@@ -210,48 +212,50 @@ class FeatureAssignmentsMatrix:
     # Dataype used for the dataframe
     FEATURE_ASSIGNMENT_DTYPE = "uint8"
 
-    def __init__(self, df: pd.DataFrame, matrix: CountMatrix):
+    def __init__(self, df: pd.DataFrame, matrix: CountMatrix):  # noqa: ANN204
         """Constructor for children classes."""
         self.df = df
         self.matrix = matrix
         self.features_per_cell_table = None
 
-    def get_shape(self):
+    def get_shape(self):  # noqa: ANN201
         """Return the shape of the matrix."""
         return self.df.shape
 
-    def get_num_features_per_barcode(self):
+    def get_num_features_per_barcode(self):  # noqa: ANN201
         """Return number of assigned features per barcode."""
         num_features_per_barcode = self.df.sum(axis=0)
         return num_features_per_barcode
 
-    def get_barcodes_per_feature(self, feature):
+    def get_barcodes_per_feature(self, feature):  # noqa: ANN001, ANN201
         """Return barcodes assigned to the given feature."""
         bcs = self.df.loc[feature]
-        return bcs[bcs > 0].index.values
+        return bcs[bcs > 0].index.values  # noqa: PD011
 
-    def get_nlets(self, n):
+    def get_nlets(self, n):  # noqa: ANN001, ANN201
         """Return barcodes assigned to n features.
 
         Unassigned barcodes would be n=0, doublets would be n=2, etc.
         """
         num_features_per_barcode = self.get_num_features_per_barcode()
-        nlets = num_features_per_barcode[num_features_per_barcode == n].index.values
+        nlets = num_features_per_barcode[num_features_per_barcode == n].index.values  # noqa: PD011
         return nlets
 
-    def get_multiplets(self):
+    def get_multiplets(self):  # noqa: ANN201
         """Return multiplet barcodes."""
         num_features_per_barcode = self.get_num_features_per_barcode()
-        multiplets = num_features_per_barcode[num_features_per_barcode > 1].index.values
+        multiplets = num_features_per_barcode[  # noqa: PD011
+            num_features_per_barcode > 1
+        ].index.values
         return multiplets
 
-    def filter_multiplets(self):
+    def filter_multiplets(self):  # noqa: ANN201
         """Return a new dataframe with multiplet barcodes filtered out."""
         multiplets = self.get_multiplets()
         singlets_df = self.df.drop(columns=multiplets)
         return singlets_df
 
-    def get_cells_per_feature(self):
+    def get_cells_per_feature(self):  # noqa: ANN201
         """Convenience function that returns a CellsPerTag object.
 
         Basically a dict of (feature_id: [cell]) pairs.
@@ -262,7 +266,7 @@ class FeatureAssignmentsMatrix:
             cells_per_feature[feature] = barcodes_per_feature.tolist()
         return cells_per_feature
 
-    def get_features_per_cell_table(self, sep=b"|"):
+    def get_features_per_cell_table(self, sep=b"|"):  # noqa: ANN001, ANN201
         """Returns a list of features assigned, with metadata.
 
         Returns a Pandas dataframe, indexed by bc, that provides a list of features assigned and
@@ -272,9 +276,9 @@ class FeatureAssignmentsMatrix:
         columns = [NUM_FEATURES, FEATURE_CALL, NUM_UMIS]
         features_per_cell_table = pd.DataFrame(columns=columns)
         self.matrix.tocsc()
-        for cell in self.df.columns.values:
+        for cell in self.df.columns.values:  # noqa: PD011
             calls = self.df[cell].to_numpy().nonzero()
-            calls = self.df.index[calls].values
+            calls = self.df.index[calls].values  # noqa: PD011
 
             num_features = len(calls)
             # TODO: Make a separate PR to include these cells
@@ -297,7 +301,7 @@ class FeatureAssignmentsMatrix:
         features_per_cell_table.sort_values(by=[FEATURE_CALL], inplace=True, kind="mergesort")
         return features_per_cell_table
 
-    def _get_percentage_cells(self, numerator: int):
+    def _get_percentage_cells(self, numerator: int):  # noqa: ANN202
         """Generate values for pct_cells of the summary table.
 
         This is done by diving the number of cells in whichever
@@ -311,7 +315,7 @@ class FeatureAssignmentsMatrix:
     def get_feature_calls_summary(
         self,
         sep: bytes = b"|",
-        cat_names: CategoryNames = CategoryNames(
+        cat_names: CategoryNames = CategoryNames(  # noqa: B008
             "No feature molecules",
             "No confident call",
             "1 feature assigned",
@@ -361,7 +365,7 @@ class FeatureAssignmentsMatrix:
             self.features_per_cell_table.itertuples(), key=lambda row: row.feature_call
         ):
             if isinstance(f_call, bytes):
-                f_call = f_call.decode()
+                f_call = f_call.decode()  # noqa: PLW2901
             assert isinstance(f_call, str)
             if f_call == "None":
                 continue
@@ -385,13 +389,13 @@ class FeatureAssignmentsMatrix:
         feature_calls_summary[num_cells] = feature_calls_summary[num_cells].astype(dtype=np.int32)
 
         ## Sort groups with singlets first
-        def _cmp(a, b):
+        def _cmp(a, b):  # noqa: ANN001, ANN202
             """Python 2 cmp."""
             return (a > b) - (a < b)
 
         sep_str = ensure_str(sep)
 
-        def _cmp_mult(x, y):
+        def _cmp_mult(x, y):  # noqa: ANN001, ANN202
             """Compare by numbers of sep then by string."""
             c1 = _cmp(x.count(sep_str), y.count(sep_str))
             if c1 == 0:
@@ -418,12 +422,14 @@ class FeatureAssignmentsMatrix:
         return np.sum(counts == 0)
 
 
-class BarcodeAssignmentException(Exception):
+class BarcodeAssignmentException(Exception):  # noqa: N818
     """Exception when barcode overrides don't match cell calling."""
 
 
-def validate_force_sample_barcodes(
-    filtered_barcodes_csv, cells_per_tag_json, non_singlet_barcodes_json
+def validate_force_sample_barcodes(  # noqa: ANN201
+    filtered_barcodes_csv,  # noqa: ANN001
+    cells_per_tag_json,  # noqa: ANN001
+    non_singlet_barcodes_json,  # noqa: ANN001
 ):
     """Validate force_sample_barcodes.
 
@@ -460,7 +466,7 @@ def validate_force_sample_barcodes(
         raise BarcodeAssignmentException(msg)
 
 
-def recursive_logical_or(arrays):
+def recursive_logical_or(arrays):  # noqa: ANN001, ANN201, RET503
     """Recursively run OR operation on array of arrays.
 
     >>> recursive_logical_or([[1]])

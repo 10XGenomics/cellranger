@@ -1,14 +1,8 @@
-// Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
+//! Compute the equivalence relation on exact subclonotypes.
+//! Note that in principle the specificity of joining might be increased by using
+//! nonproductive contigs that represent the sequence of the "other" allele.
+//! This approach does not look easy to execute.
 
-// This file provides the single function join_exacts, which computes the equivalence relation
-// on exact subclonotypes.
-//
-// Note that in principle the specificity of joining might be increased by using nonproductive
-// contigs that represent the sequence of the "other" allele.  This does not look easy to
-// execute.
-
-use self::refx::RefData;
 use super::join_core::join_core;
 use super::join2::{JoinResult, finish_join};
 use crate::core::defs::{CloneInfo, EncloneControl, ExactClonotype, PotentialJoin};
@@ -17,7 +11,7 @@ use qd::Double;
 use rayon::prelude::*;
 use std::cmp::min;
 use std::collections::HashMap;
-use vdj_ann::refx;
+use vdj_ann::RefData;
 use vector_utils::erase_if;
 
 pub(crate) fn join_exacts(

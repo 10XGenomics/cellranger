@@ -1,4 +1,3 @@
-#![expect(missing_docs)]
 use cr_websummary::{
     CardWithTable, GenericTable, MakePretty, Percent, TableRow, TitleWithHelp, card_with_table,
 };

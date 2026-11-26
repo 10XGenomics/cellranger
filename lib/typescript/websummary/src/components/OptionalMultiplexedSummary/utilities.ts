@@ -1,8 +1,11 @@
+import mergeWith from "lodash/mergeWith";
 import uniqWith from "lodash/uniqWith";
 
 import expandPlots from "../../shared/websummary/components/CellRanger/PreProcess";
 import { MetricEntryConfig } from "./config/types";
 import {
+  type AlertLevel,
+  type AlertSpec,
   Fraction,
   type JsonMetricSummary,
   type LibraryType,
@@ -165,3 +168,64 @@ export const hasAlerts = (data: LibraryWebSummary | SampleWebSummary) => {
     return false;
   });
 };
+
+// lodash merge but also ignore nulls
+export function mergeIgnoreNull<T>(a: T, b: T): T {
+  return mergeWith({}, a, b, (x, y) => (y === null ? x : undefined));
+}
+
+type MaybeTab = { alerts?: AlertSpec[] } | undefined;
+
+const ALERT_SEVERITY: Record<AlertLevel, number> = {
+  ERROR: 2,
+  INFO: 0,
+  WARN: 1,
+};
+
+/**
+ * Concatenate library and sample alerts, library first. The same check (or
+ * the preflight warning) is reported at both levels, sometimes with a
+ * different value (e.g. all reads vs reads in cells), and showing it twice is
+ * noise. When a sample alert shares a title with a library alert, the library
+ * alert is kept, unless the sample alert is strictly more severe: then it
+ * takes the library alert's place so an error is never hidden by a warning.
+ * Duplicates within one level are left alone.
+ */
+function mergeAlerts(
+  sample: AlertSpec[] = [],
+  library: AlertSpec[] = [],
+): AlertSpec[] {
+  const merged = [...library];
+  const libraryIndexByTitle = new Map<string, number>();
+  library.forEach((a, i) => {
+    if (!libraryIndexByTitle.has(a.title)) {
+      libraryIndexByTitle.set(a.title, i);
+    }
+  });
+  for (const alert of sample) {
+    const i = libraryIndexByTitle.get(alert.title);
+    if (i === undefined) {
+      merged.push(alert);
+    } else if (ALERT_SEVERITY[alert.level] > ALERT_SEVERITY[merged[i].level]) {
+      merged[i] = alert;
+    }
+  }
+  return merged;
+}
+
+/**
+ * Merge a sample tab with its library tab. Alerts are concatenated, library
+ * first, without repeating an alert present at both levels; a plain merge
+ * would combine them by index and let a library alert replace a sample
+ * alert. A tab that is empty in both stays empty.
+ */
+export function mergeTabs<T extends MaybeTab>(sample: T, library: T): T {
+  const merged = mergeIgnoreNull(sample, library);
+  if (Object.keys(merged ?? {}).length === 0) {
+    return merged;
+  }
+  return {
+    ...merged,
+    alerts: mergeAlerts(sample?.alerts, library?.alerts),
+  };
+}

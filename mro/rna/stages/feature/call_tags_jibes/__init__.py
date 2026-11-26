@@ -1,17 +1,17 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved
 #
 """Assigns tags to cells."""
 
 from __future__ import annotations
 
+import json
 import pickle
 from typing import TYPE_CHECKING
 
 import martian
 import numpy as np
 import pandas as pd
+from six import ensure_str
 
 import cellranger.feature.multiplexing.metrics_utils as multi_metrics_utils
 import cellranger.feature.utils as feature_utils
@@ -24,8 +24,6 @@ from cellranger.feature.feature_assigner import (
     calculate_fat_tail_frac,
 )
 from cellranger.feature.feature_assignments import CMO_CATEGORY_NAMES, CellsPerFeature
-
-# pylint: disable=wrong-import-position, too-many-locals
 from cellranger.pandas_utils import sanitize_dataframe
 
 if TYPE_CHECKING:
@@ -37,7 +35,6 @@ stage CALL_TAGS_JIBES(
     in  csv    marginal_tag_frequencies,
     in  csv    filtered_barcodes,
     in  h5     filtered_feature_counts_matrix,
-    in  h5     molecule_info,
     in  string throughput,
     in  string library_type,
     in  string multiplexing_method,
@@ -54,58 +51,54 @@ stage CALL_TAGS_JIBES(
     out csv    tag_umi_thresholds_csv,
     out pickle tag_assigner_pickle,
     out json   non_singlet_barcodes,
+    out json   non_contaminant_tags,
     src py     "stages/feature/call_tags_jibes",
-) split (
 ) using (
+    mem_gb   = 6,
+    threads  = 4,
     volatile = strict,
 )
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """CALL_TAGS_JIBES stage inputs."""
 
-    marginal_tag_calls_per_cell: None | mro_filetypes.csv
-    marginal_tag_frequencies: None | mro_filetypes.csv
+    marginal_tag_calls_per_cell: mro_filetypes.csv | None
+    marginal_tag_frequencies: mro_filetypes.csv | None
     filtered_barcodes: mro_filetypes.csv
     filtered_feature_counts_matrix: mro_filetypes.h5
-    molecule_info: mro_filetypes.h5
     throughput: str
-    library_type: None | str
-    multiplexing_method: None | str
+    library_type: str | None
+    multiplexing_method: str | None
     min_assignment_confidence: float
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """CALL_TAGS_JIBES stage outputs."""
 
-    jibes_parameters: None | mro_filetypes.json
-    jibes_model_summary: None | mro_filetypes.csv
-    jibes_summary_data: None | mro_filetypes.json
-    assignment_confidence_table: None | mro_filetypes.csv
-    tag_calls_summary: None | mro_filetypes.csv
-    tag_calls_per_cell: None | mro_filetypes.csv
-    tag_call_metrics: None | mro_filetypes.json
-    cells_per_tag: None | mro_filetypes.json
-    tag_umi_thresholds_json: None | mro_filetypes.json
-    tag_umi_thresholds_csv: None | mro_filetypes.csv
-    tag_assigner_pickle: None | mro_filetypes.pickle
-    non_singlet_barcodes: None | mro_filetypes.json
-
-
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
-    """CALL_TAGS_JIBES chunk inputs."""
-
-
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
-    """CALL_TAGS_JIBES chunk outputs."""
+    jibes_parameters: mro_filetypes.json | None
+    jibes_model_summary: mro_filetypes.csv | None
+    jibes_summary_data: mro_filetypes.json | None
+    assignment_confidence_table: mro_filetypes.csv | None
+    tag_calls_summary: mro_filetypes.csv | None
+    tag_calls_per_cell: mro_filetypes.csv | None
+    tag_call_metrics: mro_filetypes.json | None
+    cells_per_tag: mro_filetypes.json | None
+    tag_umi_thresholds_json: mro_filetypes.json | None
+    tag_umi_thresholds_csv: mro_filetypes.csv | None
+    tag_assigner_pickle: mro_filetypes.pickle | None
+    non_singlet_barcodes: mro_filetypes.json | None
+    non_contaminant_tags: mro_filetypes.json | None
 
 
 np.random.seed(0)
 MIN_MEM_GB = 6
 
 
-def _add_empty_tag_assignments(cells_per_feature_object, all_tags_list):
+def _add_empty_tag_assignments(
+    cells_per_feature_object: CellsPerFeature, all_tags_list: list[bytes]
+) -> CellsPerFeature:
     """Ensure that tags without assignments have an entry in the.
 
     cells_per_feature object with value []
@@ -119,7 +112,7 @@ def _add_empty_tag_assignments(cells_per_feature_object, all_tags_list):
     return cells_per_feature_object
 
 
-def set_empty(outs: StageOutputs, all_tags: list[bytes]):
+def set_empty(outs: StageOutputs, all_tags: list[bytes]) -> None:
     """Exit with empty functional outs."""
     outs.jibes_parameters = None
     outs.jibes_model_summary = None
@@ -139,27 +132,29 @@ def set_empty(outs: StageOutputs, all_tags: list[bytes]):
     outs.tag_call_metrics = None
     outs.tag_assigner_pickle = None
     outs.non_singlet_barcodes = None
+    outs.non_contaminant_tags = None
 
 
-def split(args: StageInputs):
-    return {"chunks": [], "join": {"__mem_gb": 16, "__threads": 4}}
+def _write_non_contaminant_tags(assignments: dict, path: str) -> None:
+    """Write the ids of the tags that are not contaminants as a JSON list.
+
+    A stage that has the molecule info uses this list to compute the fraction of reads from
+    contaminant tags.
+    """
+    non_contaminant_tags = multi_metrics_utils.get_non_contaminant_tags(assignments)
+    with open(path, "w") as f:
+        json.dump([ensure_str(tag_id) for tag_id in non_contaminant_tags], f)
 
 
-def _get_input_files(args: StageInputs):
+def _get_input_files(args: StageInputs) -> list[str | None]:
     return [
         args.marginal_tag_calls_per_cell,
         args.filtered_feature_counts_matrix,
         args.filtered_barcodes,
-        args.molecule_info,
     ]
 
 
-def join(
-    args: StageInputs,
-    outs: StageOutputs,
-    _chunk_defs: list[ChunkInputs],
-    _chunk_outs: list[ChunkOutputs],
-):  # pylint: disable=too-many-locals,too-many-statements
+def main(args: StageInputs, outs: StageOutputs) -> None:  # pylint: disable=too-many-locals
     matrix_present = feature_utils.all_files_present([args.filtered_feature_counts_matrix])
     if not matrix_present:
         set_empty(outs=outs, all_tags=[])
@@ -175,24 +170,27 @@ def join(
 
     # exactly one of library_type or multiplexing_method is required to be set
     assert (args.library_type is None) ^ (args.multiplexing_method is None)
-    if args.multiplexing_method is not None:
-        multiplexing_method = rna_library.BarcodeMultiplexingType(args.multiplexing_method)
+    multiplexing_method = (
+        rna_library.BarcodeMultiplexingType(args.multiplexing_method)
+        if args.multiplexing_method is not None
+        else None
+    )
+    if multiplexing_method is not None:
         assert multiplexing_method.is_cell_multiplexed(), "Unsupported multiplexing method!"
-        library_type = multiplexing_method.multiplexing_library_type()
-        if multiplexing_method.type == rna_library.CellLevel.Hashtag:
-            filtered_tag_counts_matrix = (
-                filtered_feature_counts_matrix.select_features_by_type_and_tag(
-                    library_type, feature_ref.HASHTAG_TAG
-                )
-            )
-        else:
-            filtered_tag_counts_matrix = filtered_feature_counts_matrix.select_features_by_type(
-                library_type
-            )
-    else:
-        filtered_tag_counts_matrix = filtered_feature_counts_matrix.select_features_by_type(
-            args.library_type
+    library_type = (
+        multiplexing_method.multiplexing_library_type()
+        if multiplexing_method is not None
+        else args.library_type
+    )
+    assert library_type is not None
+    filtered_tag_counts_matrix = (
+        filtered_feature_counts_matrix.select_features_by_type_and_tag(
+            library_type, feature_ref.HASHTAG_TAG
         )
+        if multiplexing_method is not None
+        and multiplexing_method.type == rna_library.CellLevel.Hashtag
+        else filtered_feature_counts_matrix.select_features_by_type(library_type)
+    )
 
     if filtered_tag_counts_matrix is None:
         set_empty(outs=outs, all_tags=[])
@@ -287,13 +285,9 @@ def join(
         path_or_buf=outs.tag_umi_thresholds_json, orient="index"
     )
 
-    # calculate fraction of reads from contaminant tags
+    _write_non_contaminant_tags(tag_assigner.assignments, outs.non_contaminant_tags)
     report_prefix = rna_library.get_library_type_metric_prefix(
         rna_library.MULTIPLEXING_LIBRARY_TYPE
-    )
-    name_fr_contaminants = report_prefix + "observed_frac_contaminant_tag"
-    tag_call_metrics[name_fr_contaminants] = multi_metrics_utils.get_frac_contaminant_tags(
-        tag_assigner.assignments, args.molecule_info
     )
 
     # calculate fat_tail_frac

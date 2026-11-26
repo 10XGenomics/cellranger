@@ -1,5 +1,4 @@
 //! high-level louvain implementation
-#![deny(missing_docs)]
 
 use leiden::Network;
 use leiden::clustering::{Clustering, SimpleClustering};

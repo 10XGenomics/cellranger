@@ -1,7 +1,6 @@
 //! This module defines the `PercentMetric` struct. As the name implies, this struct
 //! is geared toward tracking percentages. Internally it is represented using a
 //! numerator and denominator counter.
-#![deny(missing_docs)]
 
 use crate::{CountMetric, JsonReport, JsonReporter, Metric};
 use metric_derive::Metric;

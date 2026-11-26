@@ -1,5 +1,4 @@
 //! Martian stage WRITE_CONTIG_OUTS
-#![expect(missing_docs)]
 
 use crate::BarcodeDataBriefFile;
 use crate::assembly_types::{FastaFile, FastqFile};
@@ -7,7 +6,7 @@ use anyhow::Result;
 use cr_types::MetricsFile;
 use json_report_derive::JsonReport;
 use martian::prelude::*;
-use martian_derive::{MartianStruct, make_mro, martian_filetype};
+use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::{FileTypeRead, FileTypeWrite, LazyFileTypeIO};
 use metric::{Histogram, JsonReport, MeanMetric, PercentMetric, SimpleHistogram};
@@ -16,12 +15,20 @@ use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
-use vdj_ann::annotate::ContigAnnotation;
-use vdj_reference::{VdjChain, VdjChainCategory};
-use vdj_types::VdjRegion;
+use vdj_ann::ContigAnnotation;
+use vdj_reference::VdjChainCategory;
+use vdj_types::{VdjChain, VdjRegion};
 
-martian_filetype!(FastaFaiFile, "fasta.fai");
-martian_filetype!(BedFile, "bed");
+#[expect(missing_docs)]
+mod filetypes {
+    use martian_derive::martian_filetype;
+    use serde::{Deserialize, Serialize};
+
+    martian_filetype!(FastaFaiFile, "fasta.fai");
+    martian_filetype!(BedFile, "bed");
+}
+pub use filetypes::BedFile;
+use filetypes::FastaFaiFile;
 
 #[derive(JsonReport)]
 struct StageMetrics {
@@ -70,6 +77,7 @@ struct StageMetrics {
 }
 
 #[derive(Clone, Deserialize, MartianStruct)]
+#[expect(missing_docs)]
 pub struct WriteContigOutsStageInputs {
     pub contig_annotations: JsonFile<Vec<ContigAnnotation>>,
     pub total_read_pairs: Option<i64>,
@@ -114,6 +122,7 @@ fn extract_all_chain_types_from_contig(can: &ContigAnnotation) -> Vec<VdjChain> 
         .collect()
 }
 
+/// Return the chain type of a contig if all of its V/D/J/C regions agree, else `None`
 pub fn extract_chain_type_from_contig(can: &ContigAnnotation) -> Option<VdjChain> {
     let all_chain_types: Vec<VdjChain> = extract_all_chain_types_from_contig(can);
 
@@ -129,6 +138,7 @@ pub fn extract_chain_type_from_contig(can: &ContigAnnotation) -> Option<VdjChain
     }
 }
 
+/// Return the chain category (heavy/light) of a contig if all of its V/D/J/C regions agree, else `None`
 pub fn extract_chain_category_from_contig(can: &ContigAnnotation) -> Option<VdjChainCategory> {
     let all_chain_cats: Vec<VdjChainCategory> = extract_all_chain_types_from_contig(can)
         .into_iter()
@@ -156,9 +166,10 @@ fn assemblable_reads_perbc(barcode_brief: BarcodeDataBriefFile) -> Result<Simple
     }
     Ok(hist)
 }
+/// Martian stage WRITE_CONTIG_OUTS
 pub struct WriteContigOuts;
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for WriteContigOuts {
     type StageInputs = WriteContigOutsStageInputs;
     type StageOutputs = WriteContigOutsStageOutputs;

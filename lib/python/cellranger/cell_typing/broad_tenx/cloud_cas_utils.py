@@ -15,6 +15,7 @@ import requests
 
 import cellranger.cell_typing.broad_tenx.cloud_cas_client as cloud_client_lib
 import cellranger.cell_typing.broad_tenx.common as broad_tenx_common
+import cellranger.universal_io as universal_io
 from cellranger.cell_typing.broad_tenx.cloud_cas_client import CloudSessionStats
 
 # wait max 3 hours for completion
@@ -83,29 +84,33 @@ class TokenInfo:
     cfa_tokens: dict | None = None
 
 
-class CloudCellAnnotationException(Exception):
+class CloudCellAnnotationException(Exception):  # noqa: N818
     """Non-fatal exceptions for cell annotation."""
 
-    def __init__(self, session_stats: CloudSessionStats, *args):
+    def __init__(self, session_stats: CloudSessionStats, *args):  # noqa: ANN002, ANN204
         self.stats = session_stats
         super().__init__(*args)
         self.stats.mark_failure(str(self))
 
 
-def extract_token_info(token_path_in) -> TokenInfo:
+def extract_token_info(token_path_in: str | None) -> TokenInfo:
     """Extract CLI and (if applicable) CFA tokens from the supplied args.
+
+    The token path may be a local path or an object-storage URI; it is read in
+    place through `universal_io` and never copied locally.
 
     Returns (server_url, cli_token, cfa_token)
     """
+    local_token_path = str(LOCAL_TOKEN_PATH.absolute())
     if not token_path_in:
         # look for a token in the tokens directory, use if present
         if not LOCAL_TOKEN_PATH.exists():
-            raise ValueError("No token supplied")
-        tenx_cloud_token_path = LOCAL_TOKEN_PATH.absolute()
+            raise ValueError("No token supplied")  # noqa: TRY003
+        tenx_cloud_token_path = local_token_path
     else:
         # presence of the token should also have been validated by a preflight
-        if not os.path.exists(token_path_in):
-            raise ValueError(f"no token exists at {token_path_in}")
+        if not universal_io.exists(token_path_in):
+            raise ValueError(f"no token exists at {token_path_in}")  # noqa: TRY003
         tenx_cloud_token_path = token_path_in
 
     # check for explicit use local token arg for additional header content
@@ -115,7 +120,7 @@ def extract_token_info(token_path_in) -> TokenInfo:
         # if env variable set, use CLI token from passed in path if
         # available; get other settings from embedded local token
         _, args_cli_token = broad_tenx_common.read_cli_token(tenx_cloud_token_path)
-        tenx_cloud_token_path = LOCAL_TOKEN_PATH.absolute()
+        tenx_cloud_token_path = local_token_path
 
     try:
         server_url, token_info = broad_tenx_common.read_full_token(tenx_cloud_token_path)
@@ -125,13 +130,10 @@ def extract_token_info(token_path_in) -> TokenInfo:
             if not parse_result.scheme:
                 server_url = f"https://{server_url}"
             cf_dict = token_info.get("cloudflare_token", None)
-            if cf_dict:
-                cfa_tokens = cf_dict
-            else:
-                cfa_tokens = None
+            cfa_tokens = cf_dict or None
             cli_token = token_info["cli_token"]
         else:
-            raise broad_tenx_common.MisformedToken(
+            raise broad_tenx_common.MisformedToken(  # noqa: TRY003, TRY301
                 f"Full token has null url or token info {server_url=} {token_info=}"
             )
     except broad_tenx_common.MisformedToken as misformed_full_token_exc:
@@ -141,7 +143,7 @@ def extract_token_info(token_path_in) -> TokenInfo:
             server_url, cli_token = broad_tenx_common.read_cli_token(tenx_cloud_token_path)
             cfa_tokens = None
         except broad_tenx_common.MisformedToken as misformed_cli_token_exc:
-            raise ValueError(
+            raise ValueError(  # noqa: TRY003
                 f"Could not read a valid token from CLI after failing to read full token with error: {misformed_full_token_exc}"
             ) from misformed_cli_token_exc
 
@@ -149,7 +151,7 @@ def extract_token_info(token_path_in) -> TokenInfo:
     if args_cli_token is not None:
         cli_token = args_cli_token
     if server_url is None or cli_token is None:
-        raise ValueError(f"Unable to read a valid token from {token_path_in}")
+        raise ValueError(f"Unable to read a valid token from {token_path_in}")  # noqa: TRY003
     return TokenInfo(
         server_url=server_url, cli_token=cli_token, cfa_tokens=cfa_tokens, successful=True
     )
@@ -184,7 +186,7 @@ def test_cloud_connection(cloud_client: cloud_client_lib.CloudAPIClient) -> tupl
         cloud_client.preflight_check()
         cloud_client.session_stats.passed(CloudSessionStats.OP_CONNECT)
         martian.log_info("cloud preflight check succeeded")
-        return True, True
+        return True, True  # noqa: TRY300
     except cloud_client_lib.CloudAPIError as exc:
         cloud_client.session_stats.failed(CloudSessionStats.OP_CONNECT, reason=str(exc))
         if exc.status_code == 403:
@@ -276,7 +278,7 @@ def run_analysis(
             time.sleep(10)
 
     # CELLRANGER-8729: if the operation times out, fail, do not permit restart
-    raise cloud_client_lib.AnnotationError("analysis timeout exceeded")
+    raise cloud_client_lib.AnnotationError("analysis timeout exceeded")  # noqa: TRY003
 
 
 def download_analysis_results(
@@ -327,7 +329,7 @@ def download_analysis_results(
     return cell_annotation_results
 
 
-def write_results(results_list_gz_bytes, results_json_gz_path) -> None:
+def write_results(results_list_gz_bytes, results_json_gz_path) -> None:  # noqa: ANN001
     """Write results files."""
     # Write out the results with the barcode info, formatted as desired
     # (this may not be strictly necessary as celltyper outputs in this format)
@@ -335,7 +337,7 @@ def write_results(results_list_gz_bytes, results_json_gz_path) -> None:
         f.write(results_list_gz_bytes)
 
 
-def run_get_annotation_defaults(  # pylint: disable=too-many-arguments
+def run_get_annotation_defaults(  # noqa: PLR0913
     *,
     server_url: str,
     cli_token: str,
@@ -405,7 +407,7 @@ def run_get_annotation_defaults(  # pylint: disable=too-many-arguments
     )
 
 
-def run_cloud_query(  # pylint: disable=too-many-arguments,too-many-locals
+def run_cloud_query(  # noqa: PLR0913, pylint: disable=too-many-locals
     *,
     server_url: str,
     cli_token: str,
@@ -415,9 +417,9 @@ def run_cloud_query(  # pylint: disable=too-many-arguments,too-many-locals
     with_quality_scores: bool,
     genome_name: str,
     pipeline_params: cloud_client_lib.AnnotationParams,
-    max_retries=MAX_RETRIES,
-    retry_interval=RETRY_INTERVAL,
-    max_timeout=MAX_CLOUD_TIMEOUT_SECONDS,
+    max_retries=MAX_RETRIES,  # noqa: ANN001
+    retry_interval=RETRY_INTERVAL,  # noqa: ANN001
+    max_timeout=MAX_CLOUD_TIMEOUT_SECONDS,  # noqa: ANN001
 ) -> tuple[CasResults, CloudSessionStats]:
     """Run the cell annotation service and get results from the proxy server."""
     with cloud_client_lib.CloudAPIClient(

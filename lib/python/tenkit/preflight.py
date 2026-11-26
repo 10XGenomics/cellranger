@@ -1,9 +1,9 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2014 10X Genomics, Inc. All rights reserved.
 #
 # Functions for preflight checks
 #
+
+"""Preflight validation checks for pipeline inputs, host environment, and reference data."""
 
 from __future__ import annotations
 
@@ -40,9 +40,10 @@ def _search_file_for_re(
     if os.path.exists(filename):
         searcher = re.compile(regex)
         try:
-            for line in open(filename):
-                if searcher.search(line):
-                    return line
+            with open(filename) as f:
+                for line in f:
+                    if searcher.search(line):
+                        return line
         except OSError:
             pass
 
@@ -56,28 +57,28 @@ def warn_deprecated_os() -> None:
     https://github.com/10XDev/cellranger/blob/b8df29dde96ba65e53a8fa0e9756ee06cac753d6/bin/tenkit/common/_deprecation
     """
     for pat, name in [
-        # deprecated RedHat derivatives
-        (r" [56]\.", "/etc/redhat-release"),
-        (r" [56]\.", "/etc/rocks-release"),
-        (r" [56]\.", "/etc/os-release"),
-        (r" [56]\.", "/etc/system-release"),
-        # Ubuntu 13 or earlier
-        (r" 1[0-3]\.", "/etc/lsb-release"),
+        # RedHat derivatives 5, 6 or 7
+        (r" [567]\.", "/etc/redhat-release"),
+        (r" [567]\.", "/etc/rocks-release"),
+        (r" [567]\.", "/etc/os-release"),
+        (r" [567]\.", "/etc/system-release"),
+        # Ubuntu 20 or earlier
+        (r" (1[0-9]|20)\.", "/etc/lsb-release"),
         (r" [1-9]\.", "/etc/lsb-release"),
         # Suse 10 or 11
         (r"SUSE.* 1[01]\b", "/etc/SuSE-release"),
         # Debian 7 or earlier
-        (r'PRETTY_NAME="Debian.*\b[1-7]\.', "/etc/os-release"),
+        (r'PRETTY_NAME="[dD]ebian[^0-9"]* [1-7][. "]', "/etc/os-release"),
     ]:
         line = _search_file_for_re(name, pat)
         if line:
+            # Only a warning: the kernel and glibc checks below are the real requirements.
             martian.alarm(
-                f"""WARNING: This operating system version is unsupported or will soon be unsupported:
+                f"""WARNING: This operating system version is unsupported:
     {line}
-Future releases of this pipeline will require a more current system.
 For more information, see {OS_SUPPORT_URL}."""
             )
-            return
+            break
 
     try:
         check_kernel_version(platform.release())
@@ -87,6 +88,7 @@ For more information, see {OS_SUPPORT_URL}."""
             return
         check_libc_version(libc_ver)
         check_cpu_features()
+        check_future_cpu_features()
     except OsVersionError as ex:
         martian.alarm(str(ex))
 
@@ -117,23 +119,19 @@ def check_kernel_version(release: str) -> None:
         return
 
     if version < (3, 10):
-        raise OsVersionError(
-            f"""
+        raise OsVersionError(f"""
 WARNING: The kernel used by this operating system version is unsupported:
     {release}
-This release requires kernel version 3.10.0 or higher. Future releases of this 
-pipeline will require kernel version 4.15.0 or higher.
-For more information, see {OS_SUPPORT_URL}."""
-        )
-    elif version < (4, 15):
-        raise OsVersionError(
-            f"""
+This release requires kernel version 3.10.0 or higher. Future releases of this
+pipeline will require kernel version 4.18.0 or higher.
+For more information, see {OS_SUPPORT_URL}.""")  # noqa: TRY003
+    elif version < (4, 18):
+        raise OsVersionError(f"""
 WARNING: The kernel used by this operating system version will no longer be
 supported in a future release:
     {release}
-Future releases of this pipeline will require kernel version 4.15.0 or
-higher. For more information, see {OS_SUPPORT_URL}."""
-        )
+Future releases of this pipeline will require kernel version 4.18.0 or
+higher. For more information, see {OS_SUPPORT_URL}.""")  # noqa: TRY003
 
 
 def check_libc_version(libc_ver: str | None) -> None:
@@ -156,71 +154,78 @@ def check_libc_version(libc_ver: str | None) -> None:
     except ValueError:
         return
     if libc_version < (2, 17):
-        raise OsVersionError(
-            f"""
+        raise OsVersionError(f"""
     WARNING: The glibc version of this operating system version is unsupported:
         {libc_ver}
     This release requires libc version 2.17 or higher. Future releases of this
     pipeline will require libc version 2.28 or higher.
-    For more information, see {OS_SUPPORT_URL}."""
-        )
+    For more information, see {OS_SUPPORT_URL}.""")  # noqa: TRY003
     elif libc_version < (2, 28):
-        raise OsVersionError(
-            f"""
+        raise OsVersionError(f"""
     WARNING: The glibc version of this operating system version will no longer
     be supported in a future release:
         {libc_ver}
     Future releases of this pipeline will require libc version 2.28 or higher.
-    For more information, see {OS_SUPPORT_URL}."""
-        )
+    For more information, see {OS_SUPPORT_URL}.""")  # noqa: TRY003
 
 
 def check_cpu_features() -> None:
+    """Raise OsVersionError if the current CPU lacks required SSE4.2, POPCNT, or AVX2 support."""
     so_file_name = os.path.join(os.path.dirname(__file__), "cpu_support.so")
     try:
         # Load the ssw library using ctypes
         lib = cdll.LoadLibrary(so_file_name)
     except OSError as err:
-        raise ImportError("Error loading cpu_support.so") from err
+        raise ImportError("Error loading cpu_support.so") from err  # noqa: TRY003
     cpu_supports_sse4_2 = lib.cpu_supports_sse4_2
     cpu_supports_sse4_2.restype = c_int
 
     if not cpu_supports_sse4_2():
-        raise OsVersionError(
-            f"""
+        raise OsVersionError(f"""
 WARNING: The current CPU does not support sse4.2 instructions.
 
 For more information, see
-{OS_SUPPORT_URL}."""
-        )
+{OS_SUPPORT_URL}.""")  # noqa: TRY003
 
     cpu_supports_popcnt = lib.cpu_supports_popcnt
     cpu_supports_popcnt.restype = c_int
     if not cpu_supports_popcnt():
-        raise OsVersionError(
-            f"""
+        raise OsVersionError(f"""
 WARNING: The current CPU does not support sse4.2 instructions.
 
 For more information, see
-{OS_SUPPORT_URL}."""
-        )
+{OS_SUPPORT_URL}.""")  # noqa: TRY003
 
-    cpu_supports_avx = lib.cpu_supports_avx
-    cpu_supports_avx.restype = c_int
-    if not cpu_supports_avx():
-        raise OsVersionError(
-            f"""
-WARNING: The current CPU does not support avx instructions.
-
-Future versions of 10X Genomics software will not support CPUs older than
-Intel Xeon E3 (Sandy Bridge) or AMD Opteron FX (circa 2011).
+    cpu_supports_avx2 = lib.cpu_supports_avx2
+    cpu_supports_avx2.restype = c_int
+    if not cpu_supports_avx2():
+        raise OsVersionError(f"""
+WARNING: The current CPU does not support AVX2 instructions, which are required.
 
 For more information, see
-{OS_SUPPORT_URL}."""
-        )
+{OS_SUPPORT_URL}.""")  # noqa: TRY003
 
 
-def is_int(s) -> bool:
+def check_future_cpu_features() -> None:
+    """Raise OsVersionError if the CPU lacks features that will be required in a future release."""
+    so_file_name = os.path.join(os.path.dirname(__file__), "cpu_support.so")
+    try:
+        lib = cdll.LoadLibrary(so_file_name)
+    except OSError as err:
+        raise ImportError("Error loading cpu_support.so") from err  # noqa: TRY003
+    cpu_supports_avx512f = lib.cpu_supports_avx512f
+    cpu_supports_avx512f.restype = c_int
+    if not cpu_supports_avx512f():
+        raise OsVersionError(f"""
+WARNING: The current CPU does not support AVX-512 instructions, which will be
+required in the future.
+
+For more information, see
+{OS_SUPPORT_URL}.""")  # noqa: TRY003
+
+
+def is_int(s) -> bool:  # noqa: ANN001
+    """Return whether s can be parsed as an int."""
     try:
         int(s)
     except ValueError:
@@ -228,7 +233,8 @@ def is_int(s) -> bool:
     return True
 
 
-def check_file(file_type, file_path: str, hostname) -> None:
+def check_file(file_type, file_path: str, hostname) -> None:  # noqa: ANN001
+    """Exit via martian if file_path is not an absolute, existing, readable file."""
     if not file_path.startswith("/"):
         martian.exit(f"Specified {file_type} file must be an absolute path: {file_path}")
     if not os.path.exists(file_path):
@@ -243,7 +249,13 @@ def check_file(file_type, file_path: str, hostname) -> None:
         )
 
 
-def check_folder(folder_type, folder_path: str, hostname, permission=os.X_OK) -> None:
+def check_folder(
+    folder_type,  # noqa: ANN001
+    folder_path: str,
+    hostname,  # noqa: ANN001
+    permission=os.X_OK,  # noqa: ANN001
+) -> None:
+    """Exit via martian if folder_path is not an absolute, existing, accessible folder."""
     if not folder_path.startswith("/"):
         martian.exit(f"Specified {folder_type} folder must be an absolute path: {folder_path}")
     if not os.path.exists(folder_path):
@@ -261,8 +273,12 @@ def check_folder(folder_type, folder_path: str, hostname, permission=os.X_OK) ->
 
 
 def check_folder_or_create(
-    folder_type, folder_path: str, hostname, permission: int = os.X_OK
+    folder_type,  # noqa: ANN001
+    folder_path: str,
+    hostname,  # noqa: ANN001
+    permission: int = os.X_OK,
 ) -> None:
+    """Exit via martian unless folder_path is a valid, accessible folder, creating it if absent."""
     if not folder_path.startswith("/"):
         martian.exit(f"Specified {folder_type} folder must be an absolute path: {folder_path}")
     if os.path.exists(folder_path):
@@ -317,7 +333,8 @@ def check_runinfo_xml(folder_path: str) -> str:
     return runinfo
 
 
-def check_refdata(reference_path: str, max_contigs=None) -> tuple[bool, str]:
+def check_refdata(reference_path: str, max_contigs=None) -> tuple[bool, str]:  # noqa: ANN001
+    """Validate a reference package's expected files, contig count, and naming."""
     hostname = socket.gethostname()
 
     # Determine if the reference package is a known 10X reference package
@@ -351,7 +368,7 @@ def check_refdata(reference_path: str, max_contigs=None) -> tuple[bool, str]:
     if not os.path.exists(
         os.path.join(reference_path, "fasta/genome.fa.flat")
     ) or not os.path.exists(os.path.join(reference_path, "fasta/genome.fa.gdx")):
-        return False, "Your reference doesn't appear to be indexed. Please run the mkref tool."
+        return False, "Your reference doesn't appear to be indexed. Please rebuild the reference."
 
     if os.path.getmtime(os.path.join(reference_path, "fasta/genome.fa.flat")) < os.path.getmtime(
         os.path.join(reference_path, "fasta/genome.fa")
@@ -369,7 +386,7 @@ system administrator.""".format(
             (
                 "please reinstall the 10X refdata\ntar file on "
                 if known_genome
-                else "please reindex your reference\nusing the mkref tool"
+                else "please rebuild your reference"
             ),
             hostname if known_genome else "",
             os.path.join(reference_path, "fasta", "genome.fa.*"),
@@ -408,8 +425,9 @@ system administrator.""".format(
 
 
 def check_open_fh() -> tuple[bool, str | None]:
+    """Check that the process and global open file handle limits meet the required minimums."""
     _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    if hard >= 0 and hard < MIN_PROCESS_NOFILE:
+    if 0 <= hard < MIN_PROCESS_NOFILE:
         return (
             False,
             f"On machine: {socket.gethostname()}, process open file handle hard limit ({hard}) is less than {MIN_PROCESS_NOFILE}. Please run 'ulimit -n {MIN_PROCESS_NOFILE}' before restarting the pipeline.",
@@ -440,6 +458,7 @@ def check_open_fh() -> tuple[bool, str | None]:
 def check_sample_indices(
     sample_item: Mapping[str, list[str]], sample_index_key: str = "sample_indices"
 ) -> tuple[list | None, str | None]:
+    """Validate and resolve a sample's index specs to a list of nucleotide sequences."""
     sample_indices = sample_item[sample_index_key]
     if not sample_indices:
         return None, "Sample indices must be a non-empty list"
@@ -493,6 +512,7 @@ def _make_some_gem_group(
 
 
 def check_gem_groups(sample_def: Iterable[SampleDef]) -> tuple[bool, str | None]:
+    """Validate that gem_group tags are consistent, contiguous, and start at 1."""
     gem_groups = [sd["gem_group"] for sd in sample_def]
     all_null = all(x is None for x in gem_groups)
     all_int = all(isinstance(x, int) for x in gem_groups)
@@ -531,6 +551,7 @@ def check_gem_groups(sample_def: Iterable[SampleDef]) -> tuple[bool, str | None]
 
 
 def check_ld_library_path() -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+    """Check that the 10X environment has been sourced, setting $_TENX_LD_LIBRARY_PATH."""
     if os.environ.get("_TENX_LD_LIBRARY_PATH") is None:
         return (
             False,
@@ -544,21 +565,21 @@ class _VersionCmd(NamedTuple):
     cmd: Callable[[], bytes]
 
 
-def _call(cmd) -> Callable[[], bytes]:
-    def fun():
-        return subprocess.check_output(cmd)
+def _call(cmd) -> Callable[[], bytes]:  # noqa: ANN001
+    def fun():  # noqa: ANN202
+        return subprocess.check_output(cmd)  # noqa: S603
 
     return fun
 
 
 def _grep(
-    cmd,
+    cmd,  # noqa: ANN001
     search: bytes,
 ) -> Callable[[], bytes]:
     assert isinstance(search, bytes)
 
-    def fun():
-        output = subprocess.check_output(cmd)
+    def fun():  # noqa: ANN202
+        output = subprocess.check_output(cmd)  # noqa: S603
         for line in output.split(b"\n"):
             if re.match(search, line):
                 return line
@@ -592,15 +613,16 @@ _PACKAGE_VERSION_CMDS: list[_VersionCmd] = [
 
 
 def record_package_versions() -> str:
+    """Return a report of installed versions of external tools used by the pipeline."""
     results: list[str] = []
     for package in _PACKAGE_VERSION_CMDS:
         name = package.name
         cmd = package.cmd
 
         version = b"not found"
-        try:
+        try:  # noqa: SIM105
             version = cmd()
-        except:
+        except Exception:  # noqa: BLE001,S110
             pass
         results.append("{}: {}\n".format(name, version.decode(errors="replace")))
     return "".join(results)

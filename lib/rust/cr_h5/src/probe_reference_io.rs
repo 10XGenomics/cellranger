@@ -1,9 +1,6 @@
-#![expect(missing_docs)]
 use crate::feature_reference_io::encode_ascii_xml;
 use anyhow::{Context, Result};
-use cr_types::GenomeName;
-use cr_types::probe_set::{Probe, ProbeRegion, ProbeType};
-use cr_types::reference::feature_reference::get_genome_from_feature_id;
+use cr_types::{GenomeName, Probe, ProbeRegion, ProbeType, get_genome_from_feature_id};
 use hdf5::Group;
 use hdf5::types::FixedAscii;
 use std::boxed::Box;
@@ -12,6 +9,7 @@ use std::iter::Iterator;
 use std::str::FromStr;
 use transcriptome::Gene;
 
+/// Length of probe data in HDF5 file.
 pub const PROBE_DATA_LEN: usize = 64;
 const PROBE_ID: &str = "probe_id";
 const PROBE_FEATURE_NAME: &str = "feature_name";

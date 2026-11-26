@@ -1,7 +1,7 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2015 10X Genomics, Inc. All rights reserved.
 #
+"""Build a cellranger/spaceranger-compatible reference from FASTA and GTF inputs."""
+
 from __future__ import annotations
 
 import csv
@@ -33,22 +33,24 @@ _GTF_TO_GENE_INDEX = os.path.join(
 )
 
 
-class DuplicateContigNameException(Exception):
+class DuplicateContigNameException(Exception):  # noqa: N818
     """Used to indicate the input file has multiple contigs with the same name."""
 
 
 class ReferenceBuilder(NewGtfParser):
-    def __init__(
+    """A builder for a cellranger/spaceranger reference package from input FASTA and GTF files."""
+
+    def __init__(  # noqa: ANN204, PLR0913, PLR0917
         self,
         genomes: list[str],
-        in_fasta_fns,
-        in_gtf_fns,
+        in_fasta_fns,  # noqa: ANN001
+        in_gtf_fns,  # noqa: ANN001
         out_dir: str | os.PathLike | None,
-        ref_version,
-        mkref_version,
+        ref_version,  # noqa: ANN001
+        mkref_version,  # noqa: ANN001
         num_threads: int = 1,
         mem_gb: int = 4,
-        prefixes_as_genomes=False,
+        prefixes_as_genomes=False,  # noqa: ANN001
     ):
         self.genomes = genomes
         # check that one genome is not a prefix of another. This is slightly stronger than what we
@@ -56,7 +58,7 @@ class ReferenceBuilder(NewGtfParser):
         for i, g1 in enumerate(self.genomes):
             for j, g2 in enumerate(self.genomes):
                 if i != j and g1.startswith(g2):
-                    raise GexReferenceError(
+                    raise GexReferenceError(  # noqa: TRY003
                         f"Supplied genome name '{g2}' is a prefix of genome name '{g1}'"
                     )
 
@@ -74,7 +76,7 @@ class ReferenceBuilder(NewGtfParser):
         self.genome_prefixes: list[str] | None = None
         self.format_genome_prefixes(prefixes_as_genomes)
 
-    def process_fasta(self):
+    def process_fasta(self):  # noqa: ANN201
         """Copy FASTA to fasta/genome.fa and samtools index."""
         print("Writing genome FASTA file into reference folder...")
         self.fasta_path = os.path.join(self.out_dir, cr_constants.REFERENCE_FASTA_PATH)
@@ -95,14 +97,14 @@ class ReferenceBuilder(NewGtfParser):
         # downstream, see CSR-1202
         if "Ignoring duplicate sequence" in output:
             error_msg = (
-                "mkref failed - your fasta file has duplicated sequence names in it."
+                "Reference build failed - your fasta file has duplicated sequence names in it."
                 "Please give every contig a unique name."
                 "\nsamtools faidx output is: " + output
             )
             raise DuplicateContigNameException(error_msg)
         print("...done\n")
 
-    def process_gtf(
+    def process_gtf(  # noqa: ANN201
         self, contig_lengths: dict[str, int] | None = None, no_transcript_fail: bool = False
     ):
         """Parse and write GTF and compute gtf pickle."""
@@ -123,13 +125,14 @@ class ReferenceBuilder(NewGtfParser):
         print("...done\n")
         return has_warning
 
-    def gzip_gtf(self):
+    def gzip_gtf(self):  # noqa: ANN201
+        """Compress the written GTF file in place with bgzip, updating gtf_path."""
         # From conda, should be a sibling of the interpreter.
         bgzip = os.path.join(os.path.dirname(sys.executable), "bgzip")
-        subprocess.check_call([bgzip, self.gtf_path])
+        subprocess.check_call([bgzip, self.gtf_path])  # noqa: S603
         self.gtf_path = self.gtf_path + ".gz"
 
-    def compute_metadata(self, extra_data_dict=None):
+    def compute_metadata(self, extra_data_dict=None):  # noqa: ANN001, ANN201
         """Compute hash of FASTA and GTF and write reference.json."""
         print("Writing genome metadata JSON file into reference folder...")
         print("Computing hash of genome FASTA file...")
@@ -162,7 +165,7 @@ class ReferenceBuilder(NewGtfParser):
             tk_safe_json.dump_numpy(metadata, f, sort_keys=True, indent=4)
         print("...done\n")
 
-    def make_star_index(self):
+    def make_star_index(self):  # noqa: ANN201
         """Generate STAR index for use with GEX pipelines."""
         print("Generating STAR genome index (may take over 8 core hours for a 3Gb genome)...")
         new_star_path = os.path.join(self.out_dir, cr_constants.REFERENCE_STAR_PATH)
@@ -172,7 +175,7 @@ class ReferenceBuilder(NewGtfParser):
         )
         print("...done.\n")
 
-    def get_contig_lengths(self):
+    def get_contig_lengths(self):  # noqa: ANN201
         """Determine contigs in reference and their lengths from the genome.fa.fai file."""
         assert self.fasta_path
         faidx = self.fasta_path + ".fai"
@@ -188,13 +191,13 @@ class ReferenceBuilder(NewGtfParser):
                 length = int(fields[1])
                 contig_lengths[chrom] = length
         if not contig_lengths:
-            raise GexReferenceError(
+            raise GexReferenceError(  # noqa: TRY003
                 f"The samtools-constructed FASTA index file {self.fasta_path} is empty. The supplied FASTA file(s) "
                 f"have no contigs: {self.in_fasta_fns}"
             )
         return contig_lengths
 
-    def build_gex_reference(self, out_dir_exists: bool = False):
+    def build_gex_reference(self, out_dir_exists: bool = False):  # noqa: ANN201
         """Construct a cellranger/spaceranger-compatible reference."""
         if not out_dir_exists:
             print(f"Creating new reference folder at {self.out_dir}")
@@ -211,7 +214,7 @@ class ReferenceBuilder(NewGtfParser):
         try:
             self.make_star_index()
         except subprocess.CalledProcessError as err:
-            raise GexReferenceError(
+            raise GexReferenceError(  # noqa: TRY003
                 "Failed to make genome index with STAR.  This can occasionally be caused by setting the argument `memgb` too low.\n"
                 f"Error was from running command '{err.cmd[0]}'\n{err}\n\n"
                 "Check stdout and stderr for more information."
@@ -221,7 +224,8 @@ class ReferenceBuilder(NewGtfParser):
 
         self.compute_metadata()
 
-    def format_genome_prefixes(self, prefixes_as_genomes: bool):
+    def format_genome_prefixes(self, prefixes_as_genomes: bool):  # noqa: ANN201
+        """Compute per-genome contig/gene name prefixes, padding to a uniform length."""
         if prefixes_as_genomes:
             self.genome_prefixes = self.genomes
             return
@@ -238,50 +242,56 @@ class ReferenceBuilder(NewGtfParser):
         else:
             self.genome_prefixes = self.genomes
 
-    def write_genome_fasta(self, out_fasta_fn: os.PathLike | str | bytes):
+    def write_genome_fasta(self, out_fasta_fn: os.PathLike | str | bytes):  # noqa: ANN201
+        """Concatenate input FASTA files into out_fasta_fn, prefixing contig names by genome."""
         # check that the first byte of fasta is >
         # helps us detect when a FASTA is gzipped for example
         for fn in self.in_fasta_fns:
             with open(fn, "rb") as fin:
                 byte1 = fin.read(1)
                 if byte1 == b"":
-                    raise GexReferenceError(f"Input FASTA file {fn} is empty")
+                    raise GexReferenceError(f"Input FASTA file {fn} is empty")  # noqa: TRY003
                 if byte1 != b">":
-                    raise GexReferenceError(
+                    raise GexReferenceError(  # noqa: TRY003
                         f"Input FASTA file {fn} is invalid. The first byte = {byte1!r} but it must be "
-                        "'>'. Note that gzipped FASTA files cannot be processed by mkref."
+                        "'>'. Note that gzipped FASTA files cannot be used to build a reference."
                     )
 
         if len(self.genomes) > 1:
             with open(out_fasta_fn, "w") as f:
-                for genome_prefix, in_fasta_fn in zip(self.genome_prefixes, self.in_fasta_fns):
+                for genome_prefix, in_fasta_fn in zip(
+                    self.genome_prefixes, self.in_fasta_fns, strict=False
+                ):
                     with open(in_fasta_fn) as g:
-                        for line in g:
-                            line = line.strip()
+                        for line_raw in g:
+                            line = line_raw.strip()
                             if line.startswith(">"):
                                 line = ">" + genome_prefix + "_" + line[1:]
                             f.write(line + "\n")
         else:
             shutil.copy(self.in_fasta_fns[0], out_fasta_fn)
 
-    def write_genome_gtf(
+    def write_genome_gtf(  # pylint: disable=too-many-locals  # noqa: ANN201
         self,
         out_gtf_fn: os.PathLike | str | bytes,
         contig_lengths: dict[str, int] | None = None,
         no_transcript_fail: bool = False,
     ):
+        """Write the combined, genome-prefixed GTF to out_gtf_fn; return True if a warning was raised."""
         has_warning = False
         assert self.genome_prefixes is not None
         with open(out_gtf_fn, "w") as f:
             writer = csv.writer(
                 f, delimiter="\t", quoting=csv.QUOTE_NONE, quotechar=None, lineterminator="\n"
             )
-            for genome_prefix, in_gtf_fn in zip(self.genome_prefixes, self.in_gtf_fns):
+            for genome_prefix, in_gtf_fn in zip(
+                self.genome_prefixes, self.in_gtf_fns, strict=False
+            ):
                 if len(self.genomes) > 1:
                     pfx = genome_prefix + "_"
                     len_pfx = len(pfx)
 
-                    def prefix_func(s: str, p=pfx):
+                    def prefix_func(s: str, p=pfx):  # noqa: ANN001, ANN202
                         return p + s
 
                     stripped_contig_lengths = (
@@ -295,7 +305,7 @@ class ReferenceBuilder(NewGtfParser):
                     )
                 else:
 
-                    def prefix_func(s: str):
+                    def prefix_func(s: str):  # noqa: ANN202
                         return s
 
                     stripped_contig_lengths = contig_lengths
@@ -349,7 +359,7 @@ class ReferenceBuilder(NewGtfParser):
                     )
         return has_warning
 
-    def validate_gtf(self):
+    def validate_gtf(self):  # noqa: ANN201
         """Verifies that the GTF file of the reference can be loaded.
 
         Uses the Rust GTF indexing code path, and makes sure it succeeds.
@@ -357,7 +367,7 @@ class ReferenceBuilder(NewGtfParser):
         with tempfile.NamedTemporaryFile(dir=self.out_dir, suffix=".json") as out_file:
             try:
                 cmd = [_GTF_TO_GENE_INDEX, self.out_dir, out_file.name]
-                subprocess.run(cmd, check=True, capture_output=True)
+                subprocess.run(cmd, check=True, capture_output=True)  # noqa: S603
 
             except subprocess.CalledProcessError as exc:
                 raise GexReferenceError(
@@ -366,10 +376,19 @@ class ReferenceBuilder(NewGtfParser):
 
 
 class STAR:
-    def __init__(self, reference_star_path):
+    """A builder for a STAR genome index at a given path."""
+
+    def __init__(self, reference_star_path):  # noqa: ANN001, ANN204
         self.reference_star_path = reference_star_path
 
-    def index_reference_with_mem_gb(self, in_fasta_fn, in_gtf_fn, num_threads=1, mem_gb=None):
+    def index_reference_with_mem_gb(  # noqa: ANN201
+        self,
+        in_fasta_fn,  # noqa: ANN001
+        in_gtf_fn,  # noqa: ANN001
+        num_threads=1,  # noqa: ANN001
+        mem_gb=None,  # noqa: ANN001
+    ):
+        """Build a STAR index, deriving STAR's sizing parameters from mem_gb and genome size."""
         # Estimate genome size based on fasta
         genome_size_b = float(os.path.getsize(in_fasta_fn))
         genome_size_gb = float(genome_size_b) / float(10**9)
@@ -382,8 +401,8 @@ class STAR:
                     genome_num_chrs += 1
 
         # Per STAR manual recommendations
-        sa_index_n_bases = min(14, int(math.log(genome_size_b, 2) / 2 - 1))
-        chr_bin_n_bits = min(18, int(math.log(genome_size_b / genome_num_chrs, 2)))
+        sa_index_n_bases = min(14, int(math.log2(genome_size_b) / 2 - 1))
+        chr_bin_n_bits = min(18, int(math.log2(genome_size_b / genome_num_chrs)))
 
         if mem_gb is None:
             sa_sparse_d = None
@@ -398,7 +417,7 @@ class STAR:
 
             min_mem_gb = int(genome_mem_gb + sa_index_mem_gb + 3)
             if mem_gb < min_mem_gb:
-                raise GexReferenceError(
+                raise GexReferenceError(  # noqa: TRY003
                     f"STAR requires at least {min_mem_gb} GB of memory when aligning reads to your reference.\nPlease start again with --memgb={min_mem_gb}."
                 )
 
@@ -422,18 +441,21 @@ class STAR:
             limit_ram=limit_ram,
         )
 
-    def index_reference(
+    def index_reference(  # noqa: ANN201
         self,
-        in_fasta_fn,
-        in_gtf_fn,
-        num_threads=1,
-        sa_sparse_d=None,
-        sa_index_n_bases=None,
-        chr_bin_n_bits=None,
-        limit_ram=None,
+        in_fasta_fn,  # noqa: ANN001
+        in_gtf_fn,  # noqa: ANN001
+        num_threads=1,  # noqa: ANN001
+        sa_sparse_d=None,  # noqa: ANN001
+        sa_index_n_bases=None,  # noqa: ANN001
+        chr_bin_n_bits=None,  # noqa: ANN001
+        limit_ram=None,  # noqa: ANN001
     ):
+        """Run STAR genomeGenerate to build the index at reference_star_path."""
         if os.path.exists(self.reference_star_path):
-            raise Exception(f"STAR reference path {self.reference_star_path} already exists")
+            raise FileExistsError(  # noqa: TRY003
+                f"STAR reference path {self.reference_star_path} already exists"
+            )
 
         os.mkdir(self.reference_star_path)
 
@@ -463,8 +485,8 @@ class STAR:
             tk_subproc.check_call(args)
         except subprocess.CalledProcessError as err:
             if err.returncode == -4:
-                raise RuntimeError(
-                    "mkref has failed because it is running on a computer that does not support some required instructions (AVX).  Please contact support@10xgenomics.com to learn how to work around this issue."
-                )
+                raise RuntimeError(  # noqa: TRY003
+                    "Reference build has failed because it is running on a computer that does not support some required instructions (AVX).  Please contact support@10xgenomics.com to learn how to work around this issue."
+                ) from err
             else:
-                raise err
+                raise err  # noqa: TRY201

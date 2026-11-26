@@ -1,5 +1,4 @@
 //! cr_aggr
-#![deny(missing_docs)]
 
 use anyhow::Result;
 use docopt::Docopt;
@@ -34,16 +33,16 @@ fn main() -> Result<()> {
         .unwrap_or_else(|e| e.exit());
 
     let (stage_registry, mro_registry) = martian_stages![
-        cr_aggr::merge_molecules::MergeMolecules,
-        cr_aggr::process_vdj_proto::ProcessVdjProto,
-        cr_aggr::setup_vdj_aggr::SetupVdjAggr,
-        cr_aggr::parse_aggr_csv::ParseAggrCsv,
-        cr_aggr::write_contig_proto::WriteContigProto,
-        cr_aggr::match_vdj_outs::MatchVdjOuts,
-        cr_aggr::write_aggr_ann::WriteAggrAnn,
-        cr_aggr::write_ws_json::WriteWsJson,
-        cr_aggr::create_antigen_clonotype_clustermap::CreateClonotypeClustermap,
-        cr_aggr::run_enclone_aggr::RunEncloneAggr,
+        cr_aggr::CreateClonotypeClustermap,
+        cr_aggr::MatchVdjOuts,
+        cr_aggr::MergeMolecules,
+        cr_aggr::ParseAggrCsv,
+        cr_aggr::ProcessVdjProto,
+        cr_aggr::RunEncloneAggr,
+        cr_aggr::SetupVdjAggr,
+        cr_aggr::WriteAggrAnn,
+        cr_aggr::WriteContigProto,
+        cr_aggr::WriteWsJson,
     ];
 
     if args.cmd_martian {

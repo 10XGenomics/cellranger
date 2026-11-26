@@ -3,17 +3,17 @@
 //! Genetic demultiplexing using cell barcode by ref/alt count matrices.
 #![deny(missing_docs)]
 
-mod souporcell;
-
+use self::souporcell::{
+    expectation_maximization, init_cluster_centers, load_cell_data, CellData, Params,
+};
 use anyhow::Result;
 use cr_types::{GeneticDemuxParams, Mtx};
 use itertools::Itertools;
 use metric::TxHashMap;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
-use souporcell::{
-    expectation_maximization, init_cluster_centers, load_cell_data, CellData, Params,
-};
+
+mod souporcell;
 
 type ClusterIdx = usize;
 type ProbMatrix = Vec<Vec<f32>>;

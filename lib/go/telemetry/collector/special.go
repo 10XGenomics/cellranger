@@ -29,6 +29,8 @@ func MakeSpecial(name string) (ValueExtractor, error) {
 		return new(successExtractor), nil
 	case "failed_stage":
 		return new(failedStageExtractor), nil
+	case "logged_failed_stage":
+		return new(loggedFailedStageExtractor), nil
 	case "perf_stats":
 		return perfStatsCollector{}, nil
 	}
@@ -181,5 +183,41 @@ func (failedStageExtractor) RequiresPipeline() bool {
 }
 
 func (failedStageExtractor) RequiresFailure() bool {
+	return true
+}
+
+// loggedFailedStageRegexp matches the mrp `_log` line that reports a stage as
+// failed, e.g.
+//
+//	2026-10-01 17:41:45 [runtime] (failed)    ID.<psid>.SC_MULTI_CS.MULTI_PREFLIGHT
+//
+// The capture group is the stage FQID without the leading `ID.<psid>.`.
+var loggedFailedStageRegexp = regexp.MustCompile(
+	`\[runtime\]\s+\(failed\)\s+ID\.[^.\s]+\.(\S+)`)
+
+// loggedFailedStageExtractor reports the first stage that the pipestance's
+// top-level `_log` records as failed, in the same format as
+// failedStageExtractor.
+type loggedFailedStageExtractor struct{ noBucketsExtractor }
+
+func (loggedFailedStageExtractor) MarshalJSON() ([]byte, error) {
+	return []byte(`{"special":"logged_failed_stage"}`), nil
+}
+
+// Start implements ValueExtractor.
+func (loggedFailedStageExtractor) Start(_ context.Context,
+	_ ValueContext, fc *FileContext, result chan<- any) {
+	if fc.files == nil {
+		fc.files = make(multiFileResultMap)
+	}
+	fc.files.getSink([]string{"_log"}).subscribe(
+		&LineFilter{Filter: loggedFailedStageRegexp.String()}, nil, result)
+}
+
+func (loggedFailedStageExtractor) RequiresPipeline() bool {
+	return true
+}
+
+func (loggedFailedStageExtractor) RequiresFailure() bool {
 	return true
 }

@@ -29,10 +29,13 @@ stage REPORT_CONTIGS(
     in  json   annotations,
     in  csv    filter_summary,
     in  tsv    umi_summary,
+    in  tsv    umi_assignment_summary,
     in  string prefix,
     out json   summary,
     src py     "stages/vdj/report_contigs",
 ) split (
+) using (
+    volatile = strict,
 )
 
 stage SUMMARIZE_VDJ_REPORTS(
@@ -45,5 +48,7 @@ stage SUMMARIZE_VDJ_REPORTS(
     out html         web_summary,
     out json         web_summary_data,
     src py           "stages/vdj/summarize_reports",
-) split (
+) using (
+    mem_gb   = 2,
+    volatile = strict,
 )

@@ -1,5 +1,4 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 // Miscellaneous functions.
 
@@ -11,7 +10,7 @@ use amino::nucleotide_to_aminoacid_sequence;
 use debruijn::dna_string::DnaString;
 use itertools::zip_eq;
 use rayon::prelude::*;
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 use vector_utils::{next_diff1_2, reverse_sort};
 
 pub(crate) fn create_exact_subclonotype_core(
@@ -223,9 +222,7 @@ pub(crate) fn find_exact_subclonotypes(
     let mut exact_clonotypes: Vec<_> = groups
         .into_par_iter()
         .filter_map(|(r, s)| {
-            let mut bc = (r..s)
-                .map(|t| (tig_bc[t][0].barcode.as_str(), t))
-                .collect::<Vec<_>>();
+            let mut bc: Vec<_> = (r..s).map(|t| (tig_bc[t][0].barcode.as_str(), t)).collect();
             bc.sort_unstable();
 
             // Create the exact subclonotype.

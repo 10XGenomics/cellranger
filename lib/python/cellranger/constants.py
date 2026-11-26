@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 #
 
@@ -139,7 +137,7 @@ AGG_CLOUPE_FIELD = "cloupe_file"
 
 
 # Namedtuples definitions
-class aggr_files(NamedTuple):
+class aggr_files(NamedTuple):  # noqa: N801
     paths: list[str]
     required: bool
     default_location: str

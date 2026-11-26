@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
 #
 #
@@ -7,6 +5,7 @@
 
 Generalizes the code for assigning features to cells.
 """
+
 from __future__ import annotations
 
 import itertools
@@ -78,17 +77,17 @@ FEATURE_CALL_COL = "feature_call"
 CELL_BARCODE_COL = "cell_barcode"
 
 
-def calculate_fat_tail_frac(
-    freqs_df,
-    start_at=4,
-    report_prefix="",
-    depth_suffix="",
+def calculate_fat_tail_frac(  # noqa: ANN201
+    freqs_df,  # noqa: ANN001
+    start_at=4,  # noqa: ANN001
+    report_prefix="",  # noqa: ANN001
+    depth_suffix="",  # noqa: ANN001
 ):
     """Takes the marginal_tag_frequencies df and computes the fat-tail metric."""
     freqs_df.drop(labels=[MULTIPLET_ROW_INDEX], inplace=True)
 
-    expected_freqs = freqs_df[MEASURABLE_COL].values
-    observed_freqs = freqs_df[OBSERVED_COL].values
+    expected_freqs = freqs_df[MEASURABLE_COL].values  # noqa: PD011
+    observed_freqs = freqs_df[OBSERVED_COL].values  # noqa: PD011
     num_lets = len(observed_freqs)
     num_recovered_cells = observed_freqs[0] + np.sum(
         observed_freqs[1:num_lets] * range(1, num_lets)
@@ -122,7 +121,7 @@ def get_multiplet_counts(obs_cells: float, n_gems: int = N_G) -> np.ndarray:
     return np.round(get_multiplet_counts_unrounded(obs_cells, n_gems=n_gems))
 
 
-class CellEstimateCantConvergeException(Exception):
+class CellEstimateCantConvergeException(Exception):  # noqa: N818
     """Used to signal errors due to estimating the expected number of cell."""
 
 
@@ -134,14 +133,14 @@ def calculate_expected_total_cells(obs_barcodes: int, n_gems: int = N_G) -> floa
     of different k-lets implied by that total number of barcodes.
     """
 
-    def to_minimize(x):
+    def to_minimize(x):  # noqa: ANN001, ANN202
         return np.power(
             obs_barcodes - np.sum(get_multiplet_counts_unrounded(x, n_gems=n_gems)), 2.0
         )
 
     z = optimize.minimize(to_minimize, x0=obs_barcodes * 1.1)
     if not z.success:
-        raise CellEstimateCantConvergeException(
+        raise CellEstimateCantConvergeException(  # noqa: TRY003
             "Could not estimate number of cells based on number of barcodes"
         )
     if z.fun > 2:
@@ -169,19 +168,19 @@ class FeatureAssignments:  # pylint: disable=too-few-public-methods
     correlated_features is a list of feature_ids
     """
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
         bc_indices: np.ndarray,
         umi_counts: int,
         is_contaminant: bool,
-        correlated_features=None,
+        correlated_features=None,  # noqa: ANN001
     ):
         self.bc_indices = bc_indices
         self.umi_counts = umi_counts
         self.is_contaminant = is_contaminant
         self.correlated_features = correlated_features
 
-    def __getitem__(self, item):
+    def __getitem__(self, item):  # noqa: ANN001, ANN204
         """This class replaces a bunch of untyped dictionaries.
 
         For backwards compatability we enable attr access this way.
@@ -297,7 +296,7 @@ def _gmm_init_kpp(x: np.ndarray, w: np.ndarray, rng: np.random.Generator) -> np.
     return _gmm_lloyd(x, w, np.array([x[i0], x[i1]], dtype=np.float64))
 
 
-def _gmm_m_step(x, w, resp, total_w):
+def _gmm_m_step(x, w, resp, total_w):  # noqa: ANN001, ANN202
     wr = resp * w[:, None]
     nk = wr.sum(axis=0) + _GMM_TEN_EPS
     mu = (wr * x[:, None]).sum(axis=0) / nk
@@ -309,7 +308,7 @@ def _gmm_m_step(x, w, resp, total_w):
     return pi, mu, var
 
 
-def _gmm_em_core(x, w, resp0, total_w):
+def _gmm_em_core(x, w, resp0, total_w):  # noqa: ANN001, ANN202
     pi, mu, var = _gmm_m_step(x, w, resp0, total_w)
     prev_ll = -np.inf
     ll = -np.inf
@@ -405,13 +404,13 @@ class AssignmentMetadata:
 
     # pylint: disable=too-many-instance-attributes,too-few-public-methods
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
-        num_cells,
-        num_cells_with_features,
-        num_cells_without_feature_umis,
-        num_singlets,
-        num_multiplets,
+        num_cells,  # noqa: ANN001
+        num_cells_with_features,  # noqa: ANN001
+        num_cells_without_feature_umis,  # noqa: ANN001
+        num_singlets,  # noqa: ANN001
+        num_multiplets,  # noqa: ANN001
     ):
         super().__init__()
         self.num_cells = num_cells
@@ -443,7 +442,7 @@ class FeatureAssigner:
     Determines "true presence" of a feature, above background.
     """
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
         sub_matrix: cr_matrix.CountMatrix,
         assignments: OrderedDict[bytes, FeatureAssignments] | None = None,
@@ -468,9 +467,9 @@ class FeatureAssigner:
                 feature assignments, such as the fraction with 1 feature,
                 multiple features, etc.
         """
-        assert isinstance(
-            sub_matrix, cr_matrix.CountMatrix
-        ), "matrix should be a CountMatrix object"
+        assert isinstance(sub_matrix, cr_matrix.CountMatrix), (
+            "matrix should be a CountMatrix object"
+        )
         self.sub_matrix = sub_matrix
         feature_types = self.sub_matrix.get_library_types()
         assert len(feature_types) == 1
@@ -509,7 +508,7 @@ class FeatureAssigner:
 
     # TODO: this can now be replaced with the same function from TagAssignmentsMatrix
     # TODO: do NOT modify this function further. it will be eventually removed.
-    def get_cells_per_feature(self):
+    def get_cells_per_feature(self):  # noqa: ANN201
         """Convenience function that returns a dict of (feature_id: [cell]) pairs."""
         if self.assignments is None:
             self.assignments = self.get_feature_assignments()
@@ -557,7 +556,7 @@ class FeatureAssigner:
         features_per_cell_table.sort_values(by=[FEATURE_CALL_COL], inplace=True, kind="mergesort")
         return features_per_cell_table
 
-    def compute_generic_assignment_metadata(self):
+    def compute_generic_assignment_metadata(self):  # noqa: ANN201
         """Returns metadata for feature assignments."""
         if self.features_per_cell_table is None:
             self.features_per_cell_table = self.get_features_per_cell_table()
@@ -575,7 +574,7 @@ class FeatureAssigner:
         )
 
     @staticmethod
-    def _compute_umi_thresholds(
+    def _compute_umi_thresholds(  # noqa: ANN205
         matrix: cr_matrix.CountMatrix,
         assts: dict[bytes, FeatureAssignments],
         multiplexing: bool = False,
@@ -653,7 +652,7 @@ class FeatureAssigner:
         return umi_thresholds
 
     @staticmethod
-    def _get_umi_interval(counts, threshold, pct_width=25) -> tuple[float, float]:
+    def _get_umi_interval(counts, threshold, pct_width=25) -> tuple[float, float]:  # noqa: ANN001
         """Returns the Q3 and Q1 percentiles.
 
         Returns:
@@ -711,8 +710,12 @@ class FeatureAssigner:
         return res
 
     # TODO: do NOT modify this function further. it will be eventually removed.
-    def get_generic_feature_calls_summary(
-        self, assignment_metadata, feature_mol_name, feature_bc_name, sep=FEATURE_SEPARATOR
+    def get_generic_feature_calls_summary(  # noqa: ANN201
+        self,
+        assignment_metadata,  # noqa: ANN001
+        feature_mol_name,  # noqa: ANN001
+        feature_bc_name,  # noqa: ANN001
+        sep=FEATURE_SEPARATOR,  # noqa: ANN001
     ):
         """Returns a Pandas dataframe that summarizes feature assignment metrics.
 
@@ -785,7 +788,7 @@ class FeatureAssigner:
         return np.sum(counts == 0)
 
     @staticmethod
-    def sort_by_feature_call(row):
+    def sort_by_feature_call(row):  # noqa: ANN001, ANN205
         """Returns feature_call field of a row from a Pandas df.
 
         Used in sorting.
@@ -805,7 +808,9 @@ class FeatureAssigner:
         feature_assignments_dict = {}
         for f_id, asst in self.assignments.items():
             if not isinstance(f_id, bytes):
-                raise ValueError(f"Feature ID {f_id} must be bytes, but was {type(f_id)}")
+                raise ValueError(  # noqa: TRY003, TRY004
+                    f"Feature ID {f_id} must be bytes, but was {type(f_id)}"
+                )
             if asst.is_contaminant:  # only relevant for multiplexing library
                 continue
 
@@ -836,7 +841,7 @@ class FeatureAssigner:
 class GuideAssigner(FeatureAssigner):
     """Sub-class of FeatureAssigner specific to CRISPR Library features."""
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
         matrix: cr_matrix.CountMatrix,
         *,
@@ -875,7 +880,7 @@ class GuideAssigner(FeatureAssigner):
         self._assigned_umi_minima = {}
         for feature_id in feature_ids:
             if not isinstance(feature_id, bytes):
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003, TRY004
                     f"Feature ID {feature_id} must be bytes but was {type(feature_id)}"
                 )
             # Extract this guide's per-cell counts by summing its matrix row directly. This is
@@ -931,7 +936,7 @@ class GuideAssigner(FeatureAssigner):
             return call_presence_with_histogram_gmm(
                 counts, min_umi_threshold=min_crispr_umi_threshold
             )
-        raise ValueError(f"Method {method} is not supported")
+        raise ValueError(f"Method {method} is not supported")  # noqa: TRY003
 
     def create_guide_assignments_matrix(self) -> FeatureAssignmentsMatrix:
         return self.create_feature_assignments_matrix()
@@ -963,7 +968,7 @@ class GuideAssigner(FeatureAssigner):
             if len(self.assignments[feature_id].bc_indices) > 0
         }
 
-    def get_feature_assignment_metrics(self, depth_suffix: str = ""):
+    def get_feature_assignment_metrics(self, depth_suffix: str = ""):  # noqa: ANN201
         """Feature assignment metrics for CRISPR library."""
         if self.assignment_metadata is None:
             self.assignment_metadata = self.compute_assignment_metadata()
@@ -983,7 +988,7 @@ class GuideAssigner(FeatureAssigner):
 class AntibodyOrAntigenAssigner(FeatureAssigner):
     """Sub-class of FeatureAssigner specific to Antibody or Antigen Library features."""
 
-    def __init__(self, matrix: cr_matrix.CountMatrix, feature_type: str):
+    def __init__(self, matrix: cr_matrix.CountMatrix, feature_type: str):  # noqa: ANN204
 
         super().__init__(
             matrix.select_features_by_type(feature_type),
@@ -1002,7 +1007,7 @@ class AntibodyOrAntigenAssigner(FeatureAssigner):
         assert self.method in SUPPORTED_METHODS, f"Method {self.method} not supported"
         self.assignment_list = [b"CD3", b"CD19", b"CD14"]
 
-    def get_feature_assignments(self):
+    def get_feature_assignments(self):  # noqa: ANN201
         return self.get_antibody_assignments()
 
     def get_antibody_assignments(self) -> dict[bytes, FeatureAssignments]:
@@ -1031,7 +1036,7 @@ class AntibodyOrAntigenAssigner(FeatureAssigner):
         return assignments
 
     @staticmethod
-    def _call_presence(counts, method: str = "GMM") -> np.ndarray:
+    def _call_presence(counts, method: str = "GMM") -> np.ndarray:  # noqa: ANN001
         """Calls the appropriate method on counts.
 
         Args:
@@ -1043,12 +1048,12 @@ class AntibodyOrAntigenAssigner(FeatureAssigner):
         """
         if method == "GMM":
             return call_presence_with_gmm_ab(counts)
-        raise ValueError(f"Method {method} is not supported")
+        raise ValueError(f"Method {method} is not supported")  # noqa: TRY003
 
-    def create_ab_assignments_matrix(self):
+    def create_ab_assignments_matrix(self):  # noqa: ANN201
         return self.create_feature_assignments_matrix()
 
-    def compute_assignment_metadata(self):
+    def compute_assignment_metadata(self):  # noqa: ANN201
         """Compute assignment metadata for Antibody library."""
         assignment_metadata = self.compute_generic_assignment_metadata()
 
@@ -1078,7 +1083,9 @@ class TagAssigner(FeatureAssigner):
                 `correlated_features` is a list of feature_ids
     """
 
-    def __init__(self, matrix: cr_matrix.CountMatrix, feature_type: str, n_gems: int = N_G):
+    def __init__(  # noqa: ANN204
+        self, matrix: cr_matrix.CountMatrix, feature_type: str, n_gems: int = N_G
+    ):
         FeatureAssigner.__init__(
             self,
             matrix,
@@ -1116,7 +1123,7 @@ class TagAssigner(FeatureAssigner):
         return assignments
 
     @staticmethod
-    def _call_presence(counts, method: str = "GMM") -> np.ndarray:
+    def _call_presence(counts, method: str = "GMM") -> np.ndarray:  # noqa: ANN001
         """Calls the appropriate method on counts.
 
         Args:
@@ -1128,7 +1135,7 @@ class TagAssigner(FeatureAssigner):
         """
         if method == "GMM":
             return call_presence_with_gmm_ab(counts)
-        raise ValueError(f"Method {method} is not supported")
+        raise ValueError(f"Method {method} is not supported")  # noqa: TRY003
 
     def create_tag_assignments_matrix(self) -> FeatureAssignmentsMatrix:
         return self.create_feature_assignments_matrix()
@@ -1173,18 +1180,20 @@ class TagAssigner(FeatureAssigner):
         res.update(self._compute_no_tag_metric(self.report_prefix, depth_suffix))
         return res
 
-    def _compute_no_tag_metric(self, report_prefix: str = "", depth_suffix: str = ""):
+    def _compute_no_tag_metric(  # noqa: ANN202
+        self, report_prefix: str = "", depth_suffix: str = ""
+    ):
         return {
             f"{report_prefix}frac_no_tag_assigned{depth_suffix}": self.assignment_metadata.frac_cells_without_features
         }
 
-    def _compute_no_tag_molecules_metric(self, report_prefix=""):
+    def _compute_no_tag_molecules_metric(self, report_prefix=""):  # noqa: ANN001, ANN202
         return {
             f"{report_prefix}frac_no_tag_molecules": self.assignment_metadata.frac_cells_without_feature_umis
         }
 
     @staticmethod
-    def _compute_efficiency_metrics(
+    def _compute_efficiency_metrics(  # noqa: ANN205
         expected_freqs: np.ndarray,
         observed_freqs: np.ndarray,
         report_prefix: str = "",
@@ -1219,7 +1228,7 @@ class TagAssigner(FeatureAssigner):
 
         return res
 
-    def get_feature_calls_summary(self):
+    def get_feature_calls_summary(self):  # noqa: ANN201
         """Feature calls summary table for Tag library."""
         if self.assignment_metadata is None:
             self.assignment_metadata = self.compute_assignment_metadata()
@@ -1267,8 +1276,7 @@ class TagAssigner(FeatureAssigner):
         measurable_fracs = self.get_measurable_multiplets_fractions(loading_rate)
         measurable_counts = np.round(
             # we only recover 1/corr_factor of those GEMs from the emulsion
-            measurable_fracs
-            * (self.n_gems / CORR_FACTOR)
+            measurable_fracs * (self.n_gems / CORR_FACTOR)
         )
 
         for i in range(1, MIN_POISSON_KLET + 1):
@@ -1368,17 +1376,18 @@ class TagAssigner(FeatureAssigner):
         """Get relative fraction of cells being stained by each tag."""
         if self.assignments is None:
             self.assignments = self.get_tag_assignments()
-        cell_counts = []
-        for _, asst in self.assignments.items():
-            if asst.is_contaminant:
-                continue
-            cell_counts.append(len(asst.bc_indices))
+        cell_counts = [
+            len(asst.bc_indices) for asst in self.assignments.values() if not asst.is_contaminant
+        ]
         total_cell_counts = float(sum(cell_counts))  # doublets get count twice and so forth
         cell_fractions = [tk_stats.robust_divide(x, total_cell_counts) for x in cell_counts]
         return cell_fractions
 
     @staticmethod
-    def get_poisson_multiplets_fractions(loading_rate, max_klet: int = MIN_POISSON_KLET):
+    def get_poisson_multiplets_fractions(  # noqa: ANN205
+        loading_rate,  # noqa: ANN001
+        max_klet: int = MIN_POISSON_KLET,
+    ):
         """Returns the fractions of GEMs for each n-let.
 
         Given a loading_rate and the maximum n,
@@ -1400,7 +1409,7 @@ class TagAssigner(FeatureAssigner):
         n_tags = sum(not asst.is_contaminant for asst in self.assignments.values())
         return _calculate_n_let_diversity_probs(n_let, n_tags)
 
-    def get_measurable_multiplets_fractions(self, loading_rate) -> np.ndarray:
+    def get_measurable_multiplets_fractions(self, loading_rate) -> np.ndarray:  # noqa: ANN001
         """Predict the fractions of GEMs containing different number of cells.
 
         Uses given number of cells.

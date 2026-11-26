@@ -1,7 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
+"""Preflight checks validating pipeline inputs before a run starts."""
+
 from __future__ import annotations
 
 import os
@@ -17,6 +17,7 @@ import cellranger.reference as cr_reference
 import cellranger.rna.feature_ref as rna_feature_ref
 import cellranger.rna.library as rna_library
 import cellranger.targeted.simple_utils as tgt_simple_utils
+import cellranger.universal_io as universal_io
 import tenkit.log_subprocess as tk_subproc
 import tenkit.preflight as tk_preflight
 from cellranger import csv_utils
@@ -53,16 +54,18 @@ if TYPE_CHECKING:
     from cellranger.mro_types import structs as mro_structs
 
 
-class PreflightException(Exception):
-    def __init__(self, msg):
+class PreflightException(Exception):  # noqa: N818
+    """Error raised when a preflight check fails."""
+
+    def __init__(self, msg):  # noqa: ANN001, ANN204
         super().__init__(msg)
         self.msg = msg
 
-    def __str__(self):
+    def __str__(self):  # noqa: ANN204
         return self.msg
 
 
-def check(result):
+def check(result):  # noqa: ANN001, ANN201
     """Translate (ok,msg) style from tenkit into an exception.
 
     Raises:
@@ -73,7 +76,8 @@ def check(result):
         raise PreflightException(msg)
 
 
-def is_int(s):
+def is_int(s):  # noqa: ANN001, ANN201
+    """Return True if `s` can be parsed as an integer."""
     try:
         int(s)
     except ValueError:
@@ -81,7 +85,8 @@ def is_int(s):
     return True
 
 
-def check_gex_or_ab_present(sample_def: list[SampleDef]):
+def check_gex_or_ab_present(sample_def: list[SampleDef]):  # noqa: ANN201
+    """Raise PreflightException unless at least one Gene Expression or Antibody Capture library is present."""
     # Skip this check if library type is all VDJ.
     if all(x.library_type == "VDJ" for x in sample_def):
         return
@@ -100,13 +105,18 @@ def check_gex_or_ab_present(sample_def: list[SampleDef]):
         )
 
 
-def check_os():
+def check_os():  # noqa: ANN201
+    """Warn if running on a deprecated operating system."""
     tk_preflight.warn_deprecated_os()
 
 
-def check_sample_def(
-    sample_defs: list[SampleDef], feature_ref=None, pipeline=None, is_spatial=False
+def check_sample_def(  # noqa: ANN201
+    sample_defs: list[SampleDef],
+    feature_ref=None,  # noqa: ANN001
+    pipeline=None,  # noqa: ANN001
+    is_spatial=False,  # noqa: ANN001
 ):
+    """Validate a list of sample definitions for consistency and required libraries."""
     hostname = socket.gethostname()
 
     # tenkit defines SampleDef as a TypedDict, so we need to convert to dict here
@@ -132,33 +142,53 @@ def check_sample_def(
     for sdef in sample_defs:
         read_path = sdef.read_path
         if read_path.strip() == "":
-            raise PreflightException("Empty fastq path specifed. Please specify an absolute path.")
-        if not read_path.startswith("/"):
-            raise PreflightException(
-                f"Specified FASTQ folder must be an absolute path: {read_path}"
+            raise PreflightException(  # noqa: TRY003
+                "Empty fastq path specifed. Please specify an absolute path."
             )
-        if not os.path.exists(read_path):
-            raise PreflightException(
-                f"On machine: {hostname}, specified FASTQ folder does not exist: {read_path}"
-            )
-        if os.path.isfile(read_path):
-            raise PreflightException(
-                f"Specified FASTQ path {read_path} is a file. The path is expected to be a directory."
-            )
-        if not os.access(read_path, os.X_OK):
-            raise PreflightException(
-                f"On machine: {hostname}, {cr_env.product()} does not have permission to open FASTQ folder: {read_path}"
-            )
-        if not os.listdir(read_path):
-            raise PreflightException("Specified FASTQ folder is empty: " + read_path)
+        if universal_io.is_remote_path(read_path):
+            # `startswith("/")` and `os.access` are local-filesystem-only
+            # questions with no meaning for a remote URI; existence and
+            # non-emptiness are the same question for a remote prefix, so
+            # `universal_io.is_dir` collapses them into one check, the same way it
+            # also rejects a path naming a single remote FASTQ object rather
+            # than a directory/prefix of them.
+            if not universal_io.is_dir(read_path):
+                raise PreflightException(  # noqa: TRY003
+                    f"On machine: {hostname}, specified FASTQ folder does not exist or is empty: {read_path}"
+                )
+        else:
+            if not read_path.startswith("/"):
+                raise PreflightException(  # noqa: TRY003
+                    f"Specified FASTQ folder must be an absolute path: {read_path}"
+                )
+            if not os.path.exists(read_path):
+                raise PreflightException(  # noqa: TRY003
+                    f"On machine: {hostname}, specified FASTQ folder does not exist: {read_path}"
+                )
+            if os.path.isfile(read_path):
+                raise PreflightException(  # noqa: TRY003
+                    f"Specified FASTQ path {read_path} is a file. The path is expected to be a directory."
+                )
+            if not os.access(read_path, os.X_OK):
+                raise PreflightException(  # noqa: TRY003
+                    f"On machine: {hostname}, {cr_env.product()} does not have permission to open FASTQ folder: {read_path}"
+                )
+            if not os.listdir(read_path):
+                raise PreflightException("Specified FASTQ folder is empty: " + read_path)
 
         lanes = sdef.lanes
         if lanes is not None:
             for lane in lanes:
                 if not is_int(lane):
-                    raise PreflightException("Lanes must be a comma-separated list of numbers.")
+                    raise PreflightException(  # noqa: TRY003
+                        "Lanes must be a comma-separated list of numbers."
+                    )
 
-        check(tk_preflight.check_sample_indices(sdef.to_dict()))
+        # CLI --fastqs / legacy --libraries format build SampleDefs via FastqArgs::get_sample_defs
+        # which sets sample_indices=["any"]. Universal-format SampleDefs from Library::to_sample_def
+        # set sample_indices=None for both Bcl2Fastq (Illumina) and long read (ONT/PacBio/Sbx).
+        if sdef.sample_indices is not None:
+            check(tk_preflight.check_sample_indices(sdef.to_dict()))
 
         if pipeline == cr_constants.PIPELINE_COUNT:
             if is_spatial:
@@ -192,15 +222,14 @@ def check_sample_def(
                 feature_ref is not None
                 and library_type is not None
                 and library_type != rna_library.GENE_EXPRESSION_LIBRARY_TYPE
-            ):
-                if not any(x.feature_type == library_type for x in feature_ref.feature_defs):
-                    raise PreflightException(
-                        "TXRNGR10017: You declared a library with "
-                        f"library_type = '{library_type}', but there are no features declared "
-                        "with that feature_type in the feature reference.\n"
-                        "Check that the 'library_type' field in the libraries csv matches at least "
-                        "1 entry in the 'feature_type' field in the feature reference CSV"
-                    )
+            ) and not any(x.feature_type == library_type for x in feature_ref.feature_defs):
+                raise PreflightException(  # noqa: TRY003
+                    "TXRNGR10017: You declared a library with "
+                    f"library_type = '{library_type}', but there are no features declared "
+                    "with that feature_type in the feature reference.\n"
+                    "Check that the 'library_type' field in the libraries csv matches at least "
+                    "1 entry in the 'feature_type' field in the feature reference CSV"
+                )
 
         elif pipeline == cr_constants.PIPELINE_VDJ:
             # library type can be missing, or VDJ
@@ -224,7 +253,8 @@ STAR_REQUIRED_FILES = [
 ]
 
 
-def check_refdata(reference_path: str):
+def check_refdata(reference_path: str):  # noqa: ANN201
+    """Validate that a reference transcriptome directory is complete and indexed."""
     assert reference_path is not None
     hostname = socket.gethostname()
     print(f"Checking reference_path ({reference_path}) on {hostname}...", flush=True)
@@ -233,7 +263,7 @@ def check_refdata(reference_path: str):
     for filename in required_files:
         p = os.path.join(reference_path, filename)
         if not os.path.isfile(p):
-            raise PreflightException(
+            raise PreflightException(  # noqa: TRY003
                 f"Your reference does not contain the expected files, or they are not readable. Please check your reference folder on {hostname}."
             )
 
@@ -242,21 +272,22 @@ def check_refdata(reference_path: str):
     p_gtf_gz = os.path.join(reference_path, cr_constants.REFERENCE_GENES_GTF_PATH + ".gz")
 
     if not os.path.isfile(p_gtf) and not os.path.isfile(p_gtf_gz):
-        raise PreflightException(
+        raise PreflightException(  # noqa: TRY003
             f"Your reference is missing gene annotations that should be present at {reference_path}/{cr_constants.REFERENCE_GENES_GTF_PATH}[.gz], or they are not readable. Please check your reference folder on {hostname}."
         )
 
     for filename in STAR_REQUIRED_FILES:
         p = os.path.join(reference_path, cr_constants.REFERENCE_STAR_PATH, filename)
         if not os.path.exists(p):
-            raise PreflightException(
-                "Your reference doesn't appear to be indexed. Please run the mkreference tool"
+            raise PreflightException(  # noqa: TRY003
+                "Your reference doesn't appear to be indexed. Please rebuild the reference."
             )
 
     validate_reference(reference_path)
 
 
-def expand_libraries_csv(csv_path):
+def expand_libraries_csv(csv_path):  # noqa: ANN001, ANN201
+    """Parse a libraries CSV into a list of sample definition rows."""
     required_cols = {"fastqs", "sample", rna_library.LIBRARY_TYPE}
     try:
         reader = csv_utils.load_csv_filter_comments(csv_path, "libraries", required_cols)
@@ -275,7 +306,7 @@ def expand_libraries_csv(csv_path):
             row[key] = row[key].strip()
 
         if row["sample"].strip() == "":
-            raise PreflightException(
+            raise PreflightException(  # noqa: TRY003
                 "Empty sample field in libraries csv. Please specify an non-empty sample value for each library."
             )
 
@@ -292,18 +323,28 @@ def expand_libraries_csv(csv_path):
     return sample_defs
 
 
-def check_file_properties(path: str, *, file_desc: str = "input"):
-    """Check that the input file exists and is readable."""
-    if not os.access(path, os.R_OK):
-        raise PreflightException(
+def check_file_properties(path: str, *, file_desc: str = "input"):  # noqa: ANN201
+    """Check that the input file exists and is readable, local or remote."""
+    if universal_io.is_remote_path(path):
+        # Read a byte, not just the metadata: an object store can allow
+        # HEAD but deny GET.
+        try:
+            with universal_io.open(path, "rb") as f:
+                f.read(1)
+        except OSError as err:
+            raise PreflightException(  # noqa: TRY003
+                f"{file_desc} file is not readable, please check file permissions: {path}"
+            ) from err
+    elif not os.access(path, os.R_OK):
+        raise PreflightException(  # noqa: TRY003
             f"{file_desc} file is not readable, please check file permissions: {path}"
         )
 
-    if os.stat(path).st_size == 0:
-        raise PreflightException(f"{file_desc} file {path} is empty.")
+    if universal_io.size(path) == 0:
+        raise PreflightException(f"{file_desc} file {path} is empty.")  # noqa: TRY003
 
 
-def try_load_feature_ref(transcriptome_ref_path, feature_ref_path):
+def try_load_feature_ref(transcriptome_ref_path, feature_ref_path):  # noqa: ANN001, ANN201
     """Try creating the feature reference object.
 
     Raises:
@@ -315,13 +356,13 @@ def try_load_feature_ref(transcriptome_ref_path, feature_ref_path):
         )
 
         rna_feature_ref.FeatureExtractor(feature_ref)
-        return feature_ref
+        return feature_ref  # noqa: TRY300
 
     except FeatureDefException as ex:
         raise PreflightException(str(ex)) from ex
 
 
-def check_environment():
+def check_environment():  # noqa: ANN201
     check(tk_preflight.check_open_fh())
 
 
@@ -344,7 +385,7 @@ _PACKAGE_VERSION_CMDS = [
 ]
 
 
-def record_package_versions(dest=sys.stdout):
+def record_package_versions(dest=sys.stdout):  # noqa: ANN001, ANN201
     """Print the versions of various dependencies to the given destination.
 
     Args:
@@ -358,41 +399,44 @@ def record_package_versions(dest=sys.stdout):
         print(name, version, sep=": ", file=dest, flush=True)
 
 
-def check_read_length(x):
+def check_read_length(x):  # noqa: ANN001, ANN201
     if x < 1:
-        raise PreflightException("Specified read length must be greater than or equal to 1.")
+        raise PreflightException(  # noqa: TRY003
+            "Specified read length must be greater than or equal to 1."
+        )
 
 
 #############################################################################################
-def check_feature_preflights(sample_def: list[SampleDef], feature_ref_path: str | None):
+def check_feature_preflights(  # noqa: ANN201
+    sample_def: list[SampleDef], feature_ref_path: str | None
+):
     """If any non "Gene Expression" libraries are present then the feature-ref is required."""
 
-    def is_not_gene_expression(sample: SampleDef):
+    def is_not_gene_expression(sample: SampleDef):  # noqa: ANN202
         library_type = sample.library_type
         if library_type is None:
             return False
         return library_type != rna_library.GENE_EXPRESSION_LIBRARY_TYPE
 
-    if any(is_not_gene_expression(x) for x in sample_def):
-        if feature_ref_path is None:
-            raise PreflightException(
-                "You must specify --feature-ref when using feature barcoding libraries."
-            )
+    if any(is_not_gene_expression(x) for x in sample_def) and feature_ref_path is None:
+        raise PreflightException(  # noqa: TRY003
+            "You must specify --feature-ref when using feature barcoding libraries."
+        )
 
-    def is_crispr_guide_capture(sample: SampleDef):
+    def is_crispr_guide_capture(sample: SampleDef):  # noqa: ANN202
         library_type = sample.library_type
         if library_type is None:
             return False
         return library_type == rna_library.CRISPR_LIBRARY_TYPE
 
-    def is_antigen_capture(sample: SampleDef):
+    def is_antigen_capture(sample: SampleDef):  # noqa: ANN202
         library_type = sample.library_type
         if library_type is None:
             return False
         return library_type == rna_library.ANTIGEN_LIBRARY_TYPE
 
     if any(is_antigen_capture(x) for x in sample_def):
-        raise PreflightException(
+        raise PreflightException(  # noqa: TRY003
             "Analysis of Antigen Capture libraries is unsupported in this product."
         )
 
@@ -412,7 +456,7 @@ def check_feature_preflights(sample_def: list[SampleDef], feature_ref_path: str 
 MINIMUM_TARGET_PANEL_GENES_PREFLIGHT = 10
 
 
-def check_targeting_preflights(
+def check_targeting_preflights(  # noqa: ANN201
     target_panel: str | None,
     reference_path: str | None,
     feature_reference_path: str | None,
@@ -435,7 +479,7 @@ def check_targeting_preflights(
         PreflightException: Any Preflight specific Exception
     """
     if reference_path is None and target_panel is None and feature_reference_path is None:
-        raise PreflightException(
+        raise PreflightException(  # noqa: TRY003
             "Must specify a transcriptome or probe set or feature reference path."
         )
 
@@ -481,7 +525,7 @@ def check_targeting_preflights(
             else "target panel or probe set"
         )
         if len(target_panel_genes) < MINIMUM_TARGET_PANEL_GENES_PREFLIGHT:
-            raise PreflightException(
+            raise PreflightException(  # noqa: TRY003
                 f"Ten or more genes must be specified in the {descriptive_name} file for compatibility with downstream analysis. Number of genes found: {len(target_panel_genes)}."
             )
 
@@ -492,7 +536,7 @@ def check_targeting_preflights(
             )
             probe_set_reference_genome = target_panel_metadata["reference_genome"]
             if not transcriptome_reference_genome == probe_set_reference_genome:
-                raise PreflightException(
+                raise PreflightException(  # noqa: TRY003
                     f"The reference genome of the transcriptome '{transcriptome_reference_genome}' and probe set '{probe_set_reference_genome}' must be identical."
                 )
 
@@ -500,7 +544,7 @@ def check_targeting_preflights(
         if gene_index is not None and all(
             gene_index.gene_id_to_int(gene_id) is None for gene_id in target_panel_genes
         ):
-            raise PreflightException(
+            raise PreflightException(  # noqa: TRY003
                 f"There are no gene IDs in common between the reference transcriptome and the {descriptive_name}.",
             )
 
@@ -529,23 +573,29 @@ def check_targeting_preflights(
                 raise PreflightException(str(e)) from e
 
 
-def check_molecule_info_contains_library_metrics(mol_info_fn, metrics_expected=[]):
+def check_molecule_info_contains_library_metrics(  # noqa: ANN201
+    mol_info_fn,  # noqa: ANN001
+    metrics_expected=None,  # noqa: ANN001
+):
+    """Raise PreflightException if a molecule info file lacks expected per-library metrics."""
+    if metrics_expected is None:
+        metrics_expected = []
     with MoleculeCounter.open(mol_info_fn, "r") as mc:
         num_libraries = mc.get_library_info()
         if num_libraries == 0:
-            raise PreflightException(
+            raise PreflightException(  # noqa: TRY003
                 f"The molecule info file {mol_info_fn} has no associated libraries."
             )
         # just check the any single library since it'll be the same for all
         for metric in metrics_expected:
             library_metrics = next(iter(mc.get_all_metrics()[LIBRARIES_METRIC].values()))
-            if metric not in library_metrics.keys():
-                raise PreflightException(
+            if metric not in library_metrics:
+                raise PreflightException(  # noqa: TRY003
                     f"The molecule info file {mol_info_fn} is too old and is missing the metric {metric}. Please rerun."
                 )
 
 
-def check_target_features_same(target_sets):
+def check_target_features_same(target_sets):  # noqa: ANN001, ANN201
     """Takes in a list of target sets."""
     # TODO: make this check the mol_info hash instead. should be able to just reuse
     # wtv function we use in aggr
@@ -558,15 +608,20 @@ def check_target_features_same(target_sets):
         elif target_set != global_target_set:
             inconsistent_genes.update(target_set.difference(global_target_set))
             inconsistent_genes.update(global_target_set.difference(target_set))
-            raise PreflightException(
+            raise PreflightException(  # noqa: TRY003
                 f"Target sets are not the same. Found inconsistent genes: {inconsistent_genes}"
             )
-        counter += 1
+        counter += 1  # noqa: SIM113
 
 
-def check_sample_info(
-    sample_def: list[SampleDef], reference_path, full_check, feature_ref_path=None, is_spatial=False
+def check_sample_info(  # noqa: ANN201
+    sample_def: list[SampleDef],
+    reference_path,  # noqa: ANN001
+    full_check,  # noqa: ANN001
+    feature_ref_path=None,  # noqa: ANN001
+    is_spatial=False,  # noqa: ANN001
 ):
+    """Validate sample definitions and, if provided, the feature reference file."""
     feature_ref = None
     if feature_ref_path is not None:
         print("Checking feature definition file...", flush=True)
@@ -582,15 +637,19 @@ def check_sample_info(
     )
 
 
-def check_targeting_method(targeting_method, target_sets):
+def check_targeting_method(targeting_method, target_sets):  # noqa: ANN001, ANN201
     """Determines the targeting method specified by a given panel or target file and compares the result to the specified value."""
     if targeting_method is None:  # targeting method only passed in by CS pipeline for this check
         return
 
     if len(target_sets) > 1:
-        raise PreflightException(f"Multiple different target sets found:\n\t{target_sets}")
+        raise PreflightException(  # noqa: TRY003
+            f"Multiple different target sets found:\n\t{target_sets}"
+        )
     elif len(target_sets) == 0:
-        raise PreflightException("A target or probe set was expected, but not found")
+        raise PreflightException(  # noqa: TRY003
+            "A target or probe set was expected, but not found"
+        )
 
     expected_name = TargetingMethod.get_file_name(targeting_method)
     check_file_properties(target_sets[0], file_desc=f"The {expected_name} csv")
@@ -601,7 +660,7 @@ def check_targeting_method(targeting_method, target_sets):
         )
 
         if len(target_set_metadata) == 0:
-            raise PreflightException(
+            raise PreflightException(  # noqa: TRY003
                 f"The {expected_name} file {target_sets[0]} contains no metadata."
             )
 
@@ -610,12 +669,12 @@ def check_targeting_method(targeting_method, target_sets):
         )
 
         if target_method_info is None:
-            raise PreflightException(
+            raise PreflightException(  # noqa: TRY003
                 f"No file format version specified in the {expected_name} file header. Please check your {expected_name} file."
             )
 
         if target_method_info.method != targeting_method:
-            raise PreflightException(
+            raise PreflightException(  # noqa: TRY003
                 f"The header in the {expected_name} file indicates this is a {target_method_info.file_format_tag} file. Please check your {expected_name} file."
             )
 
@@ -638,7 +697,7 @@ def check_targeting_method(targeting_method, target_sets):
         raise PreflightException(str(err)) from err
 
 
-def check_common_preflights(
+def check_common_preflights(  # noqa: ANN201
     full_check: bool,
     reference_path: str | None,
     r1_length: int | None,
@@ -646,6 +705,7 @@ def check_common_preflights(
     recovered_cells: mro_structs.CellCallingParam | None,
     force_cells: mro_structs.CellCallingParam | None,
 ):
+    """Run the common set of preflight checks shared across pipelines."""
     print("Checking reference...", flush=True)
     if reference_path is not None:
         check_refdata(reference_path)
@@ -667,6 +727,6 @@ def check_common_preflights(
     recovered_cells_val = recovered_cells["per_gem_well"] if recovered_cells else None
     force_cells_val = force_cells["per_gem_well"] if force_cells else None
     if recovered_cells_val is not None and force_cells_val is not None:
-        raise PreflightException(
+        raise PreflightException(  # noqa: TRY003
             "Cannot specify both --force-cells and --expect-cells in the same run."
         )

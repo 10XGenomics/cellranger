@@ -1,6 +1,5 @@
 //! Filter B cells based on UMI counts.
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 use crate::core::barcode_fate::BarcodeFate;
 use crate::core::defs::{CloneInfo, EncloneControl, ExactClonotype};

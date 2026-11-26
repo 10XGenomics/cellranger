@@ -1,15 +1,15 @@
-#![expect(missing_docs)]
 use crate::arc::types::{MAX_CLUSTERS_RANGE, validate_distance};
 use crate::mrp_args::MrpArgs;
 use crate::utils::{CliPath, validate_id};
-use anyhow::{Context, Result, anyhow, bail};
-use clap::{self, Parser, value_parser};
+use anyhow::{Context, Result, anyhow, ensure};
+use clap::{Parser, value_parser};
 use csv::StringRecord;
 use ordered_float::NotNan;
-use serde::{self, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::iter::zip;
 
+/// ARC aggr parameters
 #[derive(Parser, Debug, Clone)]
 pub struct AggrArgs {
     /// A unique run id and output folder name [a-zA-Z0-9_-]+ of maximum length
@@ -78,11 +78,13 @@ pub struct AggrArgs {
     #[clap(long)]
     pub dry: bool,
 
+    /// Martian parameters
     #[clap(flatten)]
     pub mrp: MrpArgs,
 }
 
 impl AggrArgs {
+    /// Create the Martian MRO parameters.
     pub fn to_mro_args(&self) -> Result<AggrMro> {
         let args = self.clone();
 
@@ -153,15 +155,15 @@ impl AggrDefs {
             };
             aggr_defs.push(row);
         }
-        if aggr_defs.is_empty() {
-            bail!("Unable to read provided csv: {path:?}\nNo records found");
-        }
+        ensure!(
+            !aggr_defs.is_empty(),
+            "Unable to read provided csv: {path:?}\nNo records found"
+        );
         for col in &metadata_names {
-            if aggr_defs.iter().all(|adef| adef.metadata[col].is_empty()) {
-                bail!(
-                    "Error processing aggr CSV: metadata column `{col}` has empty entries in every row."
-                );
-            }
+            ensure!(
+                !aggr_defs.iter().all(|adef| adef.metadata[col].is_empty()),
+                "Error processing aggr CSV: metadata column `{col}` has empty entries in every row."
+            );
         }
         Ok(AggrDefs(aggr_defs))
     }
@@ -222,10 +224,10 @@ pub mod tests {
             tmp.flush().unwrap();
 
             let aggr_defs = AggrDefs::from_csv(&CliPath::from(tmp.path())).unwrap().0;
-            let batch = aggr_defs
+            let batch: Vec<_> = aggr_defs
                 .iter()
                 .map(|def| def.metadata["batch"].as_str())
-                .collect::<Vec<_>>();
+                .collect();
             assert_eq!(batch, ["1", "2"]);
         }
 

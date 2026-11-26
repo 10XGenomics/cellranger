@@ -1,10 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
 
 """Here, you could find everything shown in the summary tab."""
-
 
 from __future__ import annotations
 
@@ -43,8 +40,12 @@ if TYPE_CHECKING:
 
 ALARMS = shared_constants.ALARMS
 
+
 _ANTIBODY_reads_lost_to_aggregate_GEMs = "ANTIBODY_reads_lost_to_aggregate_GEMs"
+
+
 _ANTIGEN_reads_lost_to_aggregate_GEMs = "ANTIGEN_reads_lost_to_aggregate_GEMs"
+
 ARC_V1_MULTIOME_DESCRIPTION = "Single Cell Multiome ATAC + Gene Expression v1"
 
 # Feature barcoding internel name <-> display name
@@ -107,26 +108,31 @@ COMMON_CELL_CALLING_METRIC_KEYS = [
     "filtered_reads_per_filtered_bc",
 ]
 
-CELL_CALLING_METRIC_KEYS = COMMON_CELL_CALLING_METRIC_KEYS + [
+CELL_CALLING_METRIC_KEYS = [
+    *COMMON_CELL_CALLING_METRIC_KEYS,
     "filtered_bcs_median_counts",
     "filtered_bcs_median_unique_genes_detected",
     "filtered_bcs_total_unique_genes_detected",
 ]
 
-TARGETED_CELL_CALLING_METRIC_KEYS_HC = COMMON_CELL_CALLING_METRIC_KEYS + [
+TARGETED_CELL_CALLING_METRIC_KEYS_HC = [
+    *COMMON_CELL_CALLING_METRIC_KEYS,
     "total_targeted_reads_per_filtered_bc",
     "median_umis_per_cell_on_target",
     "median_genes_per_cell_on_target",
     "num_genes_detected_on_target",
 ]
 
-TARGETED_CELL_CALLING_METRIC_KEYS_TL = COMMON_CELL_CALLING_METRIC_KEYS + [
+TARGETED_CELL_CALLING_METRIC_KEYS_TL = [
+    *COMMON_CELL_CALLING_METRIC_KEYS,
     "median_umis_per_cell_on_target",
     "median_genes_per_cell_on_target",
     "num_genes_detected_on_target",
 ]
 
+
 ANTIBODY_filtered_bcs_transcriptome_union = "ANTIBODY_filtered_bcs_transcriptome_union"
+
 ANTIBODY_CELL_CALLING_METRIC_KEYS = [
     ANTIBODY_filtered_bcs_transcriptome_union,
     "ANTIBODY_multi_transcriptome_total_raw_reads_per_filtered_bc",
@@ -188,6 +194,13 @@ SEQUENCING_ALARM_KEYS = [
     "umi_bases_with_q30_frac",
     "fraction_bc_outside_image",
 ]
+
+Q30_SEQUENCING_METRIC_KEYS = {
+    "bc_bases_with_q30_frac",
+    "read_bases_with_q30_frac",
+    "read2_bases_with_q30_frac",
+    "umi_bases_with_q30_frac",
+}
 
 AGGREGATION_METRIC_KEYS = [
     "frac_reads_kept",
@@ -281,19 +294,18 @@ SEGMENTATION_METRIC_ALARMS = [
 
 SEGMENTATION_FAILURE_ALARMS = ["no_segmented_cells_detected"]
 
-MAPPING_ALARMS = (
-    [
-        "transcriptome_conf_mapped_reads_frac",
-        "antisense_reads_frac",
-    ]
-    + SEGMENTATION_METRIC_ALARMS
-    + SEGMENTATION_FAILURE_ALARMS
-)
+MAPPING_ALARMS = [
+    "transcriptome_conf_mapped_reads_frac",
+    "antisense_reads_frac",
+    *SEGMENTATION_METRIC_ALARMS,
+    *SEGMENTATION_FAILURE_ALARMS,
+]
 
 TARGETED_MAPPING_ALARMS = [
     "multi_transcriptome_targeted_conf_mapped_reads_frac",
     "targeted_unsupported_panel",
-] + MAPPING_ALARMS
+    *MAPPING_ALARMS,
+]
 
 TEMP_LIG_MAPPING_ALARMS = [
     "genome_conf_mapped_reads_frac",
@@ -301,15 +313,15 @@ TEMP_LIG_MAPPING_ALARMS = [
     "multi_transcriptome_half_mapped_reads_frac",
     "multi_transcriptome_split_mapped_reads_frac",
 ]
-HD_TEMP_LIG_MAPPING_ALARMS = (
-    TEMP_LIG_MAPPING_ALARMS
-    + ["estimated_gdna_content"]
-    + SEGMENTATION_METRIC_ALARMS
-    + SEGMENTATION_FAILURE_ALARMS
-)
+HD_TEMP_LIG_MAPPING_ALARMS = [
+    *TEMP_LIG_MAPPING_ALARMS,
+    "estimated_gdna_content",
+    *SEGMENTATION_METRIC_ALARMS,
+    *SEGMENTATION_FAILURE_ALARMS,
+]
 
 
-def get_empty_rank_plot():
+def get_empty_rank_plot():  # noqa: ANN201
     """Generates a template for the barcode rank plot.
 
     The template can be used by components making different types of rank plots.
@@ -343,7 +355,7 @@ def get_empty_rank_plot():
     }
 
 
-def add_data(websummary_json, alarm_list, input_data):
+def add_data(websummary_json, alarm_list, input_data):  # noqa: ANN001, ANN201
     """Adds data to global dictionary."""
     if input_data is None:
         return
@@ -355,11 +367,12 @@ def add_data(websummary_json, alarm_list, input_data):
     return
 
 
-def hero_metrics(metadata, sample_data: SampleData, species_list):
+def hero_metrics(metadata, sample_data: SampleData, species_list):  # noqa: ANN001, ANN201
+    """Build the hero-metrics websummary data block, with alarms, for sample_data."""
     if sample_data is None or sample_data.summary is None:
         return None
 
-    def _generate_data_with_alarms(data, alarm_keys):
+    def _generate_data_with_alarms(data, alarm_keys):  # noqa: ANN001, ANN202
         alarms = metadata.gen_metric_list(sample_data.summary, alarm_keys, species_list)
         new_alarms = [metric.alarm_dict for metric in alarms if metric.alarm_dict]
         if new_alarms:
@@ -497,22 +510,22 @@ def _add_throughput_to_chemistry(chemistry_desc: str, sample_data: SampleData) -
     return chemistry_with_throughput
 
 
-def pipeline_info_table(  # noqa: PLR0912, pylint: disable=too-many-statements,too-many-locals,too-many-branches
+def pipeline_info_table(  # noqa: ANN201, PLR0912, PLR0915, pylint: disable=too-many-locals
     sample_data: SampleData,
     sample_properties: SampleProperties,
     pipeline: str,
-    metadata=None,
+    metadata=None,  # noqa: ANN001
     species_list: list[str] | None = None,
     sample_defs: list[dict] | None = None,
 ):
     """Generates a table of general pipeline information.
 
     Args:
-        sample_data:
-        sample_properties:
-        pipeline:
-        metadata:
-        species_list:
+        sample_data: sample summary metrics used to populate the table rows
+        sample_properties: properties of the sample/run, e.g. chemistry, spatial, target set
+        pipeline: the pipeline name, used to select the run/sample label and count-specific rows
+        metadata: metric annotations, used with species_list to raise a chemistry alarm if present
+        species_list: genomes/species to scope the chemistry alarm metric lookup to
         sample_defs: Map of sample_defs passed in from PARSE_CSV
     """
     assert isinstance(sample_properties, SampleProperties)
@@ -534,9 +547,9 @@ def pipeline_info_table(  # noqa: PLR0912, pylint: disable=too-many-statements,t
         # We may have different chemistries per library; need to collect them.
         # If chemistry for every library is the same, only produce one line.
         # Do not do this for spatial.
-        chem_desc_unique = set(
+        chem_desc_unique = {
             chem_def["description"] for chem_def in sample_properties.chemistry_defs.values()
-        )
+        }
         if len(chem_desc_unique) == 1:
             chemistry_row = [
                 ["Chemistry", _add_throughput_to_chemistry(chem_desc_unique.pop(), sample_data)]
@@ -557,13 +570,10 @@ def pipeline_info_table(  # noqa: PLR0912, pylint: disable=too-many-statements,t
         )
         chemistry_row = [["Chemistry", _add_throughput_to_chemistry(chemistry, sample_data)]]
 
-    if pipeline == shared_constants.PIPELINE_AGGR:
-        run_identifier = "Run"
-    else:
-        run_identifier = "Sample"
+    run_identifier = "Run" if pipeline == shared_constants.PIPELINE_AGGR else "Sample"
     rows = [
-        [" ".join([run_identifier, "ID"]), sample_properties.sample_id],
-        [" ".join([run_identifier, "Description"]), sample_properties.sample_desc],
+        [f"{run_identifier} ID", sample_properties.sample_id],
+        [f"{run_identifier} Description", sample_properties.sample_desc],
     ]
     rows.extend(chemistry_row)
 
@@ -838,8 +848,15 @@ def pipeline_info_table(  # noqa: PLR0912, pylint: disable=too-many-statements,t
     return to_return
 
 
-def create_table_with_alarms(
-    table_key, title, metric_keys, alarm_keys, metadata, sample_data, species_list
+def create_table_with_alarms(  # noqa: ANN201
+    table_key,  # noqa: ANN001
+    title,  # noqa: ANN001
+    metric_keys,  # noqa: ANN001
+    alarm_keys,  # noqa: ANN001
+    metadata,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    species_list,  # noqa: ANN001
+    na_metric_keys=frozenset(),  # noqa: ANN001
 ):
     """Sequencing info for GEX."""
     if sample_data is None or sample_data.summary is None:
@@ -859,7 +876,17 @@ def create_table_with_alarms(
                 "data": metadata.gen_metric_helptext(filtered_keys),
             }
             data_dict["table"] = {
-                "rows": [[metric.name, metric.value_string] for metric in metrics]
+                "rows": [
+                    [
+                        metric.name,
+                        (
+                            "N/A"
+                            if metric.parent_metric_info.name in na_metric_keys
+                            else metric.value_string
+                        ),
+                    ]
+                    for metric in metrics
+                ]
             }
     else:
         data_dict["help"] = {"title": title, "data": []}
@@ -873,11 +900,13 @@ def create_table_with_alarms(
     if alarm_keys:
         alarms = metadata.gen_metric_list(sample_data.summary, alarm_keys, species_list)
         # If a metric is from a barnyard and the cumulative version of the metric should be tested
-        # we do not check the non-cumulative metrics
+        # we do not check the non-cumulative metrics. Metrics forced to "N/A" aren't meaningful
+        # for this library's platform, so they shouldn't raise alerts either.
         alarms = [
             x
             for x in alarms
-            if not (
+            if x.parent_metric_info.name not in na_metric_keys
+            and not (
                 x.is_barnyard and x.parent_metric_info.include_cumulative and not x.is_cumulative
             )
         ]
@@ -889,9 +918,18 @@ def create_table_with_alarms(
     return result
 
 
-def sequencing_table(metadata, sample_data, species_list, is_targeted=False, is_hd=False):
+def sequencing_table(  # noqa: ANN201
+    metadata,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    species_list,  # noqa: ANN001
+    is_targeted=False,  # noqa: ANN001
+    is_hd=False,  # noqa: ANN001
+    display_q30_scores=True,  # noqa: ANN001
+):
     """Sequencing info for GEX."""
-    metric_keys = SEQUENCING_METRIC_KEYS if not is_targeted else TARGETED_SEQUENCING_METRIC_KEYS
+    metric_keys = list(
+        SEQUENCING_METRIC_KEYS if not is_targeted else TARGETED_SEQUENCING_METRIC_KEYS
+    )
     if is_hd:
         metric_keys.append("filtered_bcs_conf_mapped_barcoded_reads_cum_frac")
     return create_table_with_alarms(
@@ -902,12 +940,77 @@ def sequencing_table(metadata, sample_data, species_list, is_targeted=False, is_
         metadata,
         sample_data,
         species_list,
+        na_metric_keys=frozenset() if display_q30_scores else Q30_SEQUENCING_METRIC_KEYS,
     )
 
 
-def feature_barcode_sequencing_table(metadata, sample_data, species_list, feature_barcode):
+READS_PREPROCESSING_METRIC_KEYS = [
+    "total_raw_reads_count",
+    "reads_with_inserts_count",
+    "insert_full_length_frac",
+    "insert_truncated_frac",
+    "insert_size_median",
+]
+
+
+def reads_preprocessing_table(  # noqa: ANN201
+    metadata,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    species_list,  # noqa: ANN001
+    feature_barcode=None,  # noqa: ANN001
+    platform: str | None = None,
+):
+    """Reads pre-processing info for long-read chemistries (SBX/ONT/PacBio).
+
+    Gated on the presence of the raw-reads-count key in the summary, since these metrics are
+    only emitted when read pre-processing/trimming actually ran.
+    """
+    prefix = f"{feature_barcode}_" if feature_barcode else ""
+    gate_key = f"{prefix}total_raw_reads_count"
+    if sample_data is None or sample_data.summary is None or gate_key not in sample_data.summary:
+        return None
+
+    metric_keys = [f"{prefix}{key}" for key in READS_PREPROCESSING_METRIC_KEYS]
+    if feature_barcode in (None, rna_library.ANTIBODY_METRIC_PREFIX):
+        sample_data.summary[f"{prefix}sequencing_platform"] = platform
+        metric_keys.append(f"{prefix}sequencing_platform")
+    title = (
+        f"{FB_DISPLAY_NAME[feature_barcode]} Read Pre-Processing Metrics"
+        if feature_barcode
+        else "Read Pre-Processing Metrics"
+    )
+    table_key = (
+        f"{feature_barcode.upper()}_reads_preprocessing"
+        if feature_barcode
+        else "reads_preprocessing"
+    )
+
+    return create_table_with_alarms(
+        table_key,
+        title,
+        metric_keys,
+        [],
+        metadata,
+        sample_data,
+        species_list,
+    )
+
+
+def feature_barcode_sequencing_table(  # noqa: ANN201
+    metadata,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    species_list,  # noqa: ANN001
+    feature_barcode,  # noqa: ANN001
+    display_q30_scores=True,  # noqa: ANN001
+):
+    """Build the sequencing metrics table for the given feature barcode library type."""
     metric_keys = [f"{feature_barcode}_{i}" for i in SEQUENCING_METRIC_KEYS]
     alarm_keys = [f"{feature_barcode}_{i}" for i in SEQUENCING_ALARM_KEYS]
+    na_metric_keys = (
+        frozenset()
+        if display_q30_scores
+        else {f"{feature_barcode}_{k}" for k in Q30_SEQUENCING_METRIC_KEYS}
+    )
 
     return create_table_with_alarms(
         f"{feature_barcode.upper()}_sequencing",
@@ -917,10 +1020,16 @@ def feature_barcode_sequencing_table(metadata, sample_data, species_list, featur
         metadata,
         sample_data,
         species_list,
+        na_metric_keys=na_metric_keys,
     )
 
 
-def feature_barcode_application_table(metadata, sample_data, species_list, feature_barcode):
+def feature_barcode_application_table(  # noqa: ANN201
+    metadata,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    species_list,  # noqa: ANN001
+    feature_barcode,  # noqa: ANN001
+):
     """Feature barcoding application metric."""
     return create_table_with_alarms(
         f"{feature_barcode.upper()}_application",
@@ -933,7 +1042,7 @@ def feature_barcode_application_table(metadata, sample_data, species_list, featu
     )
 
 
-def mapping_table(metadata, sample_data, species_list):
+def mapping_table(metadata, sample_data, species_list):  # noqa: ANN001, ANN201
     """Mapping info table."""
     if sample_data.is_targeted():
         # Post library targeting
@@ -967,13 +1076,13 @@ def mapping_table(metadata, sample_data, species_list):
     )
 
 
-def cell_or_spot_calling_table(
-    metadata,
-    sample_data,
-    sample_properties,
-    species_list,
-    metric_keys,
-    alarm_keys,
+def cell_or_spot_calling_table(  # noqa: ANN201
+    metadata,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    sample_properties,  # noqa: ANN001
+    species_list,  # noqa: ANN001
+    metric_keys,  # noqa: ANN001
+    alarm_keys,  # noqa: ANN001
 ):
     """Cell calling data (table and plot)."""
     # TODO: Barnyard not currently in spatial
@@ -1013,14 +1122,14 @@ def cell_or_spot_calling_table(
         return to_return
 
 
-def summary_image_table(
-    metadata,
-    sample_data,
-    species_list,
-    metric_keys,
-    alarm_keys,
-    zoom_images,
-    regist_images=None,
+def summary_image_table(  # noqa: ANN201
+    metadata,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    species_list,  # noqa: ANN001
+    metric_keys,  # noqa: ANN001
+    alarm_keys,  # noqa: ANN001
+    zoom_images,  # noqa: ANN001
+    regist_images=None,  # noqa: ANN001
 ):
     """Image block for spatial samples."""
     tbl_name = "Image"
@@ -1042,7 +1151,8 @@ def summary_image_table(
     return table_dict
 
 
-def batch_correction_table(metadata, sample_data, species_list):
+def batch_correction_table(metadata, sample_data, species_list):  # noqa: ANN001, ANN201
+    """Build the chemistry batch correction metrics table."""
     metric_keys = [
         "batch_effect_score_before_correction",
         "batch_effect_score_after_correction",
@@ -1059,7 +1169,7 @@ def batch_correction_table(metadata, sample_data, species_list):
     )
 
 
-def normalization_summary_table(metadata, sample_data, sample_properties):
+def normalization_summary_table(metadata, sample_data, sample_properties):  # noqa: ANN001, ANN201
     """Report normalization metrics in aggr.
 
     The trick here is to use the batch prefix as the
@@ -1099,8 +1209,8 @@ def normalization_summary_table(metadata, sample_data, sample_properties):
         and "table" in table["normalization_summary"]
         and "rows" in table["normalization_summary"]["table"]
     ):
-        PRE_NORM = "Pre-Normalization"
-        POST_NORM = "Post-Normalization"
+        PRE_NORM = "Pre-Normalization"  # noqa: N806
+        POST_NORM = "Post-Normalization"  # noqa: N806
         data = {}
         for row_title, row_value in table["normalization_summary"]["table"]["rows"]:
             if PRE_NORM in row_title:
@@ -1116,14 +1226,12 @@ def normalization_summary_table(metadata, sample_data, sample_properties):
                 if metric_name not in data[POST_NORM]:
                     data[POST_NORM][metric_name] = [row_value]
         metrics = data[PRE_NORM].keys()
-        new_rows = []
-        for row_name in [PRE_NORM, POST_NORM]:
-            row_content = [row_name]
-            for metric in metrics:
-                row_content.append(data[row_name][metric][0])
-            new_rows.append(row_content)
+        new_rows = [
+            [row_name, *(data[row_name][metric][0] for metric in metrics)]
+            for row_name in [PRE_NORM, POST_NORM]
+        ]
 
-        table["normalization_summary"]["table"]["header"] = [" "] + list(metrics)
+        table["normalization_summary"]["table"]["header"] = [" ", *metrics]
         table["normalization_summary"]["table"]["rows"] = new_rows
 
     return table
@@ -1134,7 +1242,7 @@ def normalization_summary_table(metadata, sample_data, sample_properties):
 # Sample ID \t Fraction of Reads Kept \t Pre-Normalization Total Reads per Cell \t Pre-Normalization Confidently Mapped Barcoded Reads per Cell
 # samp1 \t XXXXX \t YYYYY \t AAAAA
 # samp2 \t ZZZZ \t RRRRR \t BBBBB
-def split_table_by_samples(table, table_name):
+def split_table_by_samples(table, table_name):  # noqa: ANN001, ANN201
     """Reorganize the table (from long into wide), one row for each sample id."""
     if (
         table is not None
@@ -1164,18 +1272,19 @@ def split_table_by_samples(table, table_name):
             if metric_name not in all_metrics:
                 all_metrics.append(metric_name)
 
-        new_rows = []
-        for row_name in all_samples:
-            row_content = [row_name]
-            for metric_name in all_metrics:
-                row_content.append(data[row_name].get(metric_name, float("NaN")))
-            new_rows.append(row_content)
+        new_rows = [
+            [
+                row_name,
+                *(data[row_name].get(metric_name, float("NaN")) for metric_name in all_metrics),
+            ]
+            for row_name in all_samples
+        ]
 
-        table[table_name]["table"]["header"] = ["Sample ID"] + all_metrics
+        table[table_name]["table"]["header"] = ["Sample ID", *all_metrics]
         table[table_name]["table"]["rows"] = new_rows
 
 
-def aggregation_by_sample_table(metadata, sample_data, sample_properties):
+def aggregation_by_sample_table(metadata, sample_data, sample_properties):  # noqa: ANN001, ANN201
     """Report per-sample normalization metrics in aggr."""
     if not isinstance(sample_properties, AggrCountSampleProperties):
         return None
@@ -1197,7 +1306,13 @@ def aggregation_by_sample_table(metadata, sample_data, sample_properties):
     return table
 
 
-def feature_barcode_aggregation_table(metadata, sample_data, sample_properties, feature_barcode):
+def feature_barcode_aggregation_table(  # noqa: ANN201
+    metadata,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    sample_properties,  # noqa: ANN001
+    feature_barcode,  # noqa: ANN001
+):
+    """Build the per-sample aggregation metrics table for the given feature barcode library type."""
     if not isinstance(sample_properties, AggrCountSampleProperties):
         return None
     metric_keys = [f"{feature_barcode}_{i}" for i in AGGREGATION_METRIC_KEYS]
@@ -1215,7 +1330,7 @@ def feature_barcode_aggregation_table(metadata, sample_data, sample_properties, 
     return table
 
 
-def _display_loupe_warning(sample_properties, to_return):
+def _display_loupe_warning(sample_properties, to_return):  # noqa: ANN001, ANN202
     """Display warning to websummary.
 
     if loupe file contains redundant information

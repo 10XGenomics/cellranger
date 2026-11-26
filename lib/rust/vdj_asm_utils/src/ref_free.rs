@@ -1,6 +1,5 @@
 //! The file contains reference-free code for finding paths in a graph and
 //! simplifying it.
-#![deny(missing_docs)]
 #![expect(clippy::many_single_char_names)]
 
 use graph_simple::GraphSimple;
@@ -495,10 +494,10 @@ fn drop_bottom(x: &mut Hyper, umi_id: &[i32]) {
         let mut c2: Vec<u32> = c.clone();
         c2.extend(c.iter().map(|&e| x.inv[e as usize]));
         unique_sort(&mut c2);
-        let mut u = c2
+        let mut u: Vec<_> = c2
             .iter()
             .flat_map(|&e| x.ids[e as usize].iter().map(|&id| umi_id[id as usize]))
-            .collect::<Vec<_>>();
+            .collect();
         u.sort_unstable();
         let mut freq = Vec::<(u32, i32)>::new();
         make_freq(&u, &mut freq);
@@ -611,7 +610,7 @@ fn branch_clean(x: &mut Hyper, umi_id: &[i32]) {
                 break;
             }
             let k = next_diff1_2(&z, j);
-            let us = z[j..k].iter().map(|(_, l)| *l).collect::<Vec<_>>();
+            let us: Vec<_> = z[j..k].iter().map(|&(_, l)| l).collect();
             let b = z[j].0;
             let e = x.h.g.e_from(v, b as usize);
             dels[e].append(&mut us.clone());

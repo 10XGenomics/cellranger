@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import martian
 import numpy as np
 
+import cellranger.feature.multiplexing.metrics_utils as multi_metrics_utils
 import cellranger.feature_ref as feature_ref
 import cellranger.rna.library as rna_library
 import tenkit.safe_json as tk_safe_json
@@ -37,6 +38,7 @@ stage COMPUTE_EXTRA_MULTIPLEXING_METRICS(
     in  json   multi_graph,
     in  json   sample_cell_barcodes,
     in  json   non_singlet_barcodes,
+    in  json   non_contaminant_tags,
     in  string multiplexing_method,
     out json   summary,
     src py     "stages/multi/compute_extra_multiplexing_metrics",
@@ -48,7 +50,11 @@ stage COMPUTE_EXTRA_MULTIPLEXING_METRICS(
 
 
 # calculate median CMO UMIs per singlet
-def calculate_median_cmo_umis_per_singlet(fbm_fname, singlet_barcodes_json, library_type):
+def calculate_median_cmo_umis_per_singlet(  # noqa: ANN201
+    fbm_fname,  # noqa: ANN001
+    singlet_barcodes_json,  # noqa: ANN001
+    library_type,  # noqa: ANN001
+):
     """Calculate the median CMO or Hashtag UMIs per singlet.
 
     Args:
@@ -82,32 +88,33 @@ def calculate_median_cmo_umis_per_singlet(fbm_fname, singlet_barcodes_json, libr
     return median_umis_per_singlet
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """COMPUTE_EXTRA_MULTIPLEXING_METRICS stage inputs."""
 
     molecule_info: mro_filetypes.h5
     filtered_feature_counts_matrix: mro_filetypes.h5
-    multi_graph: None | mro_filetypes.json
-    sample_cell_barcodes: None | mro_filetypes.json
-    non_singlet_barcodes: None | mro_filetypes.json
+    multi_graph: mro_filetypes.json | None
+    sample_cell_barcodes: mro_filetypes.json | None
+    non_singlet_barcodes: mro_filetypes.json | None
+    non_contaminant_tags: mro_filetypes.json | None
     multiplexing_method: str
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """COMPUTE_EXTRA_MULTIPLEXING_METRICS stage outputs."""
 
-    summary: None | mro_filetypes.json
+    summary: mro_filetypes.json | None
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """COMPUTE_EXTRA_MULTIPLEXING_METRICS chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """COMPUTE_EXTRA_MULTIPLEXING_METRICS chunk outputs."""
 
 
-def split(args: StageInputs):
+def split(args: StageInputs):  # noqa: ANN201
     matrix_dims = cr_matrix.CountMatrix.load_dims_from_h5(args.filtered_feature_counts_matrix)
     num_cells = matrix_dims[1]
     nnz = matrix_dims[2]
@@ -123,7 +130,7 @@ def split(args: StageInputs):
     }
 
 
-def main(_args: ChunkInputs, _outs: ChunkOutputs):
+def main(_args: ChunkInputs, _outs: ChunkOutputs):  # noqa: ANN201
     pass
 
 
@@ -133,7 +140,7 @@ def main(_args: ChunkInputs, _outs: ChunkOutputs):
 # - median CMO UMIs over all singlets
 # - fraction of CMO reads lost to multiplets
 # - fraction reads in cells on a per-tag basis
-def join(
+def join(  # noqa: ANN201
     args: StageInputs,
     outs: StageOutputs,
     _chunk_defs: list[ChunkInputs],
@@ -155,7 +162,7 @@ def join(
     singlet_metric_name = f"{lib_prefix}_median_cmo_umis_per_singlet"
     frac_reads_metric_name = f"{lib_prefix}_frac_reads_from_multiplets"
 
-    def tag_frac_metric_name_maker(tag):
+    def tag_frac_metric_name_maker(tag):  # noqa: ANN001, ANN202
         return f"tag_{tag}_frac_reads_in_cells"
 
     # Caclulate median CMO UMI per singlet
@@ -186,7 +193,7 @@ def join(
         )
 
         # get the list of tags from multi graph
-        tags = set(tag for names in config.sample_tag_ids().values() for tag in names)
+        tags = {tag for names in config.sample_tag_ids().values() for tag in names}
 
         # Calculate tag reads in cells for each tag
         for i, tag in enumerate(tag_names):
@@ -200,6 +207,24 @@ def join(
         # How many reads went to barcodes assigned as multiplets?
         metrics[frac_reads_metric_name] = tk_stats.robust_divide(
             np.sum(multiplet_counts), np.sum(total_counts)
+        )
+
+    # The fraction of reads from contaminant tags, reported with the JIBES metrics.
+    if args.non_contaminant_tags is not None:
+        with open(args.non_contaminant_tags) as f:
+            non_contaminant_tags = json.load(f)
+        name_fr_contaminants = (
+            rna_library.get_library_type_metric_prefix(rna_library.MULTIPLEXING_LIBRARY_TYPE)
+            + "observed_frac_contaminant_tag"
+        )
+        metrics.update(
+            multi_metrics_utils.add_jibes_suffix(
+                {
+                    name_fr_contaminants: multi_metrics_utils.get_frac_contaminant_tag_reads(
+                        non_contaminant_tags, args.molecule_info
+                    )
+                }
+            )
         )
 
     with open(outs.summary, "w") as outf:

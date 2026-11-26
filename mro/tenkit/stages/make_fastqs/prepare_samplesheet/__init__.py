@@ -1,7 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2016 10X Genomics, Inc. All rights reserved.
 #
+
+"""Build the bcl2fastq sample sheet and layout CSV from user-supplied lane/sample/index specs."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ stage PREPARE_SAMPLESHEET(
 """
 
 
-def get_barcode_mismatch_param(args):
+def get_barcode_mismatch_param(args):  # noqa: ANN001, ANN201
     """Return the bcl2fastq2 --barcode-mismatches parameter."""
     bcl2fastq2_args = args.bcl2fastq2_args
     arglist = bcl2fastq2_args.strip().split()
@@ -48,7 +48,7 @@ def get_barcode_mismatch_param(args):
     return "1"
 
 
-def make_csv_from_specs(specs, run_info_xml, output_dir):
+def make_csv_from_specs(specs, run_info_xml, output_dir):  # noqa: ANN001, ANN201
     """Given a set of lanes-sample-indices specs, generate.
 
     a CSV to convert into a simple layout for consumption
@@ -65,9 +65,7 @@ def make_csv_from_specs(specs, run_info_xml, output_dir):
         sample = spec["sample"]
         indices = spec["indices"]
 
-        for lane in lanes:
-            for index in indices:
-                out_rows.append([lane, sample, index])
+        out_rows.extend([lane, sample, index] for lane in lanes for index in indices)
 
     csv_path = os.path.join(output_dir, "layout.csv")
     with open(csv_path, "w") as csv_file:
@@ -76,7 +74,8 @@ def make_csv_from_specs(specs, run_info_xml, output_dir):
     return csv_path
 
 
-def determine_rc_i2(run_path, require_i2_detection):
+def determine_rc_i2(run_path, require_i2_detection):  # noqa: ANN001, ANN201
+    """Return whether I2 is reverse-complemented, exiting via martian if it cannot be determined."""
     rc_i2 = tk_bcl.RTAVersionInformation(run_path).rc_i2
 
     if rc_i2 is None and require_i2_detection:
@@ -101,7 +100,7 @@ Specify `--rc-i2-override=true` for NovaSeq reagent kits v1.5  and greater, or
     return rc_i2
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     specs = args.specs
     runinfo_path = tk_preflight.check_runinfo_xml(args.run_path)
 
@@ -161,8 +160,7 @@ def main(args, outs):
             filter_single_index=args.filter_single_index,
         )
     except tk_sheet.IndexAmbiguityException as e:
-        martian.exit(
-            f"""
+        martian.exit(f"""
 The sample sheet supplied has a sample index collision.  This can happen if the
 same sample index and lane were specified for multiple samples, or in certain
 cases where 10x Chromium i7 Multiplex Kit and i7 Multiplex Kit N samples were
@@ -179,11 +177,9 @@ match the sample indices exactly. The small percentage of reads that are a
 single base away from multiple sample indices will be ignored.
 
 Colliding sample index oligos: {e.message}
-"""
-        )
+""")
     except tk_sheet.SingleIndexFlowcellException:
-        martian.exit(
-            """
+        martian.exit("""
 The samplesheet contains a sample with a dual-index (i7/i5) sample index,
 but the flowcell was only run in a single-index (i7) configuration.  If you
 wish to proceed, please run mkfastq with one of the following arguments:
@@ -195,11 +191,9 @@ wish to proceed, please run mkfastq with one of the following arguments:
                            by an i7-only sample index, ignoring dual-indexed
                            samples.  Dual-indexed samples will not be
                            demultiplexed.
-"""
-        )
+""")
     except tk_sheet.DualIndexFlowcellException:
-        martian.exit(
-            """
+        martian.exit("""
 The samplesheet contains a sample with a single-index (i7 only) sample index,
 but the flowcell was run in a dual-index (i7/i5) configuration.  It is not
 possible to demultiplex dual-indexed 10x samples and single-indexed 10x samples
@@ -215,8 +209,7 @@ with one of the following arguments:
                            demultiplexed.
 NOTE: cellranger mkfastq no longer supports demultiplexing Single Cell 3' v1
 flowcells. Please use cellranger 3.1 or earlier for that purpose.
-"""
-        )
+""")
     except tk_sheet.NoFastqDataException as e:
         martian.exit(f"No FASTQ data is available for the specified parameters:\n{e}")
 

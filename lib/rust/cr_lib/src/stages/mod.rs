@@ -1,9 +1,14 @@
 //! cr_lib::stages
-#![deny(missing_docs)]
+
+use check_barcodes_compatibility::sample_valid_barcodes;
+use collate_metrics::SampleMetrics;
+use detect_chemistry::DetectedProbeBarcodePairingFile;
 
 mod align_and_count;
+mod align_first_process_reads;
 mod barcode_correction;
 mod build_per_sample_vdj_ws_contents;
+mod calculate_matrix_metrics;
 mod call_tags_genetic;
 mod call_tags_read_level;
 mod check_barcodes_compatibility;
@@ -13,9 +18,11 @@ mod collate_metrics;
 mod collate_probe_metrics;
 mod combine_chemistry_defs;
 mod compute_antigen_vdj_metrics;
+mod compute_ingest_guards;
 mod compute_subseq_metrics;
 mod copy_chemistry_spec;
 mod count_alleles;
+mod count_umis_by_barcode;
 mod create_multi_graph;
 mod demux_probe_bc_matrix;
 mod detect_chemistry;
@@ -35,17 +42,27 @@ mod merge_metrics_maps;
 mod merge_vdj_cell_barcodes;
 mod multi_preflight;
 mod multi_setup_chunks;
+mod multi_write_per_sample_matrices;
 mod parse_multi_config;
+mod pick_bam_outputs;
 mod pick_beam_analyzer;
+mod pick_read_aligner_outputs;
+mod pick_sample_value;
+mod recompress_bam;
+mod rescue_shunted_reads;
 mod rust_bridge;
+mod sanitize_vdj_analyzer;
 mod setup_reference_info;
 mod setup_vdj_analysis;
 mod setup_vdj_demux;
 mod split_perturbation_matrix;
+mod structify_per_sample_matrices;
+mod structify_per_sample_probe_files;
 mod summarize_matrix_dims;
 mod write_barcode_index;
 mod write_barcode_summary;
 mod write_crispr_only_matrix;
+mod write_filtered_matrix;
 mod write_gene_index;
 mod write_h5_matrix;
 mod write_matrix_market;
@@ -53,6 +70,8 @@ mod write_minimap_index;
 mod write_molecule_info;
 mod write_multi_web_summary;
 mod write_pos_bam;
+mod write_probe_bc_matrix;
+mod write_unsorted_bam;
 
 #[cfg(feature = "tenx_internal")]
 mod internal;
@@ -60,28 +79,30 @@ mod internal;
 mod stubs;
 
 pub use align_and_count::{
-    AlignAndCount, DEFAULT_TRANSCRIPTOME_MIN_SCORE, MAX_READ_ANN_SAMPLE, ReadShards,
+    AlignAndCount, AlignAndCountMetrics, DEFAULT_TRANSCRIPTOME_MIN_SCORE, MAX_READ_ANN_SAMPLE,
+    ReadShards,
 };
+pub use align_first_process_reads::{AlignFirstProcessReads, AlignFirstProcessReadsStageInputs};
 pub use barcode_correction::{BarcodeCorrection, correct_barcode_in_read};
 pub use build_per_sample_vdj_ws_contents::BuildPerSampleVdjWsContents;
+pub use calculate_matrix_metrics::CalculateMatrixMetrics;
 pub use call_tags_genetic::CallTagsGenetic;
 pub use call_tags_read_level::CallTagsReadLevel;
 pub use check_barcodes_compatibility::CheckBarcodesCompatibility;
-pub(super) use check_barcodes_compatibility::sample_valid_barcodes;
 pub use check_barcodes_compatibility_vdj::CheckBarcodesCompatibilityVdj;
 pub use check_single_beam_mode::CheckSingleBeamMode;
 pub use collate_metrics::CollateMetrics;
-pub(super) use collate_metrics::SampleMetrics;
 pub use collate_probe_metrics::CollateProbeMetrics;
 pub use combine_chemistry_defs::CombineChemistryDefs;
 pub use compute_antigen_vdj_metrics::ComputeAntigenVdjMetrics;
+pub use compute_ingest_guards::ComputeIngestGuards;
 pub use compute_subseq_metrics::ComputeSubseqMetrics;
 pub use copy_chemistry_spec::CopyChemistrySpec;
 pub use count_alleles::CountAlleles;
+pub use count_umis_by_barcode::CountUmisByBarcode;
 pub use create_multi_graph::CreateMultiGraph;
 pub use demux_probe_bc_matrix::DemuxProbeBcMatrix;
 pub use detect_chemistry::DetectChemistry;
-pub(super) use detect_chemistry::DetectedProbeBarcodePairingFile;
 pub use detect_chemistry_test::DetectChemistryTest;
 pub use detect_vdj_receptor::DetectVdjReceptor;
 pub use expect_single_barcode_whitelist::ExpectSingleBarcodeWhitelist;
@@ -91,24 +112,34 @@ pub use generate_cas_websummary::GenerateCasWebsummary;
 pub use get_chemistry_def::GetChemistryDef;
 pub use get_gdna_metrics::GetGdnaMetrics;
 pub use logic_not::LogicNot;
-pub use make_correction_map::MakeCorrectionMap;
+pub use make_correction_map::{MakeCorrectionMap, MakeCorrectionMapStageOutputs};
 pub use make_shard::MakeShard;
 pub use merge_metrics::MergeMetrics;
 pub use merge_metrics_maps::MergeMetricsMaps;
 pub use merge_vdj_cell_barcodes::MergeVdjCellBarcodes;
 pub use multi_preflight::MultiPreflight;
 pub use multi_setup_chunks::MultiSetupChunks;
-pub use parse_multi_config::{CellCalling, CountInputs, ParseMultiConfig};
+pub use multi_write_per_sample_matrices::MultiWritePerSampleMatrices;
+pub use parse_multi_config::{BarcodeAssignments, CellCalling, CountInputs, ParseMultiConfig};
+pub use pick_bam_outputs::PickBamOutputs;
 pub use pick_beam_analyzer::PickBeamAnalyzer;
+pub use pick_read_aligner_outputs::PickReadAlignerOutputs;
+pub use pick_sample_value::PickSampleValue;
+pub use recompress_bam::RecompressBam;
+pub use rescue_shunted_reads::{RescueShuntedReads, RescueShuntedReadsStageInputs};
 pub use rust_bridge::RustBridge;
+pub use sanitize_vdj_analyzer::SanitizeVdjAnalyzer;
 pub use setup_reference_info::SetupReferenceInfo;
 pub use setup_vdj_analysis::SetupVdjAnalysis;
 pub use setup_vdj_demux::SetupVDJDemux;
 pub use split_perturbation_matrix::SplitPerturbationMatrix;
+pub use structify_per_sample_matrices::StructifyPerSampleMatrices;
+pub use structify_per_sample_probe_files::StructifyPerSampleProbeFiles;
 pub use summarize_matrix_dims::SummarizeMatrixDims;
 pub use write_barcode_index::WriteBarcodeIndex;
 pub use write_barcode_summary::WriteBarcodeSummary;
 pub use write_crispr_only_matrix::WriteCrisprOnlyMatrix;
+pub use write_filtered_matrix::WriteFilteredMatrix;
 pub use write_gene_index::WriteGeneIndex;
 pub use write_h5_matrix::WriteH5Matrix;
 pub use write_matrix_market::WriteMatrixMarket;
@@ -116,6 +147,8 @@ pub use write_minimap_index::WriteMinimapIndex;
 pub use write_molecule_info::WriteMoleculeInfo;
 pub use write_multi_web_summary::{WriteMultiWebSummary, load_dist, write_web_summary_html};
 pub use write_pos_bam::{WritePosBam, make_bam_header};
+pub use write_probe_bc_matrix::WriteProbeBcMatrix;
+pub use write_unsorted_bam::WriteUnsortedBam;
 
 /// The StageInputs of a MartianStage.
 pub type StageInputs<T> = <T as martian::MartianStage>::StageInputs;

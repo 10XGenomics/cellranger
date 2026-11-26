@@ -1,11 +1,16 @@
-// Constants used for ShardIO operations
-// in align_and_count and barcode_sort
-// we only need these here because we need DISK_CHUNK_SZ to estimate memory usage. Once ShardReader
-// has API to provide that, these can return to the stages where they are used
-// TODO: Set the parameters optimally?
-#![expect(missing_docs)]
+//! Constants used for ShardIO operations in align_and_count and barcode_sort.
+
+/// Send buffer size for alignment/barcode sorting.
 pub const ALN_BC_SEND_BUFFER_SZ: usize = 256;
+
+/// Item buffer size for alignment/barcode sorting.
 pub const ALN_BC_ITEM_BUFFER_SZ: usize = 1_048_576;
+
+/// Disk chunk size for alignment/barcode sorting.
 pub const ALN_BC_DISK_CHUNK_SZ: usize = 8_192;
-// 8MiB if ~1kB per record
+
+/// Bytes in a gibibyte.
 pub const ALN_BC_GIB: f64 = 1_073_741_824.0;
+
+/// BAM buffer size.
+pub const ALN_BAM_BUFFER_SZ: usize = 500_000;

@@ -1,5 +1,4 @@
 // Cell Annotation Web Summary Parameters used across multi, count, and spatial
-#![deny(missing_docs)]
 use anyhow::{Ok, Result};
 use martian_derive::MartianStruct;
 use martian_filetypes::FileTypeRead;
@@ -611,6 +610,18 @@ pub fn generate_cas_de_warn_alert() -> Alert {
         title: CELL_ANNOTATION_DE_WARN_TITLE.to_string(),
         formatted_value: None,
         message: CELL_ANNOTATION_DE_WARN_MESSAGE.to_string(),
+    }
+}
+/// Generates the banner for the web summary of a deprecated annotate `command`, such as
+/// `cellranger annotate`.
+pub fn generate_annotate_deprecation_alert(command: &str) -> Alert {
+    Alert {
+        level: AlertLevel::Warn,
+        title: format!("{command} is deprecated"),
+        formatted_value: None,
+        message: format!(
+            "{command} is deprecated and will be removed in a future release. Similar functionality is supported in Sentira Single Cell Analysis at <a href='https://cloud.10xgenomics.com/' target='_blank' rel='noopener noreferrer'>https://cloud.10xgenomics.com/</a>."
+        ),
     }
 }
 /// Generates a warning alert for barcode mismatches during cell annotation.

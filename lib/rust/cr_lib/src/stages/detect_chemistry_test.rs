@@ -1,10 +1,8 @@
 //! Martian stage DETECT_CHEMISTRY_TEST
-#![deny(missing_docs)]
 
 use crate::stages::detect_chemistry::{DetectChemistry, DetectChemistryStageInputs};
 use anyhow::Result;
-use cr_types::LibraryType;
-use cr_types::chemistry::ChemistryName;
+use cr_types::{ChemistryName, LibraryType};
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
@@ -41,7 +39,7 @@ pub struct DetectChemistryTest;
 
 const ITEMS_PER_CHUNK: usize = 100;
 
-#[make_mro(mem_gb = 32)]
+#[make_mro(mem_gb = 32, volatile = strict)]
 impl MartianStage for DetectChemistryTest {
     type StageInputs = StageInputs;
     type StageOutputs = StageOutputs;

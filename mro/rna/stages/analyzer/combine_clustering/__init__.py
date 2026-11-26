@@ -1,8 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
-
+"""Stage COMBINE_CLUSTERING: merge k-means, graph, and hierarchical clustering results."""
 
 import os
 
@@ -27,7 +25,7 @@ stage COMBINE_CLUSTERING(
 """
 
 
-def hardlink_files_in_dir(src_dir, dest_dir):
+def hardlink_files_in_dir(src_dir, dest_dir):  # noqa: ANN001, ANN201
     """Hardlink all files in src_dir to dest_dir."""
     for filename in os.listdir(src_dir):
         cr_io.hardlink_with_fallback(
@@ -36,7 +34,7 @@ def hardlink_files_in_dir(src_dir, dest_dir):
         )
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     analysis_io.combine_h5_files(
         [x for x in (args.kmeans_h5, args.graphclust_h5, args.hclust_h5) if x is not None],
         outs.clustering_h5,

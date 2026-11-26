@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2015 10X Genomics, Inc. All rights reserved.
 #
 
@@ -93,7 +91,7 @@ def chunk_reference(
     chrom_lengths = input_bam.lengths
     genome_size = sum(chrom_lengths)
     chunk_size = int(np.ceil(float(genome_size) / nchunks))
-    process = [(chrom, 0, end) for chrom, end in zip(chroms, chrom_lengths)]
+    process = [(chrom, 0, end) for chrom, end in zip(chroms, chrom_lengths, strict=False)]
 
     chunks: list[list[tuple[str, int, int]]] = []
     if include_unmapped:
@@ -118,6 +116,6 @@ def chunk_reference(
     return [c for c in chunks if len(c)]
 
 
-def get_ref_name_from_genomes(genomes: Iterable[str]):
+def get_ref_name_from_genomes(genomes: Iterable[str]):  # noqa: ANN201
     # Jira: CELLRANGER-9146: Use MULTI_GENOME_SEPARATOR instead of "_and_"
     return "_and_".join(genomes)

@@ -17,7 +17,6 @@ import numpy as np
 if TYPE_CHECKING:
     from cellranger.feature_ref import FeatureReference
 
-# pylint: disable=invalid-name
 
 # Diffexp table keys
 DIFFEXP_TABLE_FEATURE_ID_KEY = "Feature ID"
@@ -74,19 +73,17 @@ class DifferentialExpression(NamedTuple):
             if (
                 not field_names
                 or len(field_names) < 2
-                or DIFFEXP_TABLE_FEATURE_ID_KEY != field_names[0]
-                or DIFFEXP_TABLE_FEATURE_NAME_KEY != field_names[1]
+                or field_names[0] != DIFFEXP_TABLE_FEATURE_ID_KEY
+                or field_names[1] != DIFFEXP_TABLE_FEATURE_NAME_KEY
             ):
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     f"CSV did not begin with fields {DIFFEXP_TABLE_FEATURE_ID_KEY} and {DIFFEXP_TABLE_FEATURE_NAME_KEY}"
                 )
 
-        array_list_of_lists = []
         with open(csv_path) as f:
             csvreader = csv.reader(f)
             next(csvreader)
-            for row in csvreader:
-                array_list_of_lists.append(list(map(float, row[2:])))
+            array_list_of_lists = [[float(c) for c in row[2:]] for row in csvreader]
 
         return cls(data=np.array(array_list_of_lists))
 
@@ -99,10 +96,10 @@ class DifferentialExpression(NamedTuple):
             if (
                 not field_names
                 or len(field_names) < 2
-                or DIFFEXP_TABLE_FEATURE_ID_KEY != field_names[0]
-                or DIFFEXP_TABLE_FEATURE_NAME_KEY != field_names[1]
+                or field_names[0] != DIFFEXP_TABLE_FEATURE_ID_KEY
+                or field_names[1] != DIFFEXP_TABLE_FEATURE_NAME_KEY
             ):
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     f"CSV did not begin with fields {DIFFEXP_TABLE_FEATURE_ID_KEY} and {DIFFEXP_TABLE_FEATURE_NAME_KEY}"
                 )
             return int((len(field_names) - 2) / 3)

@@ -1,31 +1,26 @@
 //! Martian stage FILTER_SAMPLE_SPECIFIC
-#![expect(missing_docs)]
 
 use anyhow::Result;
-use barcode::whitelist::BarcodeId;
-use cr_types::chemistry::{ChemistryDefs, ChemistryDefsExt};
-use cr_types::filtered_barcodes::FilteredBarcodesCsv;
-use cr_types::{Fingerprint, FingerprintFile};
+use barcode::BarcodeId;
+use cr_types::{ChemistryDef, FilteredBarcodesCsv};
 use itertools::Itertools;
 use martian::{MartianMain, MartianRover};
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
-use martian_filetypes::{FileTypeRead, LazyFileTypeIO, LazyWrite};
+use martian_filetypes::{LazyFileTypeIO, LazyWrite};
 use metric::TxHashSet;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use vdj_ann::annotate::ContigAnnotation;
-use vdj_filter_barcodes::filter_barcode_level::overhang_demux_filter;
-use vdj_filter_barcodes::filter_log::{VdjFilterLogFormat, extend_filter_log};
+use vdj_ann::ContigAnnotation;
+use vdj_filter_barcodes::{VdjFilterLogFormat, extend_filter_log, sample_barcode_demux_filter};
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+#[expect(missing_docs)]
 pub struct FilterSampleSpecificStageInputs {
     pub contig_annotations: JsonFile<Vec<ContigAnnotation>>,
-    pub vdj_chemistry_def: ChemistryDefs,
-    pub sample_fingerprint: Option<FingerprintFile>,
+    pub vdj_chemistry_def: ChemistryDef,
+    pub sample_barcode_ids: Option<TxHashSet<String>>,
     pub filtered_barcodes: Option<FilteredBarcodesCsv>,
     pub is_antibody_only: Option<bool>,
-    pub is_non_targeted_gex: Option<bool>,
     pub filter_diagnostics: VdjFilterLogFormat,
 }
 
@@ -35,9 +30,15 @@ pub struct FilterSampleSpecificStageOutputs {
     pub filter_diagnostics: VdjFilterLogFormat,
 }
 
+/// Return whether to populate `is_gex_cell` from the GEX filtered barcodes.
+fn should_load_gex_cells(is_antibody_only: Option<bool>) -> bool {
+    is_antibody_only == Some(false)
+}
+
+/// Martian stage FILTER_SAMPLE_SPECIFIC
 pub struct FilterSampleSpecific;
 
-#[make_mro(mem_gb = 4)]
+#[make_mro(mem_gb = 2, volatile = strict)]
 impl MartianMain for FilterSampleSpecific {
     type StageInputs = FilterSampleSpecificStageInputs;
     type StageOutputs = FilterSampleSpecificStageOutputs;
@@ -48,51 +49,52 @@ impl MartianMain for FilterSampleSpecific {
         let mut filter_logger =
             extend_filter_log(args.filter_diagnostics, &filter_diagnostics_file);
 
-        // OH demux filter
-        let demuxed_bcs = if let (Some(overhang_read_barcode), Some(fingerprint)) = (
-            args.vdj_chemistry_def.overhang_read_barcode(),
-            args.sample_fingerprint,
+        let demuxed_bcs = match (
+            args.vdj_chemistry_def.sample_barcode(),
+            args.sample_barcode_ids,
         ) {
-            let valid_overhang_ids: HashSet<BarcodeId> = fingerprint
-                .read()?
-                .iter()
-                .flat_map(Fingerprint::tag_names)
-                .map(|tag_name| BarcodeId::pack(tag_name))
-                .collect();
-            let barcodes: Vec<String> = args
-                .contig_annotations
-                .lazy_reader()?
-                .map(|ann| ann.unwrap().barcode)
-                .collect();
-            let demuxed_bcs = overhang_demux_filter(
-                overhang_read_barcode,
-                valid_overhang_ids,
-                barcodes,
-                Some(&mut filter_logger),
-            );
-            Some(demuxed_bcs)
-        } else {
-            None
+            (None, _) => None,
+            (Some(_), None) => unimplemented!("{:?}", args.vdj_chemistry_def),
+            (Some(sample_barcode), Some(sample_barcode_ids)) => {
+                let sample_barcode_ids = sample_barcode_ids
+                    .into_iter()
+                    .map(|x| BarcodeId::pack(&x))
+                    .collect();
+                let sample_barcode_range = args.vdj_chemistry_def.sample_barcode_range();
+                let sample_barcode_seq_to_id = sample_barcode.build_seq_to_id_map()?;
+                let demuxed_bcs: TxHashSet<String> = args
+                    .contig_annotations
+                    .lazy_reader()?
+                    .map_ok(|ann| ann.barcode)
+                    .process_results(|barcodes| {
+                        sample_barcode_demux_filter(
+                            barcodes,
+                            &sample_barcode_ids,
+                            &sample_barcode_range,
+                            &sample_barcode_seq_to_id,
+                            &mut filter_logger,
+                        )
+                        .collect()
+                    })?;
+                Some(demuxed_bcs)
+            }
         };
 
-        // We will update `is_gex_cell` only when we have gene expression data available. In the
-        // case of antibody only or targeted gene expression, we do not use the cell calls made
-        // in the count pipeline as of now.
-        let gex_cells: Option<TxHashSet<_>> =
-            if let (Some(false), Some(true), Some(filtered_barcodes)) = (
-                args.is_antibody_only,
-                args.is_non_targeted_gex,
-                args.filtered_barcodes,
-            ) {
-                Some(
-                    filtered_barcodes
-                        .lazy_reader()?
-                        .map_ok(|x| x.barcode.to_string())
-                        .try_collect()?,
-                )
-            } else {
-                None
-            };
+        // Populate `is_gex_cell` whenever gene expression cell calls are available. Antibody-
+        // only runs do not use the cell calls made in the count pipeline, so `is_gex_cell` is
+        // left unset for them.
+        let gex_cells: Option<TxHashSet<_>> = match (
+            should_load_gex_cells(args.is_antibody_only),
+            args.filtered_barcodes,
+        ) {
+            (true, Some(filtered_barcodes)) => Some(
+                filtered_barcodes
+                    .lazy_reader()?
+                    .map_ok(|x| x.barcode.to_string())
+                    .try_collect()?,
+            ),
+            _ => None,
+        };
 
         let contig_annotations: JsonFile<Vec<ContigAnnotation>> =
             rover.make_path("contig_annotations");
@@ -115,5 +117,17 @@ impl MartianMain for FilterSampleSpecific {
             contig_annotations,
             filter_diagnostics: filter_diagnostics_file,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_load_gex_cells;
+
+    #[test]
+    fn gex_cells_are_loaded_unless_antibody_only_or_unknown() {
+        assert!(should_load_gex_cells(Some(false)));
+        assert!(!should_load_gex_cells(Some(true)));
+        assert!(!should_load_gex_cells(None));
     }
 }

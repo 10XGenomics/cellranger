@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 #
+"""Utilities for generating and processing spatial tissue images."""
 
 from __future__ import annotations
 
@@ -26,7 +25,10 @@ REGIST_TARGET_IMAGE_MAX_DIM = 6000  # Maximum dimension of the registration targ
 
 
 def normalized_image_from_counts(
-    counts: np.ndarray, maxcount=None, log1p=False, invert=False
+    counts: np.ndarray,
+    maxcount=None,  # noqa: ANN001
+    log1p=False,  # noqa: ANN001
+    invert=False,  # noqa: ANN001
 ) -> np.ndarray:
     """Given a matrix of UMI/Read counts, generate a normalized image that is optionally log transformed and/or inverted.
 
@@ -52,7 +54,7 @@ def normalized_image_from_counts(
     return (image * (255 / maxcount)).astype("uint8")
 
 
-def shrink_to_max(shape, target):
+def shrink_to_max(shape, target):  # noqa: ANN001, ANN201
     """Given an image shape (x,y), if the largest dimension is larger than.
 
     target, return a scalefactor to shrink the image to approximately target in that dimension,
@@ -62,7 +64,7 @@ def shrink_to_max(shape, target):
     return min(1.0, scale)
 
 
-def cv_read_image_standard(filename, maxval=255):
+def cv_read_image_standard(filename, maxval=255):  # noqa: ANN001, ANN201
     """Canonical function to read image files."""
     img = cv2.imread(filename, cv2.IMREAD_UNCHANGED)
     if img is not None:
@@ -75,7 +77,7 @@ def cv_read_image_standard(filename, maxval=255):
     return img
 
 
-def cv_write_downsampled_image(cvimg, filename, maxres):
+def cv_write_downsampled_image(cvimg, filename, maxres):  # noqa: ANN001, ANN201
     """Scale, resize, and return the downsampled image."""
     scalef = shrink_to_max(cvimg.shape, maxres)
     rcvimg = cv2.resize(cvimg, (0, 0), fx=scalef, fy=scalef)
@@ -85,13 +87,13 @@ def cv_write_downsampled_image(cvimg, filename, maxres):
     return scalef
 
 
-def cv_read_rgb_image(filepath) -> np.ndarray:
+def cv_read_rgb_image(filepath) -> np.ndarray:  # noqa: ANN001
     """Read an RGB image."""
     img = cv2.imread(filepath, cv2.IMREAD_COLOR)  # red in BGR fromat
     return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
 
-def cv_composite_labelmap(background, labelmap, colormap, alpha):
+def cv_composite_labelmap(background, labelmap, colormap, alpha):  # noqa: ANN001, ANN201
     """Take a background image (generally grayscale) and composite with.
 
     a color image based on a labelmap
@@ -107,10 +109,12 @@ def cv_composite_labelmap(background, labelmap, colormap, alpha):
     blue (0,0,255)
     """
     if background.shape[:2] != labelmap.shape[:2]:
-        raise RuntimeError("cv_composite_labelmap called with incompatible images")
+        raise RuntimeError("cv_composite_labelmap called with incompatible images")  # noqa: TRY003
 
     if alpha < 0.0 or alpha >= 1.0:
-        raise ValueError("cv_composite_labelmap passed illegal alpha value - should be [0.,1.)")
+        raise ValueError(  # noqa: TRY003
+            "cv_composite_labelmap passed illegal alpha value - should be [0.,1.)"
+        )
 
     if background.ndim < 3:
         output = cv2.cvtColor(background, cv2.COLOR_GRAY2RGB)
@@ -124,7 +128,7 @@ def cv_composite_labelmap(background, labelmap, colormap, alpha):
     return output
 
 
-def write_detected_keypoints_image(img, keypoints, diameter, filename):
+def write_detected_keypoints_image(img, keypoints, diameter, filename):  # noqa: ANN001, ANN201
     """Draw the detected keypoints over a brightfield image."""
     output = img.copy()
     for kp in keypoints:
@@ -133,7 +137,12 @@ def write_detected_keypoints_image(img, keypoints, diameter, filename):
     cv2.imwrite(filename, output)
 
 
-def write_aligned_fiducials_image(img, aligned_fiducials, diameter, filename):
+def write_aligned_fiducials_image(  # noqa: ANN201
+    img,  # noqa: ANN001
+    aligned_fiducials,  # noqa: ANN001
+    diameter,  # noqa: ANN001
+    filename,  # noqa: ANN001
+):
     """Draw the aligned fiducials over a brightfield image."""
     output = img.copy()
     for spot in aligned_fiducials:
@@ -160,7 +169,7 @@ def generate_fiducial_mask(
     return fiducial_mask
 
 
-def _check_sizes(sizes, tmp_json):
+def _check_sizes(sizes, tmp_json):  # noqa: ANN001, ANN202
     """Checks json response from tiffer against width and height pair in sizes."""
     width = int(tmp_json["width"])
     height = int(tmp_json["height"])
@@ -206,8 +215,8 @@ def select_multi_page_downsample(
         if selected_pages:
             for page in selected_pages:
                 if page >= npages or page < 0:
-                    raise ValueError(
-                        f"Page {page+1} (1-indexed) does not exist for image with {npages} pages."
+                    raise ValueError(  # noqa: TRY003
+                        f"Page {page + 1} (1-indexed) does not exist for image with {npages} pages."
                     )
             pages_idx = selected_pages
         else:
@@ -231,7 +240,7 @@ def select_multi_page_downsample(
         if selected_pages:
             for page in selected_pages:
                 if page >= num_channels:
-                    raise ValueError(
+                    raise ValueError(  # noqa: TRY003
                         f"Page {page} does not exist for image with {len(image_file_paths)} pages."
                     )
             pages_idx = selected_pages
@@ -269,6 +278,8 @@ def prepare_registration_target_image(
         save_to_path (str): path to save the registration target image
         skip_pages (Set): skip these pages.
         selected_pages (List[int]): selected pages for the registration target
+        read_metadata_from_tissue_image (bool): whether to read resolution/scale metadata
+            directly from the tissue image instead of relying on tiffer's default handling
 
     Returns:
         float: scale factor of the regitration target
@@ -294,9 +305,9 @@ def prepare_registration_target_image(
             target_img = img[:, :, 1] if img.ndim == 3 else img
         else:
             # Colorized IF image
-            processed_img_list = []
-            for i in range(3):
-                processed_img_list.append(preprocess_fl_channel(img[:, :, i], method="log"))
+            processed_img_list = [
+                preprocess_fl_channel(img[:, :, i], method="log") for i in range(3)
+            ]
             target_img = np.max(np.stack(processed_img_list, axis=2), axis=2)
             target_img = 255 - target_img
         skimage.io.imsave(save_to_path, target_img)
@@ -372,10 +383,10 @@ def preprocess_fl_channel(
     Returns:
         npt.NDArray[np.uint8]: the image after the preprocessing
     """
-    if method not in ("log",):
-        raise ValueError(f"method {method} is not suppported.")
+    if method != "log":
+        raise ValueError(f"method {method} is not suppported.")  # noqa: TRY003
     if len(image.shape) != 2:
-        raise ValueError(f"Only support 2D image but image shape is {image.shape}")
+        raise ValueError(f"Only support 2D image but image shape is {image.shape}")  # noqa: TRY003
     image[image == 0] += 1
     mask = image < 1
     log_img = np.log10(image)
@@ -416,14 +427,14 @@ def extract_metadata_xml_tree(microscope_img_path: str) -> ET.Element | None:
     if not image_desc_xml_string:
         return None
     if not any(image_desc_xml_string.strip().startswith(x) for x in XML_HEADER_PREFIXES):
-        print("Non-XML IMAGE_DESCRIPTION tag observed. " f"Observed tag :\n{image_desc_xml_string}")
+        print(f"Non-XML IMAGE_DESCRIPTION tag observed. Observed tag :\n{image_desc_xml_string}")
         return None
 
     try:
         # parse the image description to get the root tag
-        xml_tree = ET.fromstring(image_desc_xml_string)
+        xml_tree = ET.fromstring(image_desc_xml_string)  # noqa: S314
     except ET.ParseError as exc:
-        raise ValueError(
+        raise ValueError(  # noqa: TRY003
             "Microscope Image has OME compliant metadata with misformed metadata XML. "
             f"Observed XML :\n{image_desc_xml_string}"
         ) from exc
@@ -534,7 +545,7 @@ def get_tiff_pixel_size(img_path: str) -> float | None:
     # get the pixels tag
     pixels = xml_tree.findall(".//Pixels")
 
-    if pixels:
+    if pixels:  # noqa: SIM102
         # physical size in X & Y should be very similar, so we average
         # the two to get a single value
         if "PhysicalSizeX" in pixels[0].attrib and "PhysicalSizeY" in pixels[0].attrib:

@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved
 #
 """Assign antibodies to cells."""
@@ -20,7 +18,6 @@ from cellranger.websummary.treemaps import MIN_ANTIBODY_UMI, make_antibody_treem
 if TYPE_CHECKING:
     import cellranger.mro_types.filetypes as mro_filetypes
 
-# pylint: disable=invalid-name
 
 __MRO__ = """
 stage CALL_ANTIBODIES(
@@ -42,35 +39,35 @@ stage CALL_ANTIBODIES(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """CALL_ANTIBODIES stage inputs."""
 
-    filtered_feature_counts_matrix: None | mro_filetypes.h5
+    filtered_feature_counts_matrix: mro_filetypes.h5 | None
     is_antibody: bool
     is_spatial: bool
-    multi_graph: None | mro_filetypes.json
+    multi_graph: mro_filetypes.json | None
     sample_id: str
     is_visium_hd: bool
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """CALL_ANTIBODIES stage outputs."""
 
-    antibody_histograms_json: None | mro_filetypes.json
-    antibody_histograms_plotly_json: None | mro_filetypes.json
-    antibody_treemap_json: None | mro_filetypes.json
-    antibody_treemap_plotly_json: None | mro_filetypes.json
+    antibody_histograms_json: mro_filetypes.json | None
+    antibody_histograms_plotly_json: mro_filetypes.json | None
+    antibody_treemap_json: mro_filetypes.json | None
+    antibody_treemap_plotly_json: mro_filetypes.json | None
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """CALL_ANTIBODIES chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """CALL_ANTIBODIES chunk outputs."""
 
 
-def split(args: StageInputs):
+def split(args: StageInputs):  # noqa: ANN201
     """TODO CELLRANGER-7261: Revise the memory reservation."""
     # Use number of cells and non-zero items in count matrix to predict memory usage
     matrix_dims = cr_matrix.CountMatrix.load_dims_from_h5(args.filtered_feature_counts_matrix)
@@ -91,11 +88,11 @@ def split(args: StageInputs):
     }
 
 
-def main(args: ChunkInputs, _outs: ChunkOutputs):
+def main(args: ChunkInputs, _outs: ChunkOutputs):  # noqa: ANN201
     pass
 
 
-def join(
+def join(  # noqa: ANN201
     args: StageInputs,
     outs: StageOutputs,
     _chunk_defs: list[ChunkInputs],
@@ -116,16 +113,14 @@ def join(
         outs.antibody_treemap_json = None
         return
 
-    filtered_feature_counts_matrix = cr_matrix.CountMatrix.load_h5_file(
-        args.filtered_feature_counts_matrix
-    )
     # Determine whether the input is antigen or antibody
     feature_type = (
         rna_library.ANTIBODY_LIBRARY_TYPE if args.is_antibody else rna_library.ANTIGEN_LIBRARY_TYPE
     )
 
-    filtered_ab_counts_matrix = filtered_feature_counts_matrix.select_features_by_type(feature_type)
-    del filtered_feature_counts_matrix
+    filtered_ab_counts_matrix = cr_matrix.CountMatrix.load_data_for_library_type_from_h5(
+        args.filtered_feature_counts_matrix, feature_type
+    )
 
     # TODO: Maybe someday use these results in CS
     # ### Run antibody assignments and generate various summary outputs

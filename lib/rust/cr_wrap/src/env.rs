@@ -1,13 +1,10 @@
-// Possibly useful in the future -- these are currently unneccesary.
-#![expect(missing_docs)]
-
 use crate::telemetry::{CollectTelemetry, TelemetryCollector};
 use crate::utils::AllArgs;
 use crate::{IntoExitCode, check_deprecated_os};
 use anyhow::{Context, Result};
 use clap::parser::ValueSource;
 use clap::{CommandFactory, Parser};
-use cr_types::constants::COMMAND_LINE_ENV_VARIABLE_NAME;
+use cr_types::COMMAND_LINE_ENV_VARIABLE_NAME;
 use serde::{Deserialize, Serialize};
 use shell_escape::escape;
 use std::collections::HashMap;
@@ -49,6 +46,7 @@ pub trait Initialize: Parser + CommandFactory + CollectTelemetry {
     /// Return the path to the env JSON override file, if this command provides it.
     fn override_env_json(&self) -> Option<&Path>;
 
+    /// Initialize the environment and telemetry for this command.
     fn initialize() -> Result<(Self, PkgEnv, TelemetryCollector)> {
         // Setup environment variables.
         set_env_cmdline();
@@ -123,8 +121,9 @@ fn set_env_columns() {
     }
 }
 
-pub(super) const TENX_COPYRIGHT: &str = "Copyright 2023 10x Genomics, Inc. All rights reserved.";
+const TENX_COPYRIGHT: &str = "Copyright 2023 10x Genomics, Inc. All rights reserved.";
 
+/// Types of environment variable operations.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "lowercase")]
 pub enum EnvModType {
@@ -132,8 +131,8 @@ pub enum EnvModType {
     /// given value, e.g. `export KEY=value`
     #[serde(alias = "string")]
     Set,
-    //// Specifies that the environment variable should have the given value
-    //// prepended, e.g. `export KEY=value:$KEY`
+    /// Specifies that the environment variable should have the given value
+    /// prepended, e.g. `export KEY=value:$KEY`
     #[serde(alias = "path_prepend")]
     Prepend,
     /// Specifies that the environment variable should have the given value
@@ -150,12 +149,16 @@ pub enum EnvModType {
     Setaside,
 }
 
+/// An environment variable modification.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct EnvironmentMod {
+    /// The name of the environment variable to modify.
     pub key: String,
 
+    /// The value to set, prepend, or append to the environment variable.
     pub value: String,
 
+    /// The type of modification to perform on the environment variable.
     #[serde(rename = "type")]
     pub mod_type: EnvModType,
 }
@@ -175,6 +178,7 @@ fn new_path(base: &Path, rest: &str) -> PathBuf {
 }
 
 impl EnvironmentMod {
+    /// Apply this environment modification to the environment.
     pub fn apply(&self, base_path: &Path) -> Result<()> {
         match &self.mod_type {
             EnvModType::Set => unsafe { env::set_var(&self.key, &self.value) },
@@ -244,9 +248,13 @@ impl EnvSpec {
     }
 }
 
+/// The package environment.
 pub struct PkgEnv {
+    /// The build path.
     pub build_path: PathBuf,
+    /// The product name.
     pub tenx_product: String,
+    /// The product version.
     pub tenx_version: String,
 }
 

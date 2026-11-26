@@ -27,19 +27,20 @@
 //! This follows the recommendation here: https://developers.google.com/protocol-buffers/docs/techniques#streaming
 //!
 //! The number of messages and the length are written in Big endian.
-#![expect(missing_docs)]
 
 use crate::types::vdj_proto_message::MessageContent;
 use crate::types::{BarcodeData, MetricsSummary, VdjMetadata, VdjProtoMessage, VdjReferenceRaw};
 use anyhow::{Context, Result};
 use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
-use enclone_proto::proto_io::{ProtoReader, ProtoWriter};
+use enclone_proto::{ProtoReader, ProtoWriter};
 use serde_json::{Map, Value};
 use std::convert::TryInto;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Seek};
 use std::path::Path;
+use vdj_ann::ContigAnnotation;
 
+/// Current protobuf version.
 pub const PROTOBUF_VERSION: &str = "1.1.0";
 
 /// Helper struct for writing vdj contig proto file.
@@ -54,6 +55,7 @@ pub struct VdjProtoWriter {
 }
 
 impl VdjProtoWriter {
+    /// Create a new VdjProtoWriter.
     pub fn new(
         file_name: &Path,
         metadata: VdjMetadata,
@@ -102,10 +104,7 @@ impl VdjProtoWriter {
     }
 
     /// Write a contig annotation to the proto file
-    pub fn write_annotation(
-        &mut self,
-        annotation: vdj_ann::annotate::ContigAnnotation,
-    ) -> Result<()> {
+    pub fn write_annotation(&mut self, annotation: ContigAnnotation) -> Result<()> {
         self.writer
             .as_mut()
             .unwrap() // Guaranteed to exist by construction
@@ -117,7 +116,7 @@ impl VdjProtoWriter {
     /// Write a barcodedata to the proto file
     pub fn write_barcode_data(
         &mut self,
-        barcode_brief: vdj_asm_utils::barcode_data::BarcodeDataBrief,
+        barcode_brief: vdj_asm_utils::BarcodeDataBrief,
     ) -> Result<()> {
         self.writer
             .as_mut()
@@ -134,6 +133,7 @@ impl Drop for VdjProtoWriter {
     }
 }
 
+/// Helper struct for reading vdj contig proto file.
 pub struct VdjProtoReader {
     reader: ProtoReader<BufReader<File>>,
     num_messages: u32,
@@ -141,6 +141,7 @@ pub struct VdjProtoReader {
 }
 
 impl VdjProtoReader {
+    /// Create a new VdjProtoReader.
     pub fn new(file_name: &Path) -> Result<VdjProtoReader> {
         let mut buf_reader =
             BufReader::new(File::open(file_name).with_context(|| {
@@ -154,13 +155,17 @@ impl VdjProtoReader {
         })
     }
 
+    /// Return the number of messages in the proto file.
     pub fn len(&self) -> usize {
         self.num_messages as usize
     }
+
+    /// Return true if the proto file is empty.
     pub fn is_empty(&self) -> bool {
         self.num_messages == 0
     }
 
+    /// Read the metadata from the proto file.
     pub fn read_metadata(file_name: &Path) -> Result<VdjMetadata> {
         let reader = VdjProtoReader::new(file_name)?;
         for message in reader {
@@ -171,6 +176,7 @@ impl VdjProtoReader {
         unreachable!("Metadata should always be present in the proto file")
     }
 
+    /// Read the reference from the proto file.
     pub fn read_reference(file_name: &Path) -> Result<VdjReferenceRaw> {
         let reader = VdjProtoReader::new(file_name)?;
         for message in reader {
@@ -191,6 +197,7 @@ impl VdjProtoReader {
         unreachable!("Metrics should always be present in the proto file")
     }
 
+    /// Read the metrics from the proto file.
     pub fn read_metrics(file_name: &Path) -> Result<Map<String, Value>> {
         match serde_json::from_str(&Self::_read_metrics(file_name)?.raw_json)? {
             Value::Object(o) => Ok(o),
@@ -202,7 +209,7 @@ impl VdjProtoReader {
     /// any IO errors
     pub fn read_annotations(
         file_name: &Path,
-    ) -> Result<impl Iterator<Item = Result<vdj_ann::annotate::ContigAnnotation>> + use<>> {
+    ) -> Result<impl Iterator<Item = Result<ContigAnnotation>> + use<>> {
         Ok(VdjProtoReader::new(file_name)?.filter_map(|message| {
             // We have a Result<VdjProtoMessage>
             match message {
@@ -217,6 +224,7 @@ impl VdjProtoReader {
         }))
     }
 
+    /// Read barcode data from the proto file.
     pub fn read_barcode_data(
         file_name: &Path,
     ) -> Result<Option<impl Iterator<Item = Result<BarcodeData>> + use<>>> {
@@ -381,7 +389,7 @@ mod tests {
         };
         let mut writer =
             VdjProtoWriter::new(&file, metadata.clone(), reference.clone(), metrics.clone())?;
-        let anns: Vec<vdj_ann::annotate::ContigAnnotation> =
+        let anns: Vec<ContigAnnotation> =
             serde_json::from_reader(File::open("../vdj_asm_asm/test.json")?)?;
 
         let num_messages = 3 + anns.len();

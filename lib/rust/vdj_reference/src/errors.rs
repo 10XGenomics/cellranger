@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use anyhow::Result;
 use bio::io::fasta::Record;
 use itertools::Itertools;
@@ -10,7 +8,7 @@ use std::iter::Enumerate;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-pub struct ErrorContext {
+pub(crate) struct ErrorContext {
     reader: Enumerate<Lines<BufReader<File>>>,
     pub state: FastaState,
 }
@@ -44,7 +42,7 @@ impl ErrorContext {
 }
 
 #[derive(Clone, Debug)]
-pub enum FastaState {
+pub(crate) enum FastaState {
     NoRecordProcessed,
     ProcessedRecord { line_num: usize, header: String },
     Unknown,
@@ -78,7 +76,7 @@ impl fmt::Display for FastaState {
 }
 
 #[derive(Debug)]
-pub enum VdjReferenceErrors {
+pub(crate) enum VdjReferenceErrors {
     CannotReadFastaRecord {
         fa_file: PathBuf,
         state: FastaState,

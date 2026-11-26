@@ -1,19 +1,14 @@
-#![deny(missing_docs)]
 use super::errors::DetectChemistryErrors;
 use super::identity_check::check_read_identity;
 use anyhow::Result;
-use cr_types::LibraryType;
-use cr_types::chemistry::{ChemistryDef, ChemistryName};
-use cr_types::sample_def::{FastqMode, SampleDef};
-use fastq_set::long_read_adapter_trimmer::{LongReadTrimmer, NoOpVisitor};
-use fastq_set::read_pair::{ReadHeader, ReadPair};
-use fastq_set::read_pair_iter::FastqSet;
+use cr_types::{ChemistryDef, ChemistryName, FastqMode, LibraryType, SampleDef};
+use fastq_set::{BamReadMetrics, FastqSet, LongReadTrimmer, NoOpVisitor, ReadHeader, ReadPair};
 use itertools::Itertools;
 use metric::{TxHashMap, TxHashSet};
 use stats::ReservoirSampler;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
-use std::path::PathBuf;
+use universal_io::UniversalPath;
 
 const RANDOM_SEED: u64 = 124;
 
@@ -129,7 +124,7 @@ pub struct DetectChemistryUnit {
     pub fastq_mode: FastqMode,
     pub fastqs: Vec<FastqSet>,
     pub group: Option<String>,
-    pub read_path: PathBuf,
+    pub read_path: UniversalPath,
     pub r1_length: Option<usize>,
     pub r2_length: Option<usize>,
 }
@@ -143,7 +138,7 @@ impl Display for DetectChemistryUnit {
                 Some(ref g) => format!("Sample {g} in "),
                 None => String::new(),
             },
-            self.read_path.display()
+            self.read_path
         )
     }
 }
@@ -157,7 +152,9 @@ impl DetectChemistryUnit {
     ) -> Result<Vec<ReadPair>> {
         let mut read_sampler = ReservoirSampler::new(sample_reads, RANDOM_SEED);
         for fastq in &self.fastqs {
-            let read_pair_iter = fastq.read_iter(ReadHeader::KeepId, None)?;
+            let mut bam_metrics = fastq.is_bam_path().then(BamReadMetrics::default);
+            let read_pair_iter =
+                fastq.read_iter(ReadHeader::KeepId, None, None, bam_metrics.as_mut())?;
             if read_pair_iter.get_is_single_ended() {
                 println!("{self} is a single-end library!");
             } else {
@@ -187,10 +184,10 @@ impl DetectChemistryUnit {
         const MAX_READ_PAIRS: usize = 100;
         let mut result = vec![];
         for fastq in &self.fastqs {
-            let read_pairs: Vec<_> = fastq
-                .read_iter(ReadHeader::KeepId, None)?
-                .take(MAX_READ_PAIRS)
-                .try_collect()?;
+            let mut bam_metrics = fastq.is_bam_path().then(BamReadMetrics::default);
+            let read_pair_iter =
+                fastq.read_iter(ReadHeader::KeepId, None, None, bam_metrics.as_mut())?;
+            let read_pairs: Vec<_> = read_pair_iter.take(MAX_READ_PAIRS).try_collect()?;
             let (r1_hash, r2_hash) = check_read_identity(self, read_pairs.as_slice())?;
             result.push((fastq, (r1_hash, r2_hash)));
         }

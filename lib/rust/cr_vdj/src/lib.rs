@@ -1,16 +1,24 @@
 //! cr_vdj
 #![deny(missing_docs)]
 
-pub mod clonotype_hist;
-pub mod clonotype_table;
-/// Copy the VDJ reference
-pub mod copy_vdj_reference;
-pub mod create_barcode_csv;
-pub mod make_vdj_plots;
-mod matrix;
-pub mod summarize_vdj_filters;
-
 use serde::Serialize;
+
+mod clonotype_hist;
+mod clonotype_table;
+mod copy_vdj_reference;
+mod create_barcode_csv;
+mod make_vdj_plots;
+mod matrix;
+mod summarize_insert_priming;
+mod summarize_vdj_filters;
+
+pub use self::clonotype_hist::{ClonotypeHist, ProportionsType};
+pub use self::clonotype_table::{VdjAggrClonotypeRow, VdjAggrClonotypeTable};
+pub use self::copy_vdj_reference::CopyVdjReference;
+pub use self::create_barcode_csv::CreateBarcodeCsv;
+pub use self::make_vdj_plots::MakeVdjPlots;
+pub use self::summarize_insert_priming::SummarizeInsertPriming;
+pub use self::summarize_vdj_filters::SummarizeVdjFilters;
 
 /// Assert that two JSON values are equal
 pub fn check_eq_json(j1: &str, j2: &str) {

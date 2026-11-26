@@ -1,10 +1,8 @@
 //! PCA analysis code
-#![deny(missing_docs)]
 
 use crate::types::PcaResult;
 use anyhow::{Error, Result};
-use cr_types::FeatureBarcodeType;
-use cr_types::reference::feature_reference::FeatureType;
+use cr_types::{FeatureBarcodeType, FeatureType};
 use log::warn;
 use ndarray::linalg::Dot;
 use ndarray::{Array, Array1, Array2, Axis, s};
@@ -117,7 +115,7 @@ fn select_features(
 ) -> (AdaptiveMat, Array1<f64>, Vec<usize>) {
     let (dispersion, submatrix, features) = compute_normalized_dispersion(matrix, pca_threshold);
     // sort in reverse, such than NANs are at the end
-    let mut feature_indices = features.into_iter().enumerate().collect::<Vec<_>>();
+    let mut feature_indices: Vec<_> = features.into_iter().enumerate().collect();
     feature_indices.sort_by(|&(_, a), &(_, b)| {
         let da = dispersion[a];
         let db = dispersion[b];
@@ -188,7 +186,7 @@ where
     (components, transformed_pca_matrix)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn run_pca<'a>(
     matrix: &AdaptiveMat,
     feature_ids: &'a [String],
@@ -206,7 +204,7 @@ pub(crate) fn run_pca<'a>(
         .iter()
         .rev()
         .map(|&i| feature_ids[i].as_str())
-        .collect::<Vec<_>>();
+        .collect();
 
     let ((u, sigma, _), adjusted_num_pcs) = match (feature_type, is_spatial) {
         (FeatureType::Barcode(FeatureBarcodeType::Antibody), true) => {

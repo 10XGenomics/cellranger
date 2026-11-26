@@ -20,7 +20,7 @@ stage CHECK_CLOUPE_MATRIX_CONSISTENT(
 """
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.sample_cloupe or not args.filtered_matrix:
         martian.clear(outs)
         return
@@ -46,11 +46,11 @@ def main(args, outs):
         )
 
     with open(tmp_bc_path) as f:
-        barcodes_from_cloupe = set(x.strip() for x in f.readlines())
+        barcodes_from_cloupe = {x.strip() for x in f}
 
-    barcodes_from_matrix = set(
+    barcodes_from_matrix = {
         x.decode() for x in cr_matrix.CountMatrix.load_bcs_from_h5(args.filtered_matrix)
-    )
+    }
 
     if barcodes_from_matrix != barcodes_from_cloupe:
         common_bcs = len(barcodes_from_matrix.intersection(barcodes_from_cloupe))

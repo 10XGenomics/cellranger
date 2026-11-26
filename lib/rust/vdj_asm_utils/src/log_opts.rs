@@ -1,21 +1,36 @@
-// Logging options.
-#![expect(missing_docs)]
+//! Logging options.
 
+/// Switches controlling what is logged during assembly
 #[derive(Default)]
 pub struct LogOpts {
-    pub print_umi: bool,       // print umis
-    pub show_supp: bool,       // show read support for each graph edge
-    pub print_seq_edges: bool, // print sequence for each graph edge
-    pub nreject: bool,         // don't show rejected contigs
-    pub ngood: bool,           // don't show good contigs
-    pub umi_seq: bool,         // print reads for each umi
-    pub survive: bool,         // log details about surviving umis
-    pub vis: bool,             // show visual align of V+J ref to contig
-    pub json: bool,            // print json annotations for each contig
-    pub strong_edges: bool,    // print edges in strong paths
-    pub nucounts: bool,        // don't print ucounts
-    pub trace_seq: String,     // trace the given DNA sequence through the graph
-    pub trace_umis: bool,      // trace all UMIs through the graph
-    pub print_strong: bool,    // print strong paths
-    pub paths: bool,           // print paths for contigs
+    /// Print UMIs
+    pub print_umi: bool,
+    /// Show read support for each graph edge
+    pub show_supp: bool,
+    /// Print sequence for each graph edge
+    pub print_seq_edges: bool,
+    /// Don't show rejected contigs
+    pub nreject: bool,
+    /// Don't show good contigs
+    pub ngood: bool,
+    /// Print reads for each UMI
+    pub umi_seq: bool,
+    /// Log details about surviving UMIs
+    pub survive: bool,
+    /// Show visual align of V+J ref to contig
+    pub vis: bool,
+    /// Print JSON annotations for each contig
+    pub json: bool,
+    /// Print edges in strong paths
+    pub strong_edges: bool,
+    /// Don't print UMI counts
+    pub nucounts: bool,
+    /// Trace the given DNA sequence through the graph
+    pub trace_seq: String,
+    /// Trace all UMIs through the graph
+    pub trace_umis: bool,
+    /// Print strong paths
+    pub print_strong: bool,
+    /// Print paths for contigs
+    pub paths: bool,
 }

@@ -6,7 +6,6 @@
 // ◼     don’t get a traceback
 // ◼ (d) inability to test a change to rust-htslib without doing cargo clean on
 // ◼     the project that uses it.
-#![expect(missing_docs)]
 
 use crate::{fastq, graph_read, sw};
 use debruijn::bits_to_ascii;
@@ -32,8 +31,8 @@ pub fn add_ref_to_bam_header(header: &mut bam::header::Header, seq_name: &str, s
 ///    and have their reverse flag bit (0x10) correspondingly unset.
 pub fn read_to_bam_record_opts(
     read: &graph_read::Read,
-    alignment: &Option<sw::AlignmentPacket>,
-    mate_alignment: &Option<sw::AlignmentPacket>,
+    alignment: Option<&sw::AlignmentPacket>,
+    mate_alignment: Option<&sw::AlignmentPacket>,
     strip_qname: bool,
     set_augmented_tags: bool,
 ) -> bam::record::Record {
@@ -135,8 +134,8 @@ pub fn read_to_bam_record_opts(
 #[cfg(test)]
 pub(super) fn read_to_bam_record(
     read: &graph_read::Read,
-    alignment: &Option<sw::AlignmentPacket>,
-    mate_alignment: &Option<sw::AlignmentPacket>,
+    alignment: Option<&sw::AlignmentPacket>,
+    mate_alignment: Option<&sw::AlignmentPacket>,
 ) -> bam::record::Record {
     read_to_bam_record_opts(read, alignment, mate_alignment, false, false)
 }

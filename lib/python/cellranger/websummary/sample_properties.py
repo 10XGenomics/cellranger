@@ -1,7 +1,7 @@
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 """These define information about the sample required to generate a web summary."""
-# pylint: disable=too-few-public-methods,missing-docstring,too-many-arguments
 
+# pylint: disable=too-few-public-methods,missing-class-docstring,missing-function-docstring
 
 from __future__ import annotations
 
@@ -16,6 +16,8 @@ from cellranger.chemistry import (
     ChemistryDefs,
     get_primary_chemistry_def,
 )
+from cellranger.rna.library import GENE_EXPRESSION_LIBRARY_TYPE
+from cellranger.sample_def import SampleDef, platform_for_fastq_mode
 from cellranger.spatial.segmentation_constants import (
     FILTERED_CELLS,
     FRACTION_COUNTS_PER_CELL,
@@ -40,7 +42,7 @@ class SampleProperties:
     sample_desc: str
     version_from_git: bool
 
-    def __init__(self, sample_id, sample_desc, version_from_git=False):
+    def __init__(self, sample_id, sample_desc, version_from_git=False):  # noqa: ANN001, ANN204
         self.sample_id = sample_id
         self.sample_desc = sample_desc
         if not version_from_git:
@@ -62,19 +64,13 @@ class CytassistRunProperties:
 
         return cls(
             cytassist_run_name=(
-                metadata.get(CYTASSIST_RUN_NAME_KEY)
-                if metadata.get(CYTASSIST_RUN_NAME_KEY)
-                else CYTASSIST_NOT_FOUND_SENTINEL
+                metadata.get(CYTASSIST_RUN_NAME_KEY) or CYTASSIST_NOT_FOUND_SENTINEL
             ),
             cytassist_instrument_serial=(
-                metadata.get(CYTASSIST_SERIAL_KEY)
-                if metadata.get(CYTASSIST_SERIAL_KEY)
-                else CYTASSIST_NOT_FOUND_SENTINEL
+                metadata.get(CYTASSIST_SERIAL_KEY) or CYTASSIST_NOT_FOUND_SENTINEL
             ),
             cytassist_instrument_software_version=(
-                metadata.get(CYTASSIST_SOFTWARE_VERSION)
-                if metadata.get(CYTASSIST_SOFTWARE_VERSION)
-                else CYTASSIST_NOT_FOUND_SENTINEL
+                metadata.get(CYTASSIST_SOFTWARE_VERSION) or CYTASSIST_NOT_FOUND_SENTINEL
             ),
         )
 
@@ -132,33 +128,33 @@ class CountSampleProperties(SampleProperties):
     skip_cell_annotation: bool
 
     # pylint: disable=too-many-locals
-    def __init__(
+    def __init__(  # noqa: ANN204, PLR0913
         self,
-        sample_id,
-        sample_desc,
-        genomes,
+        sample_id,  # noqa: ANN001
+        sample_desc,  # noqa: ANN001
+        genomes,  # noqa: ANN001
         *,
-        version_from_git=False,
-        is_spatial=False,
-        target_set=None,
-        target_panel_summary=None,
-        feature_ref_path=None,
-        include_introns=False,
-        reorientation_mode=None,
-        filter_probes=None,
-        aligner=None,
-        redundant_loupe_alignment=False,
-        loupe_alignment_file=None,
-        v1_pattern_fix=None,
-        default_layout=False,
-        override_id=False,
-        slide_id_mismatch=False,
-        is_visium_hd=False,
-        cmdline=None,
-        itk_error_string=None,
-        grabcut_failed=False,
-        cloud_cell_annotation_viable_but_not_requested=False,
-        skip_cell_annotation=False,
+        version_from_git=False,  # noqa: ANN001
+        is_spatial=False,  # noqa: ANN001
+        target_set=None,  # noqa: ANN001
+        target_panel_summary=None,  # noqa: ANN001
+        feature_ref_path=None,  # noqa: ANN001
+        include_introns=False,  # noqa: ANN001
+        reorientation_mode=None,  # noqa: ANN001
+        filter_probes=None,  # noqa: ANN001
+        aligner=None,  # noqa: ANN001
+        redundant_loupe_alignment=False,  # noqa: ANN001
+        loupe_alignment_file=None,  # noqa: ANN001
+        v1_pattern_fix=None,  # noqa: ANN001
+        default_layout=False,  # noqa: ANN001
+        override_id=False,  # noqa: ANN001
+        slide_id_mismatch=False,  # noqa: ANN001
+        is_visium_hd=False,  # noqa: ANN001
+        cmdline=None,  # noqa: ANN001
+        itk_error_string=None,  # noqa: ANN001
+        grabcut_failed=False,  # noqa: ANN001
+        cloud_cell_annotation_viable_but_not_requested=False,  # noqa: ANN001
+        skip_cell_annotation=False,  # noqa: ANN001
     ):
         super().__init__(sample_id, sample_desc, version_from_git=version_from_git)
         self.genomes = genomes
@@ -186,7 +182,7 @@ class CountSampleProperties(SampleProperties):
         self.skip_cell_annotation = skip_cell_annotation
 
     @property
-    def is_targeted(self):
+    def is_targeted(self):  # noqa: ANN201
         return self.target_set is not None
 
 
@@ -199,38 +195,39 @@ class ExtendedCountSampleProperties(CountSampleProperties):
     segmentation_properties: SegmentationProperties | None
 
     # pylint: disable=too-many-locals
-    def __init__(
+    def __init__(  # noqa: ANN204, PLR0913
         self,
         *,
-        sample_id,
-        sample_desc,
-        genomes,
-        reference_path,
-        chemistry_defs,
-        target_set=None,
-        target_panel_summary=None,
-        feature_ref_path=None,
-        version_from_git=False,
-        is_spatial=False,
-        include_introns=False,
-        reorientation_mode=None,
-        filter_probes=None,
-        disable_ab_aggregate_detection=False,
-        aligner=None,
-        redundant_loupe_alignment=False,
-        loupe_alignment_file=None,
-        v1_pattern_fix=None,
-        default_layout=False,
-        override_id=False,
-        slide_id_mismatch=False,
-        is_visium_hd=False,
-        cmdline=None,
-        cytassist_run_metrics=None,
-        itk_error_string=None,
-        grabcut_failed=False,
-        segmentation_metrics=None,
-        cloud_cell_annotation_viable_but_not_requested=False,
-        skip_cell_annotation=False,
+        sample_id,  # noqa: ANN001
+        sample_desc,  # noqa: ANN001
+        genomes,  # noqa: ANN001
+        reference_path,  # noqa: ANN001
+        chemistry_defs,  # noqa: ANN001
+        sample_def=None,  # noqa: ANN001
+        target_set=None,  # noqa: ANN001
+        target_panel_summary=None,  # noqa: ANN001
+        feature_ref_path=None,  # noqa: ANN001
+        version_from_git=False,  # noqa: ANN001
+        is_spatial=False,  # noqa: ANN001
+        include_introns=False,  # noqa: ANN001
+        reorientation_mode=None,  # noqa: ANN001
+        filter_probes=None,  # noqa: ANN001
+        disable_ab_aggregate_detection=False,  # noqa: ANN001
+        aligner=None,  # noqa: ANN001
+        redundant_loupe_alignment=False,  # noqa: ANN001
+        loupe_alignment_file=None,  # noqa: ANN001
+        v1_pattern_fix=None,  # noqa: ANN001
+        default_layout=False,  # noqa: ANN001
+        override_id=False,  # noqa: ANN001
+        slide_id_mismatch=False,  # noqa: ANN001
+        is_visium_hd=False,  # noqa: ANN001
+        cmdline=None,  # noqa: ANN001
+        cytassist_run_metrics=None,  # noqa: ANN001
+        itk_error_string=None,  # noqa: ANN001
+        grabcut_failed=False,  # noqa: ANN001
+        segmentation_metrics=None,  # noqa: ANN001
+        cloud_cell_annotation_viable_but_not_requested=False,  # noqa: ANN001
+        skip_cell_annotation=False,  # noqa: ANN001
     ):
         super().__init__(
             sample_id,
@@ -260,6 +257,7 @@ class ExtendedCountSampleProperties(CountSampleProperties):
         )
         self.reference_path = reference_path
         self.chemistry_defs = chemistry_defs
+        self.sample_def = sample_def
         self.disable_ab_aggregate_detection = disable_ab_aggregate_detection
         self.cloud_cell_annotation_viable_but_not_requested = (
             cloud_cell_annotation_viable_but_not_requested
@@ -278,23 +276,31 @@ class ExtendedCountSampleProperties(CountSampleProperties):
         """Return the chemistry description of the primary chemistry."""
         return get_primary_chemistry_def(self.chemistry_defs)["description"]
 
+    def sequencing_platform(self, library_type: str = GENE_EXPRESSION_LIBRARY_TYPE) -> str | None:
+        """Return the declared sequencing platform for the given library type, if known."""
+        for sd in self.sample_def or []:
+            parsed = SampleDef.from_dict(sd)
+            if parsed.library_type == library_type:
+                return platform_for_fastq_mode(parsed.fastq_mode)
+        return None
+
 
 class AggrCountSampleProperties(CountSampleProperties):
     """Properties from an Aggr Run."""
 
-    def __init__(
+    def __init__(  # noqa: ANN204, PLR0913
         self,
         *,
-        sample_id,
-        sample_desc,
-        genomes,
-        agg_batches,
-        is_spatial,
-        target_set=None,
-        target_panel_summary=None,
-        feature_ref_path=None,
-        version_from_git=False,
-        cloud_cell_annotation_viable_but_not_requested=False,
+        sample_id,  # noqa: ANN001
+        sample_desc,  # noqa: ANN001
+        genomes,  # noqa: ANN001
+        agg_batches,  # noqa: ANN001
+        is_spatial,  # noqa: ANN001
+        target_set=None,  # noqa: ANN001
+        target_panel_summary=None,  # noqa: ANN001
+        feature_ref_path=None,  # noqa: ANN001
+        version_from_git=False,  # noqa: ANN001
+        cloud_cell_annotation_viable_but_not_requested=False,  # noqa: ANN001
     ):
         super().__init__(
             sample_id,
@@ -314,7 +320,14 @@ class VdjSampleProperties(SampleProperties):
     chemistry_def: ChemistryDef
     chain_type: str
 
-    def __init__(self, sample_id, sample_desc, chemistry_def, chain_type, version_from_git=False):
+    def __init__(  # noqa: ANN204
+        self,
+        sample_id,  # noqa: ANN001
+        sample_desc,  # noqa: ANN001
+        chemistry_def,  # noqa: ANN001
+        chain_type,  # noqa: ANN001
+        version_from_git=False,  # noqa: ANN001
+    ):
         super().__init__(sample_id, sample_desc, version_from_git=version_from_git)
         self.chemistry_def = chemistry_def
         self.chain_type = chain_type
@@ -324,30 +337,30 @@ class VdjSampleProperties(SampleProperties):
         return self.chemistry_def["description"]
 
     @property
-    def is_spatial(self):
+    def is_spatial(self):  # noqa: ANN201
         return False
 
 
 class SampleDataPaths:  # pylint: disable=too-many-instance-attributes
-    def __init__(
+    def __init__(  # noqa: ANN204, PLR0913
         self,
-        summary_path=None,
+        summary_path=None,  # noqa: ANN001
         *,
-        barcode_summary_path=None,
-        analysis_path=None,
-        filtered_barcodes_path=None,
-        feature_metrics_path=None,
-        antibody_histograms_path=None,
-        antibody_treemap_path=None,
-        raw_normalized_heatmap_path=None,
-        isotype_scatter_path=None,
-        gex_fbc_correlation_heatmap_path=None,
-        antigen_histograms_path=None,
-        antigen_treemap_path=None,
-        vdj_clonotype_summary_path=None,
-        vdj_cell_barcodes_path=None,
-        vdj_all_contig_annotations_csv_path=None,
-        filtered_matrix_h5_path=None,
+        barcode_summary_path=None,  # noqa: ANN001
+        analysis_path=None,  # noqa: ANN001
+        filtered_barcodes_path=None,  # noqa: ANN001
+        feature_metrics_path=None,  # noqa: ANN001
+        antibody_histograms_path=None,  # noqa: ANN001
+        antibody_treemap_path=None,  # noqa: ANN001
+        raw_normalized_heatmap_path=None,  # noqa: ANN001
+        isotype_scatter_path=None,  # noqa: ANN001
+        gex_fbc_correlation_heatmap_path=None,  # noqa: ANN001
+        antigen_histograms_path=None,  # noqa: ANN001
+        antigen_treemap_path=None,  # noqa: ANN001
+        vdj_clonotype_summary_path=None,  # noqa: ANN001
+        vdj_cell_barcodes_path=None,  # noqa: ANN001
+        vdj_all_contig_annotations_csv_path=None,  # noqa: ANN001
+        filtered_matrix_h5_path=None,  # noqa: ANN001
     ):
         assert filtered_barcodes_path is None or vdj_cell_barcodes_path is None
         self.summary_path = summary_path
@@ -368,8 +381,13 @@ class SampleDataPaths:  # pylint: disable=too-many-instance-attributes
         self.vdj_all_contig_annotations_csv_path = vdj_all_contig_annotations_csv_path
 
 
-class CellTypeDataPaths:  # pylint: disable=too-many-instance-attributes
-    def __init__(self, summary_path=None, cell_type_bar_chart=None, cell_type_umap_plot=None):
+class CellTypeDataPaths:
+    def __init__(  # noqa: ANN204
+        self,
+        summary_path=None,  # noqa: ANN001
+        cell_type_bar_chart=None,  # noqa: ANN001
+        cell_type_umap_plot=None,  # noqa: ANN001
+    ):
         self.summary_path = summary_path
         self.cell_type_bar_chart = cell_type_bar_chart
         self.cell_type_umap_plot = cell_type_umap_plot

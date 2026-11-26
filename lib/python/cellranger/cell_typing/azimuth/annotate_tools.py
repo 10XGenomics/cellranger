@@ -4,7 +4,7 @@ Module with inference tools using Azimuth Neural Network trained on
 annotated panhuman scRNA-seq data.
 """
 
-# pylint: disable = too-many-lines
+# pylint: disable=too-many-lines
 import csv
 import gc
 
@@ -57,7 +57,7 @@ class MemoryContext:
         A description of the memory-intensive operation.
     """
 
-    def __init__(self, description="Memory-intensive operation"):
+    def __init__(self, description="Memory-intensive operation"):  # noqa: ANN001, ANN204
         """Initialize a MemoryContext instance.
 
         Parameters
@@ -68,7 +68,7 @@ class MemoryContext:
         """
         self.description = description
 
-    def __enter__(self):
+    def __enter__(self):  # noqa: ANN204
         """Enter the memory context.
 
         Returns:
@@ -78,7 +78,7 @@ class MemoryContext:
         """
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(self, exc_type, exc_val, exc_tb):  # noqa: ANN001, ANN204
         """Exit the memory context and perform garbage collection.
 
         Parameters
@@ -146,7 +146,14 @@ class Inference:
           level.
     """
 
-    def __init__(self, X, model, label_encoders, eval_batch_size, max_depth):
+    def __init__(  # noqa: ANN204
+        self,
+        X,  # noqa: ANN001
+        model,  # noqa: ANN001
+        label_encoders,  # noqa: ANN001
+        eval_batch_size,  # noqa: ANN001
+        max_depth,  # noqa: ANN001
+    ):
         """Initialize the Inference object with input data, model, and evaluation parameters.
 
         Parameters
@@ -168,14 +175,14 @@ class Inference:
             The maximum number of hierarchical levels to process in the
             classification taxonomy.
         """
-        self._X = X  # pylint: disable=invalid-name
+        self._X = X
         self._model = model
         self._label_encoders = label_encoders
         self._eval_batch_size = eval_batch_size
         self._eval_steps = X.shape[0] // self._eval_batch_size
         self._max_depth = max_depth
 
-    def run_on_minibatch(self, minibatch):
+    def run_on_minibatch(self, minibatch):  # noqa: ANN001, ANN201
         """[Developer-Facing] Run model inference on a single minibatch.
 
         Parameters
@@ -192,8 +199,12 @@ class Inference:
         y_mb = self._model.run(None, {"input_layer": minibatch.astype(np.float32)})
         return y_mb
 
-    def process_minibatch(
-        self, minibatch, softmax_mb_levels_cache, class_preds_mb_cache, max_probs_mb_cache
+    def process_minibatch(  # noqa: ANN201
+        self,
+        minibatch,  # noqa: ANN001
+        softmax_mb_levels_cache,  # noqa: ANN001
+        class_preds_mb_cache,  # noqa: ANN001
+        max_probs_mb_cache,  # noqa: ANN001
     ):
         """Process a minibatch by running inference and caching predictions.
 
@@ -262,7 +273,7 @@ class Inference:
 
         return (softmax_mb_levels_cache, class_preds_mb_cache, max_probs_mb_cache)
 
-    def run_on_X(self):  # pylint: disable=invalid-name
+    def run_on_X(self):  # noqa: ANN201, N802
         """Run inference on the entire input matrix in evaluation batches.
 
         The input matrix is divided into batches based on
@@ -294,13 +305,13 @@ class Inference:
             If the dimensions of the predictions do not match the input.
         """
         if self._X.shape[0] == 0:
-            raise ValueError("Input matrix is empty")
+            raise ValueError("Input matrix is empty")  # noqa: TRY003
 
         softmax_mb_levels_cache = [[] for _ in range(self._max_depth)]
         class_preds_mb_cache = []
         max_probs_mb_cache = []
 
-        print(f"Splitting query data into {self._eval_steps+1} " "evaluation batches.\n")
+        print(f"Splitting query data into {self._eval_steps + 1} evaluation batches.\n")
 
         print("Running model:")
 
@@ -314,7 +325,7 @@ class Inference:
             if minibatch.size == 0:
                 continue
 
-            (softmax_mb_levels_cache, class_preds_mb_cache, max_probs_mb_cache) = (
+            softmax_mb_levels_cache, class_preds_mb_cache, max_probs_mb_cache = (
                 self.process_minibatch(
                     minibatch, softmax_mb_levels_cache, class_preds_mb_cache, max_probs_mb_cache
                 )
@@ -325,7 +336,7 @@ class Inference:
         if final_start < self._X.shape[0]:
             final_batch = self._X[final_start:].toarray()
             if final_batch.size > 0:
-                (softmax_mb_levels_cache, class_preds_mb_cache, max_probs_mb_cache) = (
+                softmax_mb_levels_cache, class_preds_mb_cache, max_probs_mb_cache = (
                     self.process_minibatch(
                         final_batch,
                         softmax_mb_levels_cache,
@@ -336,26 +347,26 @@ class Inference:
                 del final_batch
 
         if not class_preds_mb_cache:
-            raise RuntimeError("No predictions were generated")
+            raise RuntimeError("No predictions were generated")  # noqa: TRY003
 
         softmax_vals_all = [np.concatenate(level, axis=0) for level in softmax_mb_levels_cache]
         class_preds = np.concatenate(class_preds_mb_cache, axis=0)
         max_probs = np.concatenate(max_probs_mb_cache, axis=0)
 
         assert self._max_depth == class_preds.shape[1], (
-            "The array of all predictions should have dimensions consistent " "with max_depth."
+            "The array of all predictions should have dimensions consistent with max_depth."
         )
-        assert (
-            self._X.shape[0] == class_preds.shape[0]
-        ), "The number of predictions != the number of cells in X_query"
+        assert self._X.shape[0] == class_preds.shape[0], (
+            "The number of predictions != the number of cells in X_query"
+        )
         for level in softmax_vals_all:
-            assert (
-                level.shape[0] == self._X.shape[0]
-            ), "Number of cells in softmax_outputs != numbers of cells in query "
+            assert level.shape[0] == self._X.shape[0], (
+                "Number of cells in softmax_outputs != numbers of cells in query "
+            )
 
         return (np.array(class_preds), np.array(max_probs), softmax_vals_all)
 
-    def run_inference(self):
+    def run_inference(self):  # noqa: ANN201
         """Run the complete inference workflow and decode predictions to string labels.
 
         This public method executes the full inference process on the
@@ -386,12 +397,12 @@ class Inference:
         efficient processing, which should be imported from an appropriate
         utility module.
         """
-        string_labels_out = []
-
         with MemoryContext():
             class_preds, max_probs, softmax_vals_all = self.run_on_X()
-        for i in range(self._max_depth):
-            string_labels_out.append(self._label_encoders[i].inverse_transform(class_preds[:, i]))
+        string_labels_out = [
+            self._label_encoders[i].inverse_transform(class_preds[:, i])
+            for i in range(self._max_depth)
+        ]
 
         return {
             "hierarchical_label_preds": np.array(string_labels_out).T,
@@ -412,15 +423,6 @@ class CalibrationSingleClassifier:
 
     The calibration process operates on batches of softmax outputs to
     manage memory usage efficiently, making it suitable for large datasets.
-
-    Parameters
-    ----------
-    softmax : numpy.ndarray or scipy.sparse matrix
-        Softmax probability outputs from a neural network model, with
-        shape (n_samples, n_classes).
-    eval_batch_size : int
-        Batch size for processing softmax outputs. Controls memory usage
-        during calibration.
 
     Attributes:
     ----------
@@ -472,7 +474,7 @@ class CalibrationSingleClassifier:
     to the calibration model.
     """
 
-    def __init__(self, softmax, eval_batch_size):
+    def __init__(self, softmax, eval_batch_size):  # noqa: ANN001, ANN204
         """Initialize the CalibrationSingleClassifier.
 
         Parameters
@@ -487,11 +489,15 @@ class CalibrationSingleClassifier:
         self._eval_batch_size = eval_batch_size
         self._eval_steps = softmax.shape[0] // self._eval_batch_size
 
-    def calibrate(self, calibrator):
+    def calibrate(self, calibrator):  # noqa: ANN001, ANN201
         """Call calibration using temperature_scaling_entropy_informed."""
         return self.temperature_scaling_entropy_informed(calibrator=calibrator)
 
-    def temperature_scaling_entropy_informed_minibatch(self, softmax_minibatch, calibrator):
+    def temperature_scaling_entropy_informed_minibatch(  # noqa: ANN201
+        self,
+        softmax_minibatch,  # noqa: ANN001
+        calibrator,  # noqa: ANN001
+    ):
         """Apply entropy-informed temperature scaling to a single minibatch.
 
         This method processes a single batch of softmax outputs by:
@@ -534,7 +540,7 @@ class CalibrationSingleClassifier:
 
         return out_minibatch
 
-    def temperature_scaling_entropy_informed(self, calibrator):
+    def temperature_scaling_entropy_informed(self, calibrator):  # noqa: ANN001, ANN201
         """Apply entropy-informed temperature scaling to all softmax outputs.
 
         This method processes the complete set of softmax outputs in
@@ -571,7 +577,7 @@ class CalibrationSingleClassifier:
         The method prints progress information including the number of
         batches being processed.
         """
-        print(f"Splitting softmax outputs into {self._eval_steps+1} " "batches.\n")
+        print(f"Splitting softmax outputs into {self._eval_steps + 1} batches.\n")
 
         calibrated_softmax_cache = []
 
@@ -651,13 +657,14 @@ class InferenceTools:
           Type of annotation pipeline to use (e.g., 'supervised').
     """
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
-        annotation_pipeline,
-        inference_model_filename="inference_model.onnx",
-        model_meta=None,
-        inference_encoders_file_basename="inference_encoders_level",
-        inference_feature_panel_filename="inference_feature_panel.txt",
+        annotation_pipeline,  # noqa: ANN001
+        inference_model_filename="inference_model.onnx",  # noqa: ANN001
+        model_meta=None,  # noqa: ANN001
+        inference_encoders_file_basename="inference_encoders_level",  # noqa: ANN001
+        inference_feature_panel_filename="inference_feature_panel.txt",  # noqa: ANN001
+        onnx_session_options=None,  # noqa: ANN001
     ):
         """Initialize the InferenceTools with file paths and configuration.
 
@@ -681,6 +688,11 @@ class InferenceTools:
         inference_feature_panel_filename : str, optional
             Filename of the text file containing feature names,
             by default 'inference_feature_panel.txt'.
+        onnx_session_options : onnxruntime.SessionOptions, optional
+            Session options used when constructing the ONNX inference
+            and calibration sessions, e.g. to bound the number of
+            threads onnxruntime uses. Defaults to onnxruntime's own
+            defaults when not provided.
         """
         self._inference_model_filename = inference_model_filename
         if model_meta is not None:
@@ -689,10 +701,11 @@ class InferenceTools:
             self._model_meta = model_metadata
         self._inference_encoders_file_basename = inference_encoders_file_basename
         self._inference_feature_panel_filename = inference_feature_panel_filename
+        self._onnx_session_options = onnx_session_options
 
         self._annotation_pipeline = annotation_pipeline
 
-    def load_inference_model(self):
+    def load_inference_model(self):  # noqa: ANN201
         """Load the trained ONNX model for inference.
 
         Loads the model from a predefined directory structure using the
@@ -710,10 +723,12 @@ class InferenceTools:
         accessible via the 'files' import system. Model name must
         correspond to the name provided to the object at initialization.
         """
-        session = ort.InferenceSession(AZIMUTH_INFERENCE_MODEL_PATH)
+        session = ort.InferenceSession(
+            AZIMUTH_INFERENCE_MODEL_PATH, sess_options=self._onnx_session_options
+        )
         return session
 
-    def load_model_meta(self):
+    def load_model_meta(self):  # noqa: ANN201
         """Load and validate model metadata containing configuration parameters.
 
         Validates that the model metadata dictionary contains all
@@ -739,41 +754,40 @@ class InferenceTools:
         """
         meta_dict = self._model_meta
 
-        for meta_key in meta_dict.keys():
-            assert isinstance(
-                meta_key, str
-            ), "keys in the model metadata dict must be provided as strings."
+        for meta_key in meta_dict:
+            assert isinstance(meta_key, str), (
+                "keys in the model metadata dict must be provided as strings."
+            )
 
-        assert "inference_model_name" in meta_dict.keys(), (
-            "model metadata dict must have a " "key 'inference_model_name'"
+        assert "inference_model_name" in meta_dict, (
+            "model metadata dict must have a key 'inference_model_name'"
         )
 
-        assert "max_depth" in meta_dict.keys(), "model metadata dict must have a key 'max_depth'."
+        assert "max_depth" in meta_dict, "model metadata dict must have a key 'max_depth'."
 
         assert isinstance(meta_dict["max_depth"], int), "max_depth must be an integer."
 
-        assert "inference_model_embedding_layer" in meta_dict.keys(), (
-            "model metadata dict must have a key " "'inference_model_embedding_layer'"
+        assert "inference_model_embedding_layer" in meta_dict, (
+            "model metadata dict must have a key 'inference_model_embedding_layer'"
         )
 
-        assert isinstance(
-            meta_dict["inference_model_embedding_layer"], str
-        ), "inference_model_embedding_layer name must be a string."
+        assert isinstance(meta_dict["inference_model_embedding_layer"], str), (
+            "inference_model_embedding_layer name must be a string."
+        )
 
         if self._annotation_pipeline == "supervised":
+            assert "feature_panel_size" in meta_dict, (
+                "model metadata dict must have a key 'feature_panel_size'."
+            )
 
-            assert (
-                "feature_panel_size" in meta_dict.keys()
-            ), "model metadata dict must have a key 'feature_panel_size'."
-
-            assert isinstance(
-                meta_dict["feature_panel_size"], int
-            ), "feature_panel_size must be an integer."
+            assert isinstance(meta_dict["feature_panel_size"], int), (
+                "feature_panel_size must be an integer."
+            )
         # enforce existence of certain key:vals here
 
         return meta_dict
 
-    def load_inference_encoders(self):
+    def load_inference_encoders(self):  # noqa: ANN201
         """Load label encoders used for decoding model predictions.
 
         Loads pickled label encoder objects from a predefined directory
@@ -802,7 +816,7 @@ class InferenceTools:
 
         return encoders
 
-    def load_inference_feature_panel(self):
+    def load_inference_feature_panel(self):  # noqa: ANN201
         """Load the feature panel for subsetting query data.
 
         For supervised annotation pipelines, loads a list of feature names
@@ -841,11 +855,11 @@ class InferenceTools:
             ]
             feat_list = sorted(feat_list)
 
-            assert len(feat_list) == len(
-                set(feat_list)
-            ), "There are possible duplicates in the inference feature panel."
+            assert len(feat_list) == len(set(feat_list)), (
+                "There are possible duplicates in the inference feature panel."
+            )
 
-            if "feature_panel_size" in self.load_model_meta().keys():
+            if "feature_panel_size" in self.load_model_meta():
                 assert len(feat_list) == (self.load_model_meta()["feature_panel_size"]), (
                     "Number of features in inference feature panel provided \n"
                     " does not match with the number provided in inference \n"
@@ -856,7 +870,7 @@ class InferenceTools:
         else:
             return None
 
-    def load_calibrators(self):
+    def load_calibrators(self):  # noqa: ANN201
         """Load the trained Onnx models for calibration.
 
         Loads the models from a predefined directory structure using the
@@ -872,7 +886,8 @@ class InferenceTools:
             calibrators are available.
         """
         calibrators = [
-            ort.InferenceSession(str(path)) for path in AZIMUTH_CALIBRATION_MODELS_PATHS_SORTED_LIST
+            ort.InferenceSession(str(path), sess_options=self._onnx_session_options)
+            for path in AZIMUTH_CALIBRATION_MODELS_PATHS_SORTED_LIST
         ]
         return calibrators
 
@@ -909,7 +924,12 @@ class AutoloadInferenceTools(InferenceTools):
     prefix from the method name.
     """
 
-    def __init__(self, annotation_pipeline, *args, **kwargs):
+    def __init__(  # noqa: ANN204
+        self,
+        annotation_pipeline,  # noqa: ANN001
+        *args,  # noqa: ANN002
+        **kwargs,  # noqa: ANN003
+    ):
         super().__init__(annotation_pipeline, *args, **kwargs)
 
         self.inference_encoders = self.load_inference_encoders()
@@ -972,19 +992,19 @@ class InferenceInputData:
         If feature overlap between query and template is below 20%.
     """
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
-        X_query,  # pylint: disable=invalid-name
-        query_features,
-        feature_panel_template,
-        normalization_override=False,
-        norm_check_batch_size=1000,
+        X_query,  # noqa: ANN001, N803
+        query_features,  # noqa: ANN001
+        feature_panel_template,  # noqa: ANN001
+        normalization_override=False,  # noqa: ANN001
+        norm_check_batch_size=1000,  # noqa: ANN001
     ):
 
-        assert isinstance(
-            X_query, csr_matrix
-        ), "X_query should be in the scipy.sparse.csr_matrix format."
-        self.X_query, _ = normalize(  # pylint: disable=invalid-name
+        assert isinstance(X_query, csr_matrix), (
+            "X_query should be in the scipy.sparse.csr_matrix format."
+        )
+        self.X_query, _ = normalize(
             X_query,
             normalization_override=normalization_override,
             norm_check_batch_size=norm_check_batch_size,
@@ -993,24 +1013,24 @@ class InferenceInputData:
         self.num_cells = X_query.shape[0]
 
         assert isinstance(query_features, list), "query_features must be a list."
-        assert all(
-            isinstance(item, str) for item in query_features
-        ), "Each element of the list of query_features must be a string."
+        assert all(isinstance(item, str) for item in query_features), (
+            "Each element of the list of query_features must be a string."
+        )
         self.query_features = query_features
 
         if feature_panel_template:
-            assert isinstance(
-                feature_panel_template, list
-            ), "feature panel template must be a list."
+            assert isinstance(feature_panel_template, list), (
+                "feature panel template must be a list."
+            )
             assert all(isinstance(item, str) for item in feature_panel_template), (
-                "Each element of the list of feature panel " "template must be a string."
+                "Each element of the list of feature panel template must be a string."
             )
         self.feature_panel_template = feature_panel_template
         if self.feature_panel_template:
             self.template_size = len(set(self.feature_panel_template))
-            assert self.template_size == len(
-                self.feature_panel_template
-            ), "There are possible duplicates in the feature_panel_template."
+            assert self.template_size == len(self.feature_panel_template), (
+                "There are possible duplicates in the feature_panel_template."
+            )
 
             self.common_features = set(self.query_features).intersection(
                 set(self.feature_panel_template)
@@ -1024,7 +1044,7 @@ class InferenceInputData:
                     "lead to suboptimal results.",
                 )
 
-    def reorder_subset_on_feature_template(self):
+    def reorder_subset_on_feature_template(self):  # noqa: ANN201
         """Reorders and subsets the query data to match the feature panel template.
 
         Aligns the feature dimensions of the query data with the
@@ -1050,7 +1070,7 @@ class InferenceInputData:
         feature overlap with the reference panel when successful.
         """
         if self.feature_panel_template:
-            reordered_X_query = reorder_subset_data_matrix(  # pylint: disable=invalid-name
+            reordered_X_query = reorder_subset_data_matrix(  # noqa: N806
                 self.X_query,
                 self.query_features,
                 self.feature_panel_template,
@@ -1058,12 +1078,12 @@ class InferenceInputData:
             )
 
             assert reordered_X_query.shape[1] == self.template_size, (
-                "Feature dimension mismatch after reordering " "and subsetting the query."
+                "Feature dimension mismatch after reordering and subsetting the query."
             )
 
             print("Query object:")
             print(f"    Total number of cells: {self.num_cells}")
-            print("    Total number of features: " f"{len(set(self.query_features))}")
+            print(f"    Total number of features: {len(set(self.query_features))}")
             print(
                 "    Overlap w. feature reference: "
                 f"{len(self.common_features)} "
@@ -1078,7 +1098,7 @@ class InferenceInputData:
             )
             return self.X_query
 
-    def inference_input(self, annotation_pipeline="supervised"):
+    def inference_input(self, annotation_pipeline="supervised"):  # noqa: ANN001, ANN201
         """Produces the final input matrix for passing to the inference model.
 
         Based on the specified annotation pipeline, this method produces
@@ -1106,7 +1126,7 @@ class InferenceInputData:
         if annotation_pipeline == "supervised":
             input_matrix = self.reorder_subset_on_feature_template()
         else:
-            raise ValueError("annotation_pipeline not recognized.")
+            raise ValueError("annotation_pipeline not recognized.")  # noqa: TRY003
 
         return input_matrix
 
@@ -1155,11 +1175,11 @@ class OutputLabels:
         cells.
     """
 
-    def __init__(self, labels_pred, labels_prob, max_depth, num_cells):
+    def __init__(self, labels_pred, labels_prob, max_depth, num_cells):  # noqa: ANN001, ANN204
 
-        assert (
-            labels_pred.shape[0] == num_cells
-        ), "Number of labels predicted != number of cells in query."
+        assert labels_pred.shape[0] == num_cells, (
+            "Number of labels predicted != number of cells in query."
+        )
 
         self._labels_predicted = labels_pred
         self._labels_prob = labels_prob
@@ -1207,7 +1227,7 @@ class OutputLabels:
         uniq_consistency = [if_full_consistent_hierarchy(r, self._max_depth) for r in uniq_rows_arr]
         self.full_consistent_hierarchy = [uniq_consistency[inverse[c]] for c in range(num_cells)]
 
-    def level_specific_softmax_prob(self, level):
+    def level_specific_softmax_prob(self, level):  # noqa: ANN001, ANN201
         """Get softmax probabilities for a specific hierarchical level.
 
         Parameters
@@ -1228,14 +1248,14 @@ class OutputLabels:
             If level is out of bounds.
         """
         if not isinstance(level, int):
-            raise TypeError("level must be an integer")
+            raise TypeError("level must be an integer")  # noqa: TRY003
         if level < 1 or level > self._max_depth:
-            raise ValueError(f"level must be between 1 and {self._max_depth}")
+            raise ValueError(f"level must be between 1 and {self._max_depth}")  # noqa: TRY003
 
         softmax_probs = self._labels_prob[:, level - 1]
         return softmax_probs
 
-    def level_specific_labels(self, level):
+    def level_specific_labels(self, level):  # noqa: ANN001, ANN201
         """Get predicted labels for a specific hierarchical level.
 
         Parameters
@@ -1256,7 +1276,7 @@ class OutputLabels:
         labels = self._level_specific_labels_and_final_level[level - 1]
         return labels
 
-    def all_level_labels(self):
+    def all_level_labels(self):  # noqa: ANN201
         """Get predicted labels for all hierarchical levels.
 
         Returns:
@@ -1334,18 +1354,18 @@ class PostprocessingAzimuthLabels:  # pylint: disable=too-few-public-methods
      with the public `refine_labels()` method.
     """
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
-        combined_labels,
-        full_consistent_hierarchy,
-        num_cells,
-        softmax_probs,
-        encoders,
-        refine_level,
+        combined_labels,  # noqa: ANN001
+        full_consistent_hierarchy,  # noqa: ANN001
+        num_cells,  # noqa: ANN001
+        softmax_probs,  # noqa: ANN001
+        encoders,  # noqa: ANN001
+        refine_level,  # noqa: ANN001
     ):
 
         if refine_level not in VALID_REFINE_LEVELS:
-            raise ValueError(f"refine_level must be one of {VALID_REFINE_LEVELS}")
+            raise ValueError(f"refine_level must be one of {VALID_REFINE_LEVELS}")  # noqa: TRY003
 
         # Reuse the already-computed base outputs instead of re-running the
         # expensive OutputLabels.__init__ (combined-label assembly +
@@ -1377,7 +1397,7 @@ class PostprocessingAzimuthLabels:  # pylint: disable=too-few-public-methods
                 csv_reader = csv.DictReader(fl)
                 columns_in_csv = csv_reader.fieldnames
         except FileNotFoundError as e:
-            raise FileNotFoundError(
+            raise FileNotFoundError(  # noqa: TRY003
                 f"Annotation file {self.refined_annotations_file_name} not "
                 f"found in postprocessing directory"
             ) from e
@@ -1385,10 +1405,12 @@ class PostprocessingAzimuthLabels:  # pylint: disable=too-few-public-methods
         required_columns = ["Orig_Label", f"Annotate_{refine_level}"]
         missing_cols = [col for col in required_columns if col not in columns_in_csv]
         if missing_cols:
-            raise ValueError(f"Annotation file missing required columns: {missing_cols}")
+            raise ValueError(  # noqa: TRY003
+                f"Annotation file missing required columns: {missing_cols}"
+            )
         self.annot_dict = self.__annotations_dict()
 
-    def __combined_labels_w_consistency(self):
+    def __combined_labels_w_consistency(self):  # noqa: ANN202
         """Private method: Creates labels with consistency flag.
 
         Returns:
@@ -1403,7 +1425,7 @@ class PostprocessingAzimuthLabels:  # pylint: disable=too-few-public-methods
 
         return labels_w_consistency_flag
 
-    def __encoders_dict(self):
+    def __encoders_dict(self):  # noqa: ANN202
         """Private method: Creates a dictionary mapping of label encoders.
 
         Returns:
@@ -1418,7 +1440,7 @@ class PostprocessingAzimuthLabels:  # pylint: disable=too-few-public-methods
 
         return enc_dicts
 
-    def __annotations_dict(self):
+    def __annotations_dict(self):  # noqa: ANN202
         """Private method: Creates a dictionary of annotation mappings.
 
         Returns:
@@ -1428,13 +1450,9 @@ class PostprocessingAzimuthLabels:  # pylint: disable=too-few-public-methods
         """
         with open(self.refined_annotations_df_path) as fl:
             csv_reader = csv.DictReader(fl)
-            annot_dict = dict(
-                (
-                    row["Orig_Label"],
-                    row[f"Annotate_{self.refine_level}"],
-                )
-                for row in csv_reader
-            )
+            annot_dict = {
+                row["Orig_Label"]: row[f"Annotate_{self.refine_level}"] for row in csv_reader
+            }
         with open(self.refined_annotations_df_path) as fl:
             csv_reader = csv.DictReader(fl)
             for row in csv_reader:
@@ -1444,7 +1462,7 @@ class PostprocessingAzimuthLabels:  # pylint: disable=too-few-public-methods
 
         return annot_dict
 
-    def __softmax_arrays_dict(self):
+    def __softmax_arrays_dict(self):  # noqa: ANN202
         """Private method: Creates a dictionary of softmax probability arrays.
 
         Returns:
@@ -1456,7 +1474,7 @@ class PostprocessingAzimuthLabels:  # pylint: disable=too-few-public-methods
 
         return softmax
 
-    def __map_to_annotate_refine(self, label):
+    def __map_to_annotate_refine(self, label):  # noqa: ANN001, ANN202
         """Private method: Maps a label to its refined annotation (memoized).
 
         Parameters
@@ -1476,7 +1494,7 @@ class PostprocessingAzimuthLabels:  # pylint: disable=too-few-public-methods
         self._map_cache[label] = result
         return result
 
-    def __compute_map_to_annotate_refine(self, label):
+    def __compute_map_to_annotate_refine(self, label):  # noqa: ANN001, ANN202
         """Uncached body of :meth:`__map_to_annotate_refine`."""
         label_split = label.split("_")
         flag = label_split[-1]
@@ -1494,15 +1512,15 @@ class PostprocessingAzimuthLabels:  # pylint: disable=too-few-public-methods
                 if len(matching_refined_labels) == 1:
                     return matching_refined_labels[0]
                 return matching_refined_labels
-            if refined_label == label:
-                return refined_label
-            elif refined_label in label or all(
-                p in label.split("|") for p in refined_label.split("|")
+            if (
+                refined_label == label
+                or refined_label in label
+                or all(p in label.split("|") for p in refined_label.split("|"))
             ):
                 return refined_label
         return "False"
 
-    def __softmax_classes_dict(self):
+    def __softmax_classes_dict(self):  # noqa: ANN202
         """Private method: Creates a dictionary of softmax probabilities by class.
 
         Returns:
@@ -1529,7 +1547,7 @@ class PostprocessingAzimuthLabels:  # pylint: disable=too-few-public-methods
 
         return precomputed_softmax
 
-    def refine_labels(self):
+    def refine_labels(self):  # noqa: ANN201
         """Refines raw predicted labels using reference annotations and confidence scores.
 
         This method applies a multi-step refinement process to improve

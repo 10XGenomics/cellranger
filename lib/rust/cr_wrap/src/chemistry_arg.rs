@@ -1,4 +1,3 @@
-#![expect(missing_docs)]
 #[allow(clippy::enum_glob_use)]
 use AutoChemistryName::*;
 #[allow(clippy::enum_glob_use)]
@@ -10,9 +9,9 @@ use ChemistryParam::*;
 #[allow(clippy::enum_glob_use)]
 use ChemistrySet::*;
 use anyhow::{Result, bail};
-use cr_types::chemistry::{AutoChemistryName, AutoOrRefinedChemistry, ChemistryName};
+use cr_types::{AutoChemistryName, AutoOrRefinedChemistry, ChemistryName};
 use itertools::Itertools;
-use multi::config::{ChemistryParam, ChemistrySet};
+use multi::{ChemistryParam, ChemistrySet};
 
 // NOTE: if you add or modify options here, you must update the
 // equivalent matcher in the telemetry configuration.

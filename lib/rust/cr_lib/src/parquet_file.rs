@@ -1,7 +1,7 @@
-#![expect(missing_docs)]
+//! Parquet file I/O
+
 use anyhow::Result;
 use martian::MartianFileType;
-use martian_derive::martian_filetype;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::metadata::ParquetMetaData;
 use parquet::file::properties::WriterProperties;
@@ -10,11 +10,17 @@ use parquet::file::serialized_reader::SerializedFileReader;
 use parquet::file::writer::SerializedFileWriter;
 use parquet::record::{RecordReader, RecordWriter, Row};
 use parquet_derive::ParquetRecordWriter;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::fs::File;
 use std::io::BufWriter;
 
-martian_filetype! {ParquetFile, "parquet"}
+#[expect(missing_docs)]
+mod filetypes {
+    use martian_derive::martian_filetype;
+    use serde::{Deserialize, Serialize};
+    martian_filetype! {ParquetFile, "parquet"}
+}
+pub use filetypes::ParquetFile;
 
 impl ParquetFile {
     /// Instantiate a writer with a row group size.
@@ -59,12 +65,14 @@ impl ParquetFile {
         Ok(ParquetReader::new(reader))
     }
 
+    /// Read metadata about the parquet file.
     pub fn metadata(&self) -> Result<ParquetMetaData> {
         let reader = SerializedFileReader::try_from(File::open(self.as_ref())?)?;
         Ok(reader.metadata().clone())
     }
 }
 
+/// A writer for parquet files.
 pub struct ParquetWriter<T>
 where
     for<'a> &'a [T]: RecordWriter<T>,
@@ -78,6 +86,7 @@ impl<T> ParquetWriter<T>
 where
     for<'a> &'a [T]: RecordWriter<T>,
 {
+    /// Push a single item to the writer, flushing to disk if necessary.
     pub fn push(&mut self, item: T) -> Result<()> {
         self.cache.push(item);
         if self.cache.len() >= self.row_group_size {
@@ -86,6 +95,7 @@ where
         Ok(())
     }
 
+    /// Push multiple items to the writer, flushing to disk as necessary.
     pub fn push_all<I>(&mut self, items: I) -> Result<()>
     where
         I: IntoIterator<Item = T>,
@@ -114,6 +124,7 @@ where
         Ok(())
     }
 
+    /// Write all items from a slice to the file.
     pub fn write_all(&mut self, items: &[T]) -> Result<()> {
         for item_chunk in items.chunks(self.row_group_size) {
             Self::write_to_new_row_group(self.writer.as_mut().unwrap(), item_chunk)?;
@@ -127,6 +138,7 @@ where
         }
         Ok(())
     }
+    /// Close the writer and flush all buffered data to disk.
     pub fn close(mut self) -> Result<()> {
         self.finish()?;
         Ok(())
@@ -156,6 +168,7 @@ impl<T> ParquetReader<T>
 where
     Vec<T>: RecordReader<T>,
 {
+    /// Create a new ParquetReader from a SerializedFileReader.
     pub fn new(reader: SerializedFileReader<File>) -> Self {
         let num_row_groups = reader.num_row_groups();
         ParquetReader {
@@ -207,6 +220,7 @@ where
 /// that have been aligned to gap align probes.
 /// Since ParquetRecordReader does not support Option<>, we use Deserialize
 #[derive(ParquetRecordWriter, Deserialize)]
+#[expect(missing_docs)]
 pub struct PerReadGapAlignRow {
     pub barcode: String,
     pub is_valid_barcode: bool,
@@ -232,9 +246,10 @@ pub struct PerReadGapAlignRow {
 }
 
 impl PerReadGapAlignRow {
-    // About 200bytes per row, 1M rows would mean that each row group size is about 200MB
+    /// About 200bytes per row, 1M rows would mean that each row group size is about 200MB
     pub const ROW_GROUP_SIZE: usize = 1_000_000;
 
+    /// Convert a parquet Row to a PerReadGapAlignRow.
     pub fn from_row(row: Row) -> Self {
         serde_json::from_value(row.to_json_value()).unwrap()
     }
@@ -246,6 +261,7 @@ impl PerReadGapAlignRow {
 /// and includes alignment statistics.
 /// Since ParquetRecordReader does not support Option<>, we use Deserialize
 #[derive(ParquetRecordWriter, Deserialize)]
+#[expect(missing_docs)]
 pub struct PerUmiGapAlignRow {
     pub barcode: String,
     pub is_valid_barcode: bool,
@@ -283,16 +299,18 @@ pub struct PerUmiGapAlignRow {
 }
 
 impl PerUmiGapAlignRow {
+    /// Row group size in number of rows.
     pub const ROW_GROUP_SIZE: usize = PerReadGapAlignRow::ROW_GROUP_SIZE;
 
+    /// Convert a parquet Row to a PerUmiGapAlignRow.
     pub fn from_row(row: Row) -> Self {
         serde_json::from_value(row.to_json_value()).unwrap()
     }
 }
 
 /// A row in the per-bc vdj cell filter table
-///
 #[derive(ParquetRecordWriter, Deserialize)]
+#[expect(missing_docs)]
 pub struct PerBarcodeFilter {
     pub barcode: String,
     pub is_cell: bool,
@@ -314,9 +332,10 @@ pub struct PerBarcodeFilter {
 }
 
 impl PerBarcodeFilter {
-    // About 60bytes per row, 1M rows would mean that each row group size is 60MB
+    /// About 60bytes per row, 1M rows would mean that each row group size is 60MB
     pub const ROW_GROUP_SIZE: usize = 1_000_000;
 
+    /// Convert a parquet Row to a PerBarcodeFilter.
     pub fn from_row(row: Row) -> Self {
         serde_json::from_value(row.to_json_value()).unwrap()
     }
@@ -372,7 +391,7 @@ mod tests {
 
         assert_eq!(reader.num_row_groups(), 2);
 
-        let entries = reader
+        let entries: Vec<_> = reader
             .into_iter()
             .map(|row| {
                 row.unwrap()
@@ -380,7 +399,7 @@ mod tests {
                     .map(|col| (col.0.clone(), col.1.clone()))
                     .collect_vec()
             })
-            .collect::<Vec<_>>();
+            .collect();
 
         let f = |x: &str| Field::Str(x.to_string());
         assert_eq!(
@@ -415,7 +434,7 @@ mod tests {
         }
 
         let reader = file.reader::<BarcodeUmi>()?;
-        let entries = reader.collect::<Result<Vec<_>>>()?;
+        let entries: Vec<_> = reader.try_collect()?;
 
         assert_eq!(entries, data);
         Ok(())
@@ -427,14 +446,14 @@ mod tests {
             items in vec(any::<(String, String)>(), 0usize..10_000usize),
             row_group_size in 1..10_000usize,
         ) {
-            let data = items.into_iter().map(|(barcode, umi)| BarcodeUmi { barcode, umi }).collect::<Vec<_>>();
+            let data: Vec<BarcodeUmi> = items.into_iter().map(|(barcode, umi)| BarcodeUmi { barcode, umi }).collect();
             let file = ParquetFile::tempfile().unwrap();
             let mut writer = file.writer::<BarcodeUmi>(row_group_size).unwrap();
             writer.write_all(&data).unwrap();
             writer.close().unwrap();
 
             let reader = file.reader::<BarcodeUmi>().unwrap();
-            let entries = reader.collect::<Result<Vec<_>>>().unwrap();
+            let entries: Vec<_> = reader.try_collect().unwrap();
             assert_eq!(entries, data);
         }
     }

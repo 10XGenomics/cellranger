@@ -2,6 +2,7 @@
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
 #
 """Websummary code for JIBES models."""
+
 from __future__ import annotations
 
 # sample 100k points for jibes biplot
@@ -20,7 +21,7 @@ MIN_QV_VAL = 1.0
 MAX_QV_VAL = 100.0
 
 
-def get_jibes_threshold_values(assignments):
+def get_jibes_threshold_values(assignments):  # noqa: ANN001, ANN201
     """Gets clipped assignment values for plotting in the websummary.
 
     Args:
@@ -37,7 +38,7 @@ def get_jibes_threshold_values(assignments):
     under_0 = np.sum(assn_probs < -0.0001).sum() > 0
     if over_1 or under_0:
         # Should never ever happen
-        raise Exception(
+        raise RuntimeError(  # noqa: TRY003
             "Normalized probabilities were outside of tolerance ranges.  This likely indicates a bug, please contact support@10xgenomics.com."
         )
     max_confidence = 1 - np.power(10, -(MAX_QV_VAL / 10.0))
@@ -48,16 +49,15 @@ def get_jibes_threshold_values(assignments):
     return phred_values
 
 
-def make_jibes_biplot_histogram(assigner):
+def make_jibes_biplot_histogram(assigner):  # noqa: ANN001, ANN201
     """Make a biplot.
 
     Args:
-        fitter (JibesTagAssigner): instance
+        assigner: instance
 
     Returns:
         dict: jibes biplot and histogram data for websummary JSON
     """
-    # pylint: disable=too-many-locals
     # isinstance(assigner, JibesTagAssigner)
     fitter = assigner.fitter
     if fitter is None:

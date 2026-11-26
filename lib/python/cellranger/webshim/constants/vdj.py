@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
+"""Constants and formatting helpers for the legacy VDJ websummary."""
 
 from __future__ import annotations
 
@@ -10,7 +9,7 @@ import cellranger.vdj.utils as vdj_utils
 import cellranger.webshim.constants.shared as shared
 
 
-def vdj_gene_pair_format(gene_pair_str):
+def vdj_gene_pair_format(gene_pair_str):  # noqa: ANN001, ANN201
     """Format a gene pair prefix from VdjReporter for human-usage."""
     if gene_pair_str == lib_constants.MULTI_REFS_PREFIX:
         return ""
@@ -197,10 +196,7 @@ SUMMARY_METRICS = [
     MULTI_NUM_CELLS_PAIRED_VJ_SPANNING_PROD_METRIC,
 ]
 
-SEQUENCING_METRICS = [
-    TOTAL_READ_PAIRS_METRIC,
-    GOOD_BCS_METRIC,
-] + Q30_METRICS
+SEQUENCING_METRICS = [TOTAL_READ_PAIRS_METRIC, GOOD_BCS_METRIC, *Q30_METRICS]
 
 ENRICHMENT_METRICS = [
     MULTI_READS_MAPPED_TO_RECOMBINOME_METRIC,
@@ -411,13 +407,13 @@ METRIC_ALARMS = [
         "format": GOOD_BCS_METRIC["format"],
         "error": {
             "title": "Low Fraction Valid Barcodes",
-            "message": "Ideal > 85%. This usually indicates a quality issue with the Ilumina R1 read. Application performance is likely to be affected.",
-            "test": "< 0.75",
+            "message": "Ideal > 75%. This usually indicates a quality issue with the Ilumina R1 read. Application performance is likely to be affected.",
+            "test": "< 0.5",
         },
         "warn": {
             "title": "Low Fraction Valid Barcodes",
-            "message": "Ideal > 85%. This usually indicates a quality issue with the Ilumina R1 read. Application performance may be affected.",
-            "test": "< 0.85",
+            "message": "Ideal > 75%. This usually indicates a quality issue with the Ilumina R1 read. Application performance may be affected.",
+            "test": "< 0.75",
         },
     },
     {

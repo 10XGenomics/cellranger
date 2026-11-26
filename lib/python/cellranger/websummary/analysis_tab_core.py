@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
 """This file contains plots in the analysis tab that are directly related to the outputs of the SC_RNA_ANALYZER pipeline for.
@@ -96,7 +94,7 @@ SPATIAL_TSNE_CLUSTERING_PLOT_HELP = {
 UMI_UMAP_PLOT = "umi_umap_plot"
 
 
-def projection_clustering_plot_help(projection: Projection):
+def projection_clustering_plot_help(projection: Projection):  # noqa: ANN201
     return {
         "data": [
             [
@@ -120,7 +118,7 @@ def projection_clustering_plot_help(projection: Projection):
     }
 
 
-def projection_layout_config(projection: Projection):
+def projection_layout_config(projection: Projection):  # noqa: ANN201
     return {
         "xaxis": {
             "type": "linear",
@@ -141,17 +139,17 @@ def projection_layout_config(projection: Projection):
     }
 
 
-def diffexp_table_from_analysis(
-    diffexp,
-    clustering,
+def diffexp_table_from_analysis(  # noqa: ANN201
+    diffexp,  # noqa: ANN001
+    clustering,  # noqa: ANN001
     analysis: SingleGenomeAnalysis,
     is_hd: bool = False,
 ):
     """Show diffexp table for the given clustering."""
     if not analysis:
-        raise ValueError("A analysis object must be provided.")
+        raise ValueError("A analysis object must be provided.")  # noqa: TRY003
     if not clustering:
-        raise ValueError("A clustering must be provided.")
+        raise ValueError("A clustering must be provided.")  # noqa: TRY003
 
     n_clusters: int = clustering.clusters.max()
     cluster_names = [f"Cluster {i + 1}" for i in range(n_clusters)]
@@ -163,16 +161,16 @@ def diffexp_table_from_analysis(
     )
 
 
-def diffexp_table(
+def diffexp_table(  # noqa: ANN201
     diffexp_with_features: DifferentialExpressionWithFeatures,
-    cluster_names,
+    cluster_names,  # noqa: ANN001
     is_hd: bool = False,
 ):  # pylint: disable=too-many-locals
     """Show diffexp table for the given clustering."""
     # Limit the number of entries in the DE table
     diffexp = diffexp_with_features.diffexp
     feature_id_to_name = dict(
-        zip(diffexp_with_features.feature_ids, diffexp_with_features.feature_names)
+        zip(diffexp_with_features.feature_ids, diffexp_with_features.feature_names, strict=False)
     )
     feature_id_to_int = {x: i for i, x in enumerate(diffexp_with_features.feature_ids)}
 
@@ -255,11 +253,11 @@ def diffexp_table(
     }
 
 
-def sort_analysis_clusterings(clusterings: dict[str, CLUSTERING]):
+def sort_analysis_clusterings(clusterings: dict[str, CLUSTERING]):  # noqa: ANN201
     return sorted(clusterings.items(), key=lambda k_v: k_v[1].global_sort_key)
 
 
-def _get_unit_and_plt_type(is_spatial: bool = False):
+def _get_unit_and_plt_type(is_spatial: bool = False):  # noqa: ANN202
     """Get the plot type and unit to use."""
     if is_spatial:
         return ("Spots", "scatter")
@@ -267,7 +265,7 @@ def _get_unit_and_plt_type(is_spatial: bool = False):
         return ("Cells", "scattergl")
 
 
-def _analysis_by_clustering_helper(
+def _analysis_by_clustering_helper(  # noqa: ANN202
     analysis: SingleGenomeAnalysis,
     projection: Projection,
     spatial: bool,
@@ -300,7 +298,6 @@ def _analysis_by_clustering_helper(
     """
     assert projection in (TSNE_NAME, UMAP_NAME)
 
-    # pylint: disable=too-many-function-args,too-many-locals
     key = get_projection_key(library_type, 2)
 
     unit, plt_type = _get_unit_and_plt_type(spatial)
@@ -334,13 +331,13 @@ def _analysis_by_clustering_helper(
     # order clustering by order: graph, kmeans=2, =3 etc
     clusterings = sort_analysis_clusterings(analysis.clusterings)
     for clustering_key, clustering in clusterings:
-        if library_type == rna_library.ANTIBODY_LIBRARY_TYPE:
+        if library_type == rna_library.ANTIBODY_LIBRARY_TYPE:  # noqa: SIM102
             if not clustering_key.startswith(AB_PREFIX):
                 continue
         if library_type == rna_library.PROTEIN_LIBRARY_TYPE:
             if not clustering_key.startswith(PROT_PREFIX):
                 continue
-        elif library_type == rna_library.GENE_EXPRESSION_LIBRARY_TYPE:
+        elif library_type == rna_library.GENE_EXPRESSION_LIBRARY_TYPE:  # noqa: SIM102
             if not clustering_key.startswith(GEX_PREFIX):
                 continue
         # Add differential expression table for clustering
@@ -355,7 +352,9 @@ def _analysis_by_clustering_helper(
 
         # Optionally downsample the clustered data before plotting
         if downsample_mask is not None:
-            clustering = clustering._replace(clusters=clustering.clusters[downsample_mask])
+            clustering = clustering._replace(  # noqa: PLW2901
+                clusters=clustering.clusters[downsample_mask]
+            )
         # Add t-sne plot for clustering
         proj_data.add_clustering(clustering_key, clustering)
 
@@ -373,10 +372,10 @@ def _analysis_by_clustering_helper(
     return clust_select
 
 
-def analysis_by_clustering(
+def analysis_by_clustering(  # noqa: ANN201
     sample_data: SampleData,
     spatial: bool,
-    library_type=rna_library.GENE_EXPRESSION_LIBRARY_TYPE,
+    library_type=rna_library.GENE_EXPRESSION_LIBRARY_TYPE,  # noqa: ANN001
     *,
     projection: Projection,
 ):
@@ -395,7 +394,7 @@ def analysis_by_clustering(
     )
 
 
-def _umi_on_projection_helper(
+def _umi_on_projection_helper(  # noqa: ANN202
     analysis_h5: str,
     analysis: SingleGenomeAnalysis,
     spatial: bool,
@@ -455,7 +454,7 @@ def _umi_on_projection_helper(
     return umi_projection_plot
 
 
-def get_umi_color(umi_per_bc):
+def get_umi_color(umi_per_bc):  # noqa: ANN001, ANN201
     """Color barcodes by their UMI counts."""
     vmin, vmax = np.percentile(umi_per_bc, ws_gex_constants.UMAP_TOTALCOUNTS_PRCT_CLIP)
     vmin = int(vmin)
@@ -464,7 +463,7 @@ def get_umi_color(umi_per_bc):
     return color
 
 
-def umi_on_projection_plot(
+def umi_on_projection_plot(  # noqa: ANN201
     analysis_path: str,
     sample_data: SampleData,
     *,
@@ -490,7 +489,12 @@ def umi_on_projection_plot(
 
 
 ########################### Only used in multi stages #######################################
-def projection_diffexp_plots_from_path(analysis_dir, *, projection: Projection, library_type: str):
+def projection_diffexp_plots_from_path(  # noqa: ANN201
+    analysis_dir,  # noqa: ANN001
+    *,
+    projection: Projection,
+    library_type: str,
+):
     """Given the base analysis directory for a single genome analysis h5 file,.
 
     Get the tSNE/UMAPs (left-right plots colored by clustering and umi counts)
@@ -522,8 +526,11 @@ def projection_diffexp_plots_from_path(analysis_dir, *, projection: Projection, 
     return plots
 
 
-def umi_on_projection_from_path(
-    analysis_dir, projection: Projection, library_type: str, tag_type: str | None = None
+def umi_on_projection_from_path(  # noqa: ANN201
+    analysis_dir,  # noqa: ANN001
+    projection: Projection,
+    library_type: str,
+    tag_type: str | None = None,
 ):
     """Given the base analysis directory for a single genome analysis h5,.
 

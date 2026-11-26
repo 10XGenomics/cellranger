@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved
 #
 """Summarize antibody analysis."""
@@ -22,34 +20,33 @@ stage SUMMARIZE_ANTIBODY_ANALYSIS(
     out path antibody_analysis,
     src py   "stages/feature/summarize_antibody_analysis",
 ) using (
-    mem_gb   = 4,
     volatile = strict,
 )
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """SUMMARIZE_ANTIBODY_ANALYSIS stage inputs."""
 
-    aggregate_barcodes: None | mro_filetypes.csv
+    aggregate_barcodes: mro_filetypes.csv | None
     is_antibody: bool
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """SUMMARIZE_ANTIBODY_ANALYSIS stage outputs."""
 
     antibody_analysis: mro_filetypes.path
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """SUMMARIZE_ANTIBODY_ANALYSIS chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """SUMMARIZE_ANTIBODY_ANALYSIS chunk outputs."""
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
     os.makedirs(outs.antibody_analysis, exist_ok=True)
     if args.aggregate_barcodes is None:
         return

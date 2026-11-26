@@ -1,5 +1,4 @@
-//! WriteWsJson stage code
-#![expect(missing_docs)]
+//! Martian stage WRITE_WEB_SUMMARY_JSON
 
 use crate::parse_aggr_csv::VdjAggrCsvLibrary;
 use crate::setup_vdj_aggr::EncloneProtoMetaFormat;
@@ -10,11 +9,10 @@ use crate::websummary::hero_metrics::VdjAggrHeroMetrics;
 use crate::websummary::{VdjAggrPipelineInfo, VdjAggrWsContent, VdjAggrWsSummaryTab};
 use crate::write_contig_proto::ProtoFile;
 use anyhow::Result;
-use cr_types::clonotype::ClonotypeId;
-use cr_vdj::clonotype_hist::{ClonotypeHist, ProportionsType};
-use cr_vdj::clonotype_table::{VdjAggrClonotypeRow, VdjAggrClonotypeTable};
+use cr_types::ClonotypeId;
+use cr_vdj::{ClonotypeHist, ProportionsType, VdjAggrClonotypeRow, VdjAggrClonotypeTable};
 use cr_websummary::{Percent, WsSample};
-use enclone_proto::proto_io::ClonotypeIter;
+use enclone_proto::ClonotypeIter;
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
@@ -27,7 +25,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashSet};
 use std::convert::Into;
 use std::path::PathBuf;
-use vdj_reference::{VdjChain, VdjReceptor, VdjReferenceInfo};
+use vdj_reference::{VdjReceptor, VdjReferenceInfo};
+use vdj_types::VdjChain;
 
 const TOP_N: usize = 10;
 
@@ -112,17 +111,17 @@ fn top_shared_cdr3(
     rows.into_sorted_vec().into_iter().map(|r| r.0).collect()
 }
 
-// This is our stage struct
+/// Martian stage WRITE_WEB_SUMMARY_JSON
 pub struct WriteWsJson;
 
-#[make_mro(stage_name = WRITE_WEB_SUMMARY_JSON)]
+#[make_mro(stage_name = WRITE_WEB_SUMMARY_JSON, volatile = strict)]
 impl MartianMain for WriteWsJson {
     type StageInputs = WriteWsJsonStageInputs;
     type StageOutputs = WriteWsJsonStageOutputs;
     fn main(&self, args: Self::StageInputs, rover: MartianRover) -> Result<Self::StageOutputs> {
         let mut cbc_summaries = Vec::new();
         let mut per_cdr3_gw_hist = BTreeMap::new(); // For each cdr3, the histogram of number of cells with that cdr3 per gem well
-        for (i, cl) in ClonotypeIter::from_file(args.enclone_output)?.enumerate() {
+        for (i, cl) in ClonotypeIter::from_file(&args.enclone_output)?.enumerate() {
             let chain_types: Vec<VdjChain> = cl
                 .chains
                 .into_iter()

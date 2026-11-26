@@ -1,4 +1,3 @@
-#![expect(missing_docs)]
 use serde::{Deserialize, Serialize};
 
 /// Different reasons why a barcode which have productive contig(s)
@@ -8,16 +7,23 @@ use serde::{Deserialize, Serialize};
 /// and <https://10xgenomics.github.io/enclone/pages/auto/help.special.html>
 #[derive(Serialize, Deserialize, Clone, Copy)]
 pub enum BarcodeFate {
+    /// Doublet detection.
     Doublet,
+    /// Weak chains filtering.
     WeakChains,
+    /// Foursie kill filtering.
     FoursieKill,
+    /// Not a GEX cell.
     NotGexCell,
+    /// Signature filtering.
     Signature,
     /// Find and mark for deletion exact subclonotypes having a variant base in V..J that,
     /// accounting for all the cells in all the exact subclonotypes, never occurs as Q60
     /// doesn't occur as Q40 twice, and disagrees with the reference.
     Qual,
+    /// UMI count filter.
     Umi,
+    /// UMI ratio filter.
     UmiRatio,
     /// If a V..J segment appears in exactly one dataset, with frequency n, let x be the total
     /// number of productive pairs for that dataset, and let y be the total number of productive
@@ -50,10 +56,12 @@ pub enum BarcodeFate {
     /// For example, the filter removes all exact subclonotypes having two TRA chains and
     /// no other chains
     Improper,
+    /// Graph-based filtering.
     GraphFilter,
 }
 
 impl BarcodeFate {
+    /// Get the label for this fate.
     pub fn label(&self) -> &'static str {
         match self {
             BarcodeFate::Doublet => "DOUBLET",

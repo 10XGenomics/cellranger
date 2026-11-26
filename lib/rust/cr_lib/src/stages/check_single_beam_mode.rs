@@ -1,8 +1,7 @@
 //! Martian stage CHECK_SINGLE_BEAM_MODE
-#![deny(missing_docs)]
 
 use anyhow::{Result, bail};
-use cr_types::reference::feature_reference::BeamMode;
+use cr_types::BeamMode;
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};

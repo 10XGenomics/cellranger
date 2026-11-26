@@ -16,6 +16,8 @@ stage GET_AGGREGATE_BARCODES_OUT(
     in  string multiplexing_method,
     out csv    aggregate_barcodes,
     src py     "stages/counter/get_aggregate_barcodes_out",
+) using (
+    volatile = strict,
 )
 
 stage SUMMARIZE_REPORTS(

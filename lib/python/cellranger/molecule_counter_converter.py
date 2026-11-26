@@ -38,7 +38,7 @@ BC_LENGTH_METRIC_V2 = "chemistry_barcode_read_length"
 BC_WHITELIST_METRIC_V2 = "chemistry_barcode_whitelist"
 
 
-def decompress_barcode_seq(x, barcode_length, bits=64) -> bytes:
+def decompress_barcode_seq(x, barcode_length, bits=64) -> bytes:  # noqa: ANN001
     """Decompress a 2 bit encode barcode.
 
     Args:
@@ -58,10 +58,13 @@ def decompress_barcode_seq(x, barcode_length, bits=64) -> bytes:
     return bytes(result)
 
 
-def convert_v2_to_v4(v2_mole_info_h5, out_v4_mole_info_h5):
+def convert_v2_to_v4(  # noqa: ANN201, PLR0915, pylint: disable=too-many-locals
+    v2_mole_info_h5,  # noqa: ANN001
+    out_v4_mole_info_h5,  # noqa: ANN001
+):
     """Given the input v2 molecule info h5 file, convert it into v4 file."""
 
-    def build_feature_ref(gene_ids, gene_names, genome_index):
+    def build_feature_ref(gene_ids, gene_names, genome_index):  # noqa: ANN001, ANN202
         """Build a feature ref.
 
         Args:
@@ -72,7 +75,7 @@ def convert_v2_to_v4(v2_mole_info_h5, out_v4_mole_info_h5):
         feature_defs = []
         if len(genome_index) == 1:
             genome = next(iter(genome_index.keys()))
-            for idx, (gene_id, gene_name) in enumerate(zip(gene_ids, gene_names)):
+            for idx, (gene_id, gene_name) in enumerate(zip(gene_ids, gene_names, strict=False)):
                 feature_defs.append(
                     FeatureDef(
                         index=idx,
@@ -83,7 +86,7 @@ def convert_v2_to_v4(v2_mole_info_h5, out_v4_mole_info_h5):
                     )
                 )
         else:
-            for idx, (gene_id, gene_name) in enumerate(zip(gene_ids, gene_names)):
+            for idx, (gene_id, gene_name) in enumerate(zip(gene_ids, gene_names, strict=False)):
                 genome = gene_id.split("_")[0]
                 feature_defs.append(
                     FeatureDef(
@@ -144,7 +147,12 @@ def convert_v2_to_v4(v2_mole_info_h5, out_v4_mole_info_h5):
 
     v2_metrics[mc.LIBRARIES_METRIC] = {}
 
-    def convert_mc_chunk(gem_group, chunk_start, chunk_len, lib_idx):
+    def convert_mc_chunk(  # pylint: disable=too-many-locals  # noqa: ANN202
+        gem_group,  # noqa: ANN001
+        chunk_start,  # noqa: ANN001
+        chunk_len,  # noqa: ANN001
+        lib_idx,  # noqa: ANN001
+    ):
         # extrapolated because total conf_mapped_reads are unavailable,
         #   only used in SUBSAMPLE_READS for internal metrics
         chunk_end = chunk_start + chunk_len
@@ -225,8 +233,9 @@ def convert_v2_to_v4(v2_mole_info_h5, out_v4_mole_info_h5):
             }
 
             barcode_info_genomes.append(genome_id)
-            for b in unique_bcs[top_bc_indices]:
-                barcode_info_pass_filter.append((barcode_seq_to_idx[b], lib_idx, g_idx))
+            barcode_info_pass_filter.extend(
+                (barcode_seq_to_idx[b], lib_idx, g_idx) for b in unique_bcs[top_bc_indices]
+            )
 
             # data
             barcode_idx_list.append(np.vectorize(barcode_seq_to_idx.get)(bcs_for_genome))
@@ -278,7 +287,7 @@ def convert_v2_to_v4(v2_mole_info_h5, out_v4_mole_info_h5):
         set_file_version(out_mc, 4)
 
 
-def convert_v3_to_v4(v3_molecule_info: mc.MoleculeCounter):
+def convert_v3_to_v4(v3_molecule_info: mc.MoleculeCounter):  # noqa: ANN201
     """Converts a V3 or to V4.
 
     Args:
@@ -295,7 +304,7 @@ def convert_v3_to_v4(v3_molecule_info: mc.MoleculeCounter):
     set_file_version(v3_molecule_info, 4)
 
 
-def convert_v4_to_v5(v4_molecule_info: mc.MoleculeCounter):
+def convert_v4_to_v5(v4_molecule_info: mc.MoleculeCounter):  # noqa: ANN201
     """Converts a V4 file to v5.
 
     Adds a `umi_type` column,
@@ -312,7 +321,7 @@ def convert_v4_to_v5(v4_molecule_info: mc.MoleculeCounter):
     set_file_version(v4_molecule_info, 5)
 
 
-def upgrade_file(molecule_info: mc.MoleculeCounter):
+def upgrade_file(molecule_info: mc.MoleculeCounter):  # noqa: ANN201
     """Upgrades a molecule info to the latest format.
 
     Args:

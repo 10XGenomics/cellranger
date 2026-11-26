@@ -1,6 +1,5 @@
 //! enclone
 // Copyright (c) 2021 10x Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 use crate::core::barcode_fate::BarcodeFate;
 use crate::core::enclone_structs::BarcodeFates;

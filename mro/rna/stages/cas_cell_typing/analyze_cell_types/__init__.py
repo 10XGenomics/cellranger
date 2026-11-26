@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2023 10X Genomics, Inc. All rights reserved.
 #
 
@@ -27,12 +25,12 @@ stage ANALYZE_CELL_TYPES(
     in  csv    tissue_positions,
     in  png    tissue_lowres_image,
     in  json   scale_factors,
-    in  float  cas_frac_returned_bcs     "Fraction of barcodes that went into cell annotation that were returned",
+    in  float  cas_frac_returned_bcs             "Fraction of barcodes that went into cell annotation that were returned",
     in  string cas_model_used,
     in  string pipestance_type,
     in  bool   cas_success,
-    in  json   metadata,
     in  bool   is_pd,
+    in  json   metadata,
     out json   cell_annotation_analysis_metrics,
     out json   cell_type_bar_chart,
     out json   spatial_cell_types_chart,
@@ -43,7 +41,7 @@ stage ANALYZE_CELL_TYPES(
 """
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.cell_types:
         martian.clear(outs)
         return

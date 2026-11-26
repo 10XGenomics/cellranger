@@ -1,6 +1,6 @@
 //! hyperbase
 // Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
-#![expect(missing_docs)]
+#![deny(missing_docs)]
 
 // This file defines a HyperBasevector structure, and a Hyper structure, which
 // is a HyperBasevector plus an involution and read ids for each edge.
@@ -130,7 +130,9 @@ fn debruijn_to_petgraph_hyperbasevector<K: Kmer>(
 /// in the petgraph crate.
 #[derive(Default)]
 pub struct HyperBasevector {
+    /// The k-mer size.
     pub k: i32,
+    /// The graph.
     pub g: Graph<u32, DnaString, Directed, u32>,
 }
 
@@ -155,10 +157,14 @@ impl HyperBasevector {
 // reads to each edge, represented by their "ids".  One can also keep track of
 // actual paths for each read, but we do not do that here because tracking ids is
 // sufficient for our purposes.
+/// A HyperBasevector with involution and read IDs.
 #[derive(Default)]
 pub struct Hyper {
+    /// The underlying HyperBasevector.
     pub h: HyperBasevector,
+    /// Involution mapping edges to reverse complement edges.
     pub inv: Vec<u32>,
+    /// Read IDs assigned to each edge.
     pub ids: Vec<Vec<u32>>,
 }
 
@@ -171,10 +177,7 @@ impl Hyper {
     // FUNCTIONS THAT DEPEND ONLY ON THE GRAPH
     // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
-    // =============================================================================
-    // Return the sequence associated to a path.
-    // =============================================================================
-
+    /// Return the sequence associated to a path.
     pub fn cat(&self, p: &[i32]) -> DnaString {
         let mut s = DnaString::new();
         if p.is_empty() {
@@ -194,10 +197,7 @@ impl Hyper {
     // UTILITY FUNCTIONS
     // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
-    // =============================================================================
-    // Create a new Hyper from data.
-    // =============================================================================
-
+    /// Create a new Hyper from reads. Only works for k=20.
     pub fn build_from_reads(&mut self, k: i32, reads: &[DnaString]) {
         // Only works if k = 20.
 
@@ -320,10 +320,7 @@ impl Hyper {
         }
     }
 
-    // =============================================================================
-    // Return the read support for an edge.
-    // =============================================================================
-
+    /// Return the read support for an edge.
     pub fn supp(&self, e: usize) -> usize {
         self.ids[e].len() + self.ids[self.inv[e] as usize].len()
     }
@@ -381,6 +378,7 @@ impl Hyper {
     // documentation in those files that describes some of the logic.
     // =============================================================================
 
+    /// Kill a list of edges in a Hyper and remove unneeded vertices.
     pub fn kill_edges(&mut self, dels: &[u32]) {
         // Kill the edges.
 
@@ -627,6 +625,7 @@ impl Hyper {
         s
     }
 
+    /// Compute a checksum for the Hyper.
     pub fn checksum(&self) -> u64 {
         self.checksum_main(true)
     }

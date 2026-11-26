@@ -1,14 +1,10 @@
 //! Martian stage RUST_BRIDGE
-#![deny(missing_docs)]
 
 use crate::barcode_sort::BarcodeOrder;
 use crate::types::ReadShardFile;
 use anyhow::Result;
 use barcode::Barcode;
-use cr_types::chemistry::ChemistryDefs;
-use cr_types::rna_read::RnaRead;
-use cr_types::types::LibraryType;
-use cr_types::{MetricsFile, PerLibrarySortedBarcodeCounts};
+use cr_types::{ChemistryDefs, LibraryType, MetricsFile, PerLibrarySortedBarcodeCounts, RnaRead};
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
@@ -71,7 +67,7 @@ pub struct RustBridgeStageOutputs {
 /// Martian stage RUST_BRIDGE
 pub struct RustBridge;
 
-#[make_mro(mem_gb = 4)]
+#[make_mro(volatile = strict)]
 impl MartianStage for RustBridge {
     type StageInputs = RustBridgeStageInputs;
     type StageOutputs = RustBridgeStageOutputs;

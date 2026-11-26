@@ -44,8 +44,9 @@ stage FILTER_BARCODES(
     out json              filtered_metrics_groups,
     out bincode           filtered_bcs_groups,
     out csv               co_mitochondrial_summary,
+    out json              zero_targeted_bcs,
 ) using (
-    mem_gb   = 8,
+    mem_gb   = 2,
     volatile = strict,
 )
 
@@ -63,27 +64,7 @@ stage INFER_GEM_WELL_THROUGHPUT(
     volatile = strict,
 )
 
-stage MULTI_WRITE_PER_SAMPLE_MATRICES(
-    in  h5               matrix_h5,
-    in  h5               raw_matrix_h5,
-    in  csv              filtered_barcodes,
-    in  csv              aggregate_barcodes,
-    in  json             sample_barcodes,
-    in  json             sample_cell_barcodes,
-    in  json             multi_graph,
-    in  map<h5>          sample_raw_probe_bc_matrices,
-    in  map<csv>         samples_per_probe_metrics,
-    out SampleMatrices[] sample_matrices,
-    src py               "stages/multi/multi_write_per_sample_matrices",
-) split (
-    in  string           sample,
-    out SampleMatrices   matrices,
-) using (
-    mem_gb   = 4,
-    volatile = strict,
-)
-
-stage SUMMARIZE_BASIC_REPORTS(
+stage COMPUTE_MATRIX_REPORT_METRICS(
     in  string           sample,
     in  h5               matrices_h5,
     in  csv              filtered_barcodes,
@@ -91,27 +72,35 @@ stage SUMMARIZE_BASIC_REPORTS(
     in  json             matrix_computer_summary,
     in  h5               barcode_summary,
     in  CellCallingParam recovered_cells,
-    in  json[]           summary_jsons,
     in  bool             sample_bcs_only,
-    in  tps.json         target_panel_summary,
-    out json             summary,
-    src py               "stages/counter/summarize_basic_reports",
+    out json             matrix_summary,
+    src py               "stages/counter/compute_matrix_report_metrics",
 ) split (
 ) using (
     volatile = strict,
 )
 
 stage DISABLE_STAGES(
-    in  bool  no_bam,
-    in  bool  disable_multi,
-    in  bool  is_visium_hd,
-    in  csf[] probe_barcode_counts,
-    out bool  disable_legacy_bam,
-    out bool  disable_sample_bams,
-    out bool  disable_subsampling,
-    out bool  no_probe_barcode_counts,
-    out bool  no_probe_barcode_matrix_demux,
-    src py    "stages/multi/disable_stages",
+    in  bool     no_bam,
+    in  bool     disable_multi,
+    in  bool     is_visium_hd,
+    in  bool     is_pd,
+    in  bool     is_spatial,
+    in  tps.json target_panel_summary,
+    in  csf[]    probe_barcode_counts,
+    in  asf[]    alignments,
+    in  bam[]    unsorted_alignments,
+    out bool     disable_legacy_bam,
+    out bool     disable_sample_bams,
+    out bool     disable_unsorted_bam,
+    out bool     disable_subsampling,
+    out bool     disable_on_target_subsampling,
+    out string   gex_all_reads_subsampling,
+    out bool     disable_matrix_metrics,
+    out bool     disable_calculate_targeted_metrics,
+    out bool     no_probe_barcode_counts,
+    out bool     no_probe_barcode_matrix_demux,
+    src py       "stages/multi/disable_stages",
 ) using (
     volatile = strict,
 )
@@ -119,7 +108,9 @@ stage DISABLE_STAGES(
 stage SUBSAMPLE_READS(
     in  h5        molecule_info,
     in  csv       filtered_barcodes,
+    in  bool      is_pd,
     in  string    target_mode,
+    in  string    gex_subsampling,
     out json      summary,
     src py        "stages/counter/subsample_reads",
 ) split (

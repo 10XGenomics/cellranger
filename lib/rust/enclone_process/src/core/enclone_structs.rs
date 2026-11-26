@@ -1,9 +1,8 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 use super::barcode_fate::BarcodeFate;
 use super::defs::{CloneInfo, ExactClonotype};
-use enclone_proto::types::DonorReferenceItem;
+use enclone_proto::DonorReferenceItem;
 use qd::Double;
 use std::collections::HashMap;
 

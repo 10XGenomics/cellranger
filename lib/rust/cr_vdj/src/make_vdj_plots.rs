@@ -1,11 +1,11 @@
-#![expect(missing_docs)]
+//! Martian stage MAKE_VDJ_PLOTS
+
 use crate::clonotype_hist::{ClonotypeHist, ProportionsType};
 use crate::clonotype_table::{VdjAggrClonotypeRow, VdjAggrClonotypeTable};
 use anyhow::Result;
-use clonotype_assigner::write_clonotype_outs::ClonotypesCsvRow;
-use cr_types::MetricsFile;
-use cr_types::clonotype::ClonotypeId;
-use cr_websummary::multi::websummary_vdj::ClonotypeInfo;
+use clonotype_assigner::ClonotypesCsvRow;
+use cr_types::{ClonotypeId, MetricsFile};
+use cr_websummary::websummary_vdj::ClonotypeInfo;
 use cr_websummary::{CardWithTable, ChartWithHelp, GenericTable, Percent};
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
@@ -31,6 +31,8 @@ pub struct MakeVdjPlotsStageOutputs {
     sample_info_summary: MetricsFile,
     clonotype_info_json: Option<JsonFile<ClonotypeInfo>>,
 }
+
+/// Martian stage MAKE_VDJ_PLOTS
 pub struct MakeVdjPlots;
 
 fn make_clonotype_hist_plot(clonotypes: CsvFile<ClonotypesCsvRow>) -> ChartWithHelp {
@@ -69,7 +71,7 @@ fn make_clonotype_table(clonotypes: CsvFile<ClonotypesCsvRow>) -> GenericTable {
     table.table
 }
 
-#[make_mro(mem_gb = 1)]
+#[make_mro(mem_gb = 1, volatile = strict)]
 impl MartianMain for MakeVdjPlots {
     type StageInputs = MakeVdjPlotsStageInputs;
     type StageOutputs = MakeVdjPlotsStageOutputs;

@@ -6,7 +6,7 @@
 
 import sys
 
-# pylint: disable=too-many-lines,invalid-name
+# pylint: disable=too-many-lines
 
 # GemCode Tubes
 SI_001 = ["TCGCCATA", "GTATACAC", "AATGGTGG", "CGCATGCT"]

@@ -1,31 +1,27 @@
-#![expect(missing_docs)]
-use crate::env::PkgEnv;
-use crate::mkref::Mkref;
+use crate::PkgEnv;
+use crate::mkgtf::Mkgtf;
+use crate::mkref::{Mkref, Mkvdjref};
 use crate::telemetry::{TELEMETRY_BIN_PATH, TelemetryCollector};
 use crate::utils::{AllArgs, external_subcommand};
 use anyhow::Result;
-use clap::{self, Parser};
+use clap::Parser;
 use multi::oscheck;
 use std::process::ExitCode;
 
-// Shared between spaceranger/cellranger
+/// Shared commands between spaceranger and cellranger
 #[derive(Parser, Debug)]
-#[allow(clippy::large_enum_variant)]
+#[expect(clippy::large_enum_variant)]
 pub enum RnaSharedCmd {
-    /// Convert a feature-barcode matrix to CSV format
-    #[clap(name = "mat2csv")]
-    Mat2csv(AllArgs),
-
     /// Prepare a reference for use with 10x analysis software. Requires a GTF and FASTA.
     #[clap(name = "mkref")]
     Mkref(Mkref),
 
     /// Filter a GTF file by attribute prior to creating a 10x reference
     #[clap(name = "mkgtf")]
-    Mkgtf(AllArgs),
+    Mkgtf(Mkgtf),
 }
 
-// Shared between cellranger/spaceranger/cellranger-arc/cellranger-atac
+/// Shared commands between cellranger, spaceranger, cellranger-arc, cellranger-atac
 #[derive(Parser, Debug)]
 pub enum SharedCmd {
     /// Upload analysis logs to 10x Genomics support.
@@ -41,6 +37,7 @@ pub enum SharedCmd {
     Telemetry(AllArgs),
 }
 
+/// Hidden commands.
 #[derive(Parser, Debug)]
 pub enum HiddenCmd {
     /// Invoke the python interpreter inside the 10x software installation environment
@@ -76,21 +73,44 @@ pub enum HiddenCmd {
     OsCheck(AllArgs),
 }
 
+/// Run a shared RNA command.
 pub fn run_rna_shared(
     pkg_env: &PkgEnv,
     args: RnaSharedCmd,
     telemetry: &mut TelemetryCollector,
 ) -> Result<ExitCode> {
     match args {
-        RnaSharedCmd::Mat2csv(args) => pkg_env.run_subcmd("bin/rna/mat2csv", &args),
-        RnaSharedCmd::Mkref(mut args) => {
-            args.shared.populate_version(pkg_env);
-            args.execute(telemetry)
-        }
-        RnaSharedCmd::Mkgtf(args) => pkg_env.run_subcmd("bin/rna/mkgtf", &args),
+        RnaSharedCmd::Mkref(args) => run_mkref(pkg_env, args, telemetry),
+        RnaSharedCmd::Mkgtf(args) => run_mkgtf(pkg_env, &args),
     }
 }
 
+/// Build a gene expression reference.
+pub fn run_mkref(
+    pkg_env: &PkgEnv,
+    mut args: Mkref,
+    telemetry: &mut TelemetryCollector,
+) -> Result<ExitCode> {
+    args.shared.populate_version(pkg_env);
+    args.execute(telemetry)
+}
+
+/// Build a V(D)J reference.
+pub fn run_mkvdjref(
+    pkg_env: &PkgEnv,
+    mut args: Mkvdjref,
+    telemetry: &mut TelemetryCollector,
+) -> Result<ExitCode> {
+    args.shared.populate_version(pkg_env);
+    args.execute(telemetry)
+}
+
+/// Filter a GTF file by attribute.
+pub fn run_mkgtf(pkg_env: &PkgEnv, args: &Mkgtf) -> Result<ExitCode> {
+    pkg_env.run_subcmd("bin/rna/mkgtf", &args.to_subcmd_args())
+}
+
+/// Run a shared command.
 pub fn run_shared(pkg_env: &PkgEnv, args: SharedCmd) -> Result<ExitCode> {
     match args {
         SharedCmd::Upload(args) => pkg_env.run_subcmd("bin/tenkit/upload", &args),
@@ -99,6 +119,7 @@ pub fn run_shared(pkg_env: &PkgEnv, args: SharedCmd) -> Result<ExitCode> {
     }
 }
 
+/// Run a hidden command.
 pub fn run_hidden(args: HiddenCmd) -> Result<ExitCode> {
     match args {
         // pass-thru commands

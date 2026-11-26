@@ -1,17 +1,15 @@
-//! - Converting from crate::types to vdj_types
-//! - Additional functions to auto derived structs
-#![expect(missing_docs)]
+//! Converting from vdj_proto::types to vdj_types
+//! Additional functions to auto derived structs
 
 use crate::types::vdj_proto_message::MessageContent;
 use crate::types::{
     AsmData, GexData, MetricsSummary, VdjMetadata, VdjProtoMessage, VdjReferenceRaw,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use itertools::Itertools;
 use sha2::{Digest, Sha256};
 use std::convert::Into;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs::{create_dir_all, read_to_string};
 use std::path::Path;
 
 impl From<vdj_types::VdjChain> for crate::types::VdjChain {
@@ -66,9 +64,9 @@ impl From<crate::types::VdjRegion> for vdj_types::VdjRegion {
     }
 }
 
-impl From<crate::types::AnnotationFeature> for vdj_ann::annotate::AnnotationFeature {
+impl From<crate::types::AnnotationFeature> for vdj_ann::AnnotationFeature {
     fn from(src: crate::types::AnnotationFeature) -> Self {
-        vdj_ann::annotate::AnnotationFeature {
+        vdj_ann::AnnotationFeature {
             chain: crate::types::VdjChain::try_from(src.chain).unwrap().into(),
             display_name: src.display_name,
             feature_id: src.feature_id as usize,
@@ -80,8 +78,8 @@ impl From<crate::types::AnnotationFeature> for vdj_ann::annotate::AnnotationFeat
     }
 }
 
-impl From<vdj_ann::annotate::AnnotationFeature> for crate::types::AnnotationFeature {
-    fn from(src: vdj_ann::annotate::AnnotationFeature) -> Self {
+impl From<vdj_ann::AnnotationFeature> for crate::types::AnnotationFeature {
+    fn from(src: vdj_ann::AnnotationFeature) -> Self {
         crate::types::AnnotationFeature {
             chain: crate::types::VdjChain::from(src.chain).into(),
             display_name: src.display_name,
@@ -92,8 +90,8 @@ impl From<vdj_ann::annotate::AnnotationFeature> for crate::types::AnnotationFeat
     }
 }
 
-impl From<vdj_ann::annotate::AnnotationUnit> for crate::types::AnnotationUnit {
-    fn from(src: vdj_ann::annotate::AnnotationUnit) -> Self {
+impl From<vdj_ann::AnnotationUnit> for crate::types::AnnotationUnit {
+    fn from(src: vdj_ann::AnnotationUnit) -> Self {
         crate::types::AnnotationUnit {
             contig_match_start: src.contig_match_start as u32,
             contig_match_end: src.contig_match_end as u32,
@@ -107,9 +105,9 @@ impl From<vdj_ann::annotate::AnnotationUnit> for crate::types::AnnotationUnit {
     }
 }
 
-impl From<crate::types::AnnotationUnit> for vdj_ann::annotate::AnnotationUnit {
+impl From<crate::types::AnnotationUnit> for vdj_ann::AnnotationUnit {
     fn from(src: crate::types::AnnotationUnit) -> Self {
-        vdj_ann::annotate::AnnotationUnit {
+        vdj_ann::AnnotationUnit {
             contig_match_start: src.contig_match_start as usize,
             contig_match_end: src.contig_match_end as usize,
             annotation_match_start: src.annotation_match_start as usize,
@@ -122,17 +120,17 @@ impl From<crate::types::AnnotationUnit> for vdj_ann::annotate::AnnotationUnit {
     }
 }
 
-impl From<crate::types::JunctionSupport> for vdj_ann::annotate::JunctionSupport {
+impl From<crate::types::JunctionSupport> for vdj_ann::JunctionSupport {
     fn from(src: crate::types::JunctionSupport) -> Self {
-        vdj_ann::annotate::JunctionSupport {
+        vdj_ann::JunctionSupport {
             reads: src.reads,
             umis: src.umis,
         }
     }
 }
 
-impl From<vdj_ann::annotate::JunctionSupport> for crate::types::JunctionSupport {
-    fn from(src: vdj_ann::annotate::JunctionSupport) -> Self {
+impl From<vdj_ann::JunctionSupport> for crate::types::JunctionSupport {
+    fn from(src: vdj_ann::JunctionSupport) -> Self {
         crate::types::JunctionSupport {
             reads: src.umis,
             umis: src.umis,
@@ -140,9 +138,9 @@ impl From<vdj_ann::annotate::JunctionSupport> for crate::types::JunctionSupport 
     }
 }
 
-impl From<crate::types::Region> for vdj_ann::annotate::Region {
+impl From<crate::types::Region> for vdj_ann::Region {
     fn from(src: crate::types::Region) -> Self {
-        vdj_ann::annotate::Region {
+        vdj_ann::Region {
             start: src.start as usize,
             stop: src.stop as usize,
             nt_seq: src.nt_seq,
@@ -151,8 +149,8 @@ impl From<crate::types::Region> for vdj_ann::annotate::Region {
     }
 }
 
-impl From<vdj_ann::annotate::Region> for crate::types::Region {
-    fn from(src: vdj_ann::annotate::Region) -> Self {
+impl From<vdj_ann::Region> for crate::types::Region {
+    fn from(src: vdj_ann::Region) -> Self {
         crate::types::Region {
             start: src.start as i32,
             stop: src.stop as i32,
@@ -162,8 +160,8 @@ impl From<vdj_ann::annotate::Region> for crate::types::Region {
     }
 }
 
-impl From<vdj_asm_utils::barcode_data::BarcodeDataBrief> for crate::types::BarcodeData {
-    fn from(src: vdj_asm_utils::barcode_data::BarcodeDataBrief) -> Self {
+impl From<vdj_asm_utils::BarcodeDataBrief> for crate::types::BarcodeData {
+    fn from(src: vdj_asm_utils::BarcodeDataBrief) -> Self {
         crate::types::BarcodeData {
             barcode: src.barcode,
             read_count: src.read_pairs,
@@ -175,9 +173,9 @@ impl From<vdj_asm_utils::barcode_data::BarcodeDataBrief> for crate::types::Barco
     }
 }
 
-impl From<crate::types::BarcodeData> for vdj_asm_utils::barcode_data::BarcodeDataBrief {
+impl From<crate::types::BarcodeData> for vdj_asm_utils::BarcodeDataBrief {
     fn from(src: crate::types::BarcodeData) -> Self {
-        vdj_asm_utils::barcode_data::BarcodeDataBrief {
+        vdj_asm_utils::BarcodeDataBrief {
             barcode: src.barcode,
             read_pairs: src.read_count,
             total_ucounts: src.umi_count as usize,
@@ -188,9 +186,9 @@ impl From<crate::types::BarcodeData> for vdj_asm_utils::barcode_data::BarcodeDat
     }
 }
 
-impl From<crate::types::ContigStatus> for vdj_ann::transcript::ContigStatus {
+impl From<crate::types::ContigStatus> for vdj_ann::ContigStatus {
     fn from(src: crate::types::ContigStatus) -> Self {
-        vdj_ann::transcript::ContigStatus {
+        vdj_ann::ContigStatus {
             full_length: src.full_length,
             has_v_start: src.has_v_start,
             in_frame: src.in_frame,
@@ -202,8 +200,8 @@ impl From<crate::types::ContigStatus> for vdj_ann::transcript::ContigStatus {
     }
 }
 
-impl From<vdj_ann::transcript::ContigStatus> for crate::types::ContigStatus {
-    fn from(src: vdj_ann::transcript::ContigStatus) -> Self {
+impl From<vdj_ann::ContigStatus> for crate::types::ContigStatus {
+    fn from(src: vdj_ann::ContigStatus) -> Self {
         crate::types::ContigStatus {
             full_length: src.full_length,
             has_v_start: src.has_v_start,
@@ -232,8 +230,8 @@ fn string_to_option_string(src: String) -> Option<String> {
     if src.is_empty() { None } else { Some(src) }
 }
 
-impl From<vdj_ann::annotate::ContigAnnotation> for crate::types::ContigAnnotation {
-    fn from(src: vdj_ann::annotate::ContigAnnotation) -> Self {
+impl From<vdj_ann::ContigAnnotation> for crate::types::ContigAnnotation {
+    fn from(src: vdj_ann::ContigAnnotation) -> Self {
         let full_length = src.is_full_length();
         crate::types::ContigAnnotation {
             barcode: src.barcode,
@@ -276,9 +274,9 @@ impl From<vdj_ann::annotate::ContigAnnotation> for crate::types::ContigAnnotatio
     }
 }
 
-impl From<crate::types::ContigAnnotation> for vdj_ann::annotate::ContigAnnotation {
+impl From<crate::types::ContigAnnotation> for vdj_ann::ContigAnnotation {
     fn from(src: crate::types::ContigAnnotation) -> Self {
-        vdj_ann::annotate::ContigAnnotation {
+        vdj_ann::ContigAnnotation {
             barcode: src.barcode,
             contig_name: src.contig_name,
             sequence: src.sequence,
@@ -295,7 +293,7 @@ impl From<crate::types::ContigAnnotation> for vdj_ann::annotate::ContigAnnotatio
             cdr3_stop: i32_to_option_usize(src.cdr3_stop),
             annotations: src.annotations.into_iter().map(Into::into).collect(),
             clonotype: string_to_option_string(src.clonotype),
-            info: vdj_ann::annotate::ClonotypeInfo {
+            info: vdj_ann::ClonotypeInfo {
                 raw_clonotype_id: string_to_option_string(src.raw_clonotype_id),
                 raw_consensus_id: string_to_option_string(src.raw_consensus_id),
                 exact_subclonotype_id: string_to_option_string(src.exact_subclonotype_id),
@@ -346,16 +344,16 @@ impl From<MetricsSummary> for VdjProtoMessage {
     }
 }
 
-impl From<vdj_ann::annotate::ContigAnnotation> for VdjProtoMessage {
-    fn from(ann: vdj_ann::annotate::ContigAnnotation) -> Self {
+impl From<vdj_ann::ContigAnnotation> for VdjProtoMessage {
+    fn from(ann: vdj_ann::ContigAnnotation) -> Self {
         VdjProtoMessage {
             message_content: Some(MessageContent::Annotation(ann.into())),
         }
     }
 }
 
-impl From<vdj_asm_utils::barcode_data::BarcodeDataBrief> for VdjProtoMessage {
-    fn from(brief: vdj_asm_utils::barcode_data::BarcodeDataBrief) -> Self {
+impl From<vdj_asm_utils::BarcodeDataBrief> for VdjProtoMessage {
+    fn from(brief: vdj_asm_utils::BarcodeDataBrief) -> Self {
         VdjProtoMessage {
             message_content: Some(MessageContent::BarcodeData(brief.into())),
         }
@@ -363,26 +361,33 @@ impl From<vdj_asm_utils::barcode_data::BarcodeDataBrief> for VdjProtoMessage {
 }
 
 impl VdjProtoMessage {
+    /// Unwrap this message into its content
     pub fn content(self) -> MessageContent {
         self.message_content.unwrap()
     }
 }
 
 impl VdjReferenceRaw {
+    /// Read the VDJ reference fasta and `reference.json` from `reference_folder`
     pub fn new(reference_folder: &Path) -> Result<Self> {
         Ok(VdjReferenceRaw {
-            regions: fs::read_to_string(reference_folder.join("fasta/regions.fa"))?,
-            ref_json: fs::read_to_string(reference_folder.join("reference.json"))?,
+            regions: read_to_string(reference_folder.join("fasta/regions.fa"))?,
+            ref_json: read_to_string(reference_folder.join("reference.json"))?,
         })
     }
 
+    /// Write the VDJ reference fasta and `reference.json` to `folder`
     pub fn write_to_folder(&self, folder: &Path) -> Result<()> {
-        fs::create_dir_all(folder.join("fasta"))?;
-        File::create(folder.join("fasta/regions.fa"))?.write_all(self.regions.as_bytes())?;
-        File::create(folder.join("reference.json"))?.write_all(self.ref_json.as_bytes())?;
-        Ok(())
+        create_dir_all(folder.join("fasta"))?;
+        let regions_fa = folder.join("fasta/regions.fa");
+        std::fs::write(&regions_fa, &self.regions)
+            .with_context(|| regions_fa.display().to_string())?;
+        let reference_json = folder.join("reference.json");
+        std::fs::write(&reference_json, &self.ref_json)
+            .with_context(|| reference_json.display().to_string())
     }
 
+    /// The SHA256 hash of the reference fasta
     pub fn fasta_hash(&self) -> String {
         format!("{:02x}", Sha256::digest(&self.regions).iter().format(""))
     }
@@ -409,6 +414,7 @@ impl From<vdj_reference::VdjReceptor> for crate::types::Receptor {
 }
 
 impl VdjMetadata {
+    /// The VDJ receptor of this library
     pub fn vdj_receptor(&self) -> vdj_reference::VdjReceptor {
         crate::types::Receptor::try_from(self.receptor)
             .unwrap()
@@ -417,8 +423,9 @@ impl VdjMetadata {
 }
 
 impl MetricsSummary {
+    /// Read a metrics summary JSON file, validating that it is a JSON object
     pub fn from_metrics_json(path: &Path) -> Result<Self> {
-        let contents = fs::read_to_string(path)?;
+        let contents = read_to_string(path)?;
         // Ensure that this is a valid metric json. Panic if not
         let v: serde_json::Value = serde_json::from_str(&contents).unwrap();
         assert!(
@@ -463,18 +470,18 @@ mod tests {
 
     #[test]
     fn test_annotation_roundtrip() {
-        let anns: Vec<vdj_ann::annotate::ContigAnnotation> =
-            serde_json::from_reader(File::open("../vdj_asm_asm/test.json").unwrap()).unwrap();
+        let anns: Vec<vdj_ann::ContigAnnotation> =
+            serde_json::from_str(&read_to_string("../vdj_asm_asm/test.json").unwrap()).unwrap();
         for ann in anns {
             let crate_anns: crate::types::ContigAnnotation = ann.clone().into();
-            let back_again: vdj_ann::annotate::ContigAnnotation = crate_anns.into();
+            let back_again: vdj_ann::ContigAnnotation = crate_anns.into();
             assert!(ann == back_again);
         }
     }
 
     #[test]
     fn test_barcode_data_roundtrip() {
-        let brief = vdj_asm_utils::barcode_data::BarcodeDataBrief {
+        let brief = vdj_asm_utils::BarcodeDataBrief {
             barcode: String::from("AAACCTGGTCCGAAGA-1"),
             read_pairs: 101,
             total_ucounts: 63,
@@ -486,7 +493,7 @@ mod tests {
             frac_reads_used: 1.0_f64,
         };
         let crate_barcode_data: crate::types::BarcodeData = brief.clone().into();
-        let back_again: vdj_asm_utils::barcode_data::BarcodeDataBrief = crate_barcode_data.into();
+        let back_again: vdj_asm_utils::BarcodeDataBrief = crate_barcode_data.into();
         assert_eq!(brief, back_again);
     }
 

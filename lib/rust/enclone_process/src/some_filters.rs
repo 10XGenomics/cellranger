@@ -1,5 +1,4 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 use crate::core::barcode_fate::BarcodeFate;
 use crate::core::defs::{CloneInfo, EncloneControl, ExactClonotype};
@@ -7,17 +6,18 @@ use crate::core::enclone_structs::{BarcodeFates, CandidateClonotype};
 use crate::core::join_one::{REF_J_TRIM, REF_V_TRIM};
 use crate::process::define_column_info::define_column_info;
 use crate::process::define_mat::{define_mat, setup_define_mat};
+use itertools::zip_eq;
 use qd::Double;
 use rayon::prelude::*;
 use std::cmp::max;
 use std::collections::{HashMap, HashSet};
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 use vector_utils::{erase_if, next_diff1_2, unique_sort};
 
 /// Given a signature s having at least two chains, if the total cells in the two-chain
 /// signatures that are different from it but share a chain with it is at least 20 times
 /// greater, delete s.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn signature_filter(
     candidate_clonotypes: &mut Vec<CandidateClonotype>,
     to_bc: &HashMap<(usize, usize), Vec<String>>,
@@ -163,7 +163,7 @@ pub(crate) fn signature_filter(
 /// Find and mark for deletion exact subclonotypes having a variant base in V..J that,
 /// accounting for all the cells in all the exact subclonotypes, never occurs as Q60
 /// doesn't occur as Q40 twice, and disagrees with the reference.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn qual_filter(
     candidate_clonotypes: &mut [CandidateClonotype],
     to_bc: &HashMap<(usize, usize), Vec<String>>,
@@ -228,17 +228,15 @@ pub(crate) fn qual_filter(
         for u in 0..exacts.len() {
             let clonotype_id = exacts[u];
             let ex = &exact_clonotypes[clonotype_id];
-            #[allow(clippy::needless_range_loop)]
-            for col in 0..rsi.mat.len() {
-                if let Some(m) = rsi.mat[col][u] {
+            for (col, (mat_col, vars_col)) in zip_eq(&rsi.mat, &vars).enumerate() {
+                if let Some(m) = mat_col[u] {
                     if ex.share[m].annv.len() > 1 {
                         continue;
                     }
                     let n = ex.share[m].seq_del.len();
                     let vref = &exact_clonotypes[exacts[u]].share[m].vs.to_ascii_vec();
                     let jref = &exact_clonotypes[exacts[u]].share[m].js.to_ascii_vec();
-                    for z in 0..vars[col].len() {
-                        let p = vars[col][z];
+                    for &p in vars_col {
                         let b = ex.share[m].seq_del[p];
                         let mut refdiff = false;
                         if p < vref.len() - REF_V_TRIM && b != vref[p] {

@@ -1,7 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2016 10X Genomics, Inc. All rights reserved.
 #
+
+"""Merge per-tile FASTQ files produced by bcl2fastq into single files per lane and sample."""
 
 from __future__ import annotations
 
@@ -28,15 +28,18 @@ stage MERGE_FASTQS_BY_LANE_SAMPLE(
     out bool     files_merged,
     out string[] merged_file_paths,
     src py       "stages/make_fastqs/merge_fastqs_by_lane_sample",
-) split using (
-    in string   project,
-    in int      lane,
-    in string   sample,
-    in string[] input_files,
+) split (
+    in  string   project,
+    in  int      lane,
+    in  string   sample_id,
+    in  string   output_snum,
+    in  string[] input_files,
+) using (
+    volatile = strict,
 )"""
 
 
-def split(args):
+def split(args):  # pylint: disable=too-many-locals  # noqa: ANN001, ANN201
     chunk_dict = defaultdict(list)
 
     # find projects inside run dir
@@ -90,7 +93,7 @@ def split(args):
             lane_row_dict["all"].append(idx)
 
     bytes_intern = {}
-    for lane, row_idxs in sorted(lane_row_dict.items()):
+    for lane, row_idxs in sorted(lane_row_dict.items()):  # noqa: B007
         for row_idx in row_idxs:
             if len(rows[row_idx]) > 2:
                 demux_sample_id, original_sample_id, _ = rows[row_idx]
@@ -98,7 +101,7 @@ def split(args):
                 demux_sample_id, original_sample_id = rows[row_idx]
             if original_sample_id not in sample_target_id_dict:
                 sample_target_count_str = str(sample_target_count)
-                sample_target_count_bytes = bytes_intern.get(sample_target_count_str, None)
+                sample_target_count_bytes = bytes_intern.get(sample_target_count_str)
                 if sample_target_count_bytes is None:
                     sample_target_count_bytes = ensure_binary(sample_target_count_str)
                     bytes_intern[sample_target_count_str] = sample_target_count_bytes
@@ -107,7 +110,7 @@ def split(args):
 
             if demux_sample_id not in sample_internal_id_dict:
                 id_str = str(sample_count)
-                id_bytes = bytes_intern.get(id_str, None)
+                id_bytes = bytes_intern.get(id_str)
                 if id_bytes is None:
                     id_bytes = ensure_binary(id_str)
                     bytes_intern[id_str] = id_bytes
@@ -163,8 +166,7 @@ def split(args):
             )
 
     if len(chunk_dict) == 0:
-        martian.exit(
-            """
+        martian.exit("""
 No FASTQs matched your sample sheet's lane, sample, and indexes.
 This error is usually caused by one of the following:
 1. You are demultiplexing a NovaSeq flowcell, but you are using an older
@@ -174,8 +176,7 @@ This error is usually caused by one of the following:
 3. Your sequencing data might be of such low quality that all the reads
    ended up in the "Undetermined" FASTQs. Please double check the quality
    of your sequence data.
-"""
-        )
+""")
 
     chunk_defs = [
         {
@@ -202,7 +203,7 @@ This error is usually caused by one of the following:
     return {"chunks": chunk_defs}
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.sample_id:
         # dummy chunk, no merge necessary
         outs.files_merged = False
@@ -237,7 +238,7 @@ def main(args, outs):
         except OSError as ex:
             errnum = ex.args[0]
             if errnum != errno.EEXIST:
-                raise ex
+                raise ex  # noqa: TRY201
     else:
         # just use the single folder all files live in
         output_folder = subfolders.pop()
@@ -256,7 +257,7 @@ def main(args, outs):
             out_file = f"{ensure_str(file_info.prefix)}_S0{args.output_snum}_L{file_info.lane:03d}_{ensure_str(file_info.read)}_{file_info.group:03d}.fastq.gz"
             out_path = os.path.join(output_folder, os.path.basename(out_file))
             with open(out_path, "wb") as out_file:
-                log_subprocess.check_call(["cat"] + paths, stdout=out_file)
+                log_subprocess.check_call(["cat", *paths], stdout=out_file)
         out_files.append(out_path)
 
     # need something for non-blank chunk_outs (Martian foible)
@@ -264,10 +265,10 @@ def main(args, outs):
     outs.merged_file_paths = out_files
 
 
-def join(args, outs, chunk_args, chunk_outs):
+def join(args, _outs, chunk_args, chunk_outs):  # noqa: ANN001, ANN201
     if args.remove_split_fastqs:
         unique_folders = set()
-        for chunk_arg, chunk_out in zip(chunk_args, chunk_outs):
+        for chunk_arg, chunk_out in zip(chunk_args, chunk_outs, strict=False):
             # if no files present or no files need merging, no folders necessary to remove
             if not chunk_out.files_merged:
                 continue

@@ -62,6 +62,7 @@ export type MultiWebSummarySampleData = {
 export type MultiplexingMethod = "RTL" | "OH" | "CMO" | "Hashtag";
 
 export type ExperimentalDesign = {
+  command_line: string;
   csv: string;
   include_introns: boolean;
   is_rtl: boolean;

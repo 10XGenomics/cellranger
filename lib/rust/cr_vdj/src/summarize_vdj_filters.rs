@@ -1,15 +1,13 @@
 //! Martian stage SUMMARIZE_VDJ_FILTERS
-#![expect(missing_docs)]
 
 use crate::matrix::{H5File, gex_umi_counts_per_barcode};
 use anyhow::Result;
-use cr_lib::parquet_file::{ParquetFile, ParquetWriter, PerBarcodeFilter};
+use cr_lib::{ParquetFile, ParquetWriter, PerBarcodeFilter};
 use enclone_process::BarcodeFate;
 use itertools::Itertools;
 use martian::prelude::*;
-use martian_derive::{MartianStruct, make_mro, martian_filetype};
+use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
-use martian_filetypes::tabular_file::CsvFile;
 use martian_filetypes::{FileTypeRead, FileTypeWrite, LazyFileTypeIO};
 use metric::{AsMetricPrefix, TxHashMap};
 use plotly::color::Rgba;
@@ -27,9 +25,8 @@ use std::path::{Path, PathBuf};
 use strum::IntoStaticStr;
 use tenx_websummary::components::{HeroMetric, PlotlyChart, TitleWithHelp, WithTitle, WsNavBar};
 use tenx_websummary::{HtmlTemplate, SinglePageHtml};
-use vdj_ann::annotate::ContigAnnotation;
-use vdj_asm_asm::write_ann_csv::ContigAnnotationCsvRow;
-use vdj_filter_barcodes::filter_log::{FilterLogEntry, VdjFilterLogFormat};
+use vdj_ann::ContigAnnotation;
+use vdj_filter_barcodes::{FilterLogEntry, VdjFilterLogFormat};
 
 struct Cdr3Info {
     cdr3_aa: String,
@@ -42,7 +39,7 @@ struct Cdr3Info {
 )]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
-pub enum BarcodeCategory {
+enum BarcodeCategory {
     Cell,
     GexFilter,
     AsmFilter,
@@ -53,7 +50,7 @@ pub enum BarcodeCategory {
 }
 
 impl BarcodeCategory {
-    pub fn label(self) -> String {
+    fn label(self) -> String {
         match self {
             BarcodeCategory::Cell => "Cell barcodes",
             BarcodeCategory::GexFilter => "GEX filter",
@@ -66,7 +63,7 @@ impl BarcodeCategory {
         .to_string()
     }
 
-    pub fn color(self, alpha: Option<f64>) -> Rgba {
+    fn color(self, alpha: Option<f64>) -> Rgba {
         let a = alpha.unwrap_or(1.0);
         match self {
             BarcodeCategory::Cell => Rgba::new(44, 160, 44, a), // cooked asparagus green
@@ -178,18 +175,18 @@ fn make_treemap(plot_data: Vec<TreeMapPlotUnit>) -> PlotlyChart {
 }
 
 #[derive(Serialize)]
-pub struct VdjFilterMetrics {
-    pub barcodes_with_productive_contig: i64,
-    pub productive_contig_umis_in_cells_frac: f64,
-    pub barcodes_with_productive_contig_per_filter_category: TxHashMap<BarcodeCategory, i64>,
-    pub productive_contig_umis_per_filter_category: TxHashMap<BarcodeCategory, i64>,
-    pub barcodes_with_productive_contig_per_asm_filter: Option<TxHashMap<String, i64>>,
-    pub barcodes_with_productive_contig_per_enclone_filter: Option<TxHashMap<String, i64>>,
-    pub unique_cdr3s_per_chain: HashMap<String, i64>,
+struct VdjFilterMetrics {
+    barcodes_with_productive_contig: i64,
+    productive_contig_umis_in_cells_frac: f64,
+    barcodes_with_productive_contig_per_filter_category: TxHashMap<BarcodeCategory, i64>,
+    productive_contig_umis_per_filter_category: TxHashMap<BarcodeCategory, i64>,
+    barcodes_with_productive_contig_per_asm_filter: Option<TxHashMap<String, i64>>,
+    barcodes_with_productive_contig_per_enclone_filter: TxHashMap<String, i64>,
+    unique_cdr3s_per_chain: HashMap<String, i64>,
 }
 
 #[derive(Serialize, Clone, HtmlTemplate)]
-pub struct WebSummaryContent {
+struct WebSummaryContent {
     umis_in_cells: Option<HeroMetric>,
     barcode_filter_summary: WithTitle<PlotlyChart>,
     umi_filter_summary: WithTitle<PlotlyChart>,
@@ -207,35 +204,26 @@ pub struct WebSummaryContent {
     vdj_barcode_rank_plot: WithTitle<PlotlyChart>,
 }
 
-pub struct FilterSummary {
-    pub html: SinglePageHtml<WebSummaryContent>,
-    pub metrics: VdjFilterMetrics,
-    pub per_barcode_filters: Vec<PerBarcodeFilter>,
+struct FilterSummary {
+    html: SinglePageHtml<WebSummaryContent>,
+    metrics: VdjFilterMetrics,
+    per_barcode_filters: Vec<PerBarcodeFilter>,
 }
 
-pub enum Annotations {
-    Json {
-        all_contig_json: PathBuf,
-        enclone_barcode_fate: PathBuf,
-    },
-    Csv {
-        all_contig_csv: PathBuf,
-    },
+struct Annotations {
+    all_contig_json: PathBuf,
+    enclone_barcode_fate: PathBuf,
 }
 
 impl Annotations {
-    pub fn json(all_contig_json: &Path, enclone_barcode_fate: &Path) -> Self {
-        Annotations::Json {
+    fn new(all_contig_json: &Path, enclone_barcode_fate: &Path) -> Self {
+        Annotations {
             all_contig_json: all_contig_json.to_path_buf(),
             enclone_barcode_fate: enclone_barcode_fate.to_path_buf(),
         }
     }
-    pub fn csv(all_contig_csv: &Path) -> Self {
-        Annotations::Csv {
-            all_contig_csv: all_contig_csv.to_path_buf(),
-        }
-    }
-    fn _load_enclone_barcode_fate(bc_fate: &Path) -> Result<HashMap<String, BarcodeFate>> {
+
+    fn load_enclone_barcode_fate(bc_fate: &Path) -> Result<HashMap<String, BarcodeFate>> {
         let filters_vec: Vec<HashMap<String, BarcodeFate>> = JsonFile::from(bc_fate).read()?;
         let mut filters: HashMap<String, BarcodeFate> = HashMap::new();
         for map in filters_vec {
@@ -246,7 +234,7 @@ impl Annotations {
         Ok(filters)
     }
 
-    fn _load_barcode_info_from_json(
+    fn load_barcode_info_from_json(
         annotations_path: &Path,
         enclone_filters: &HashMap<String, BarcodeFate>,
     ) -> Result<HashMap<String, BarcodeInfo>> {
@@ -278,60 +266,15 @@ impl Annotations {
         Ok(barcode_info)
     }
 
-    fn _load_barcode_info_from_csv(all_contig_csv: &Path) -> Result<HashMap<String, BarcodeInfo>> {
-        let mut barcode_info = HashMap::new();
-        let reader = CsvFile::from(all_contig_csv).lazy_reader()?;
-        for ann in reader {
-            let ann: ContigAnnotationCsvRow = ann?;
-            if ann.productive {
-                let e = barcode_info.entry(ann.barcode).or_insert(BarcodeInfo {
-                    is_cell: ann.is_cell,
-                    is_gex_cell: None,
-                    is_asm_cell: None,
-                    enclone_fate: None,
-                    num_productive_contigs: 0,
-                    num_umis: 0,
-                    cdr3s: vec![],
-                });
-                e.num_productive_contigs += 1;
-                e.num_umis += ann.umis;
-                e.cdr3s.push(Cdr3Info {
-                    cdr3_aa: format!("{}:{}", ann.chain, ann.cdr3.unwrap()),
-                    num_umis: ann.umis,
-                    chain: ann.chain.clone(),
-                });
-            }
-        }
-        Ok(barcode_info)
-    }
-    #[allow(clippy::type_complexity)]
-    fn load(
-        &self,
-    ) -> Result<
-        (
-            HashMap<String, BarcodeInfo>,
-            Option<HashMap<String, BarcodeFate>>,
-        ),
-        Error,
-    > {
-        match self {
-            Self::Json {
-                all_contig_json,
-                enclone_barcode_fate,
-            } => {
-                let enclone_filters = Self::_load_enclone_barcode_fate(enclone_barcode_fate)?;
-                let barcode_info =
-                    Self::_load_barcode_info_from_json(all_contig_json, &enclone_filters)?;
-                Ok((barcode_info, Some(enclone_filters)))
-            }
-            Self::Csv { all_contig_csv } => {
-                Ok((Self::_load_barcode_info_from_csv(all_contig_csv)?, None))
-            }
-        }
+    fn load(&self) -> Result<(HashMap<String, BarcodeInfo>, HashMap<String, BarcodeFate>)> {
+        let enclone_filters = Self::load_enclone_barcode_fate(&self.enclone_barcode_fate)?;
+        let barcode_info =
+            Self::load_barcode_info_from_json(&self.all_contig_json, &enclone_filters)?;
+        Ok((barcode_info, enclone_filters))
     }
 }
 
-pub fn generate_filter_summary(
+fn generate_filter_summary(
     analysis_id: &str,
     description: Option<&str>,
     annotations: Annotations,
@@ -385,16 +328,13 @@ pub fn generate_filter_summary(
             .collect()
     });
 
-    let barcodes_per_enclone_filter: Option<TxHashMap<_, _>> =
-        enclone_filters.as_ref().map(|filters| {
-            filters
-                .values()
-                .map(BarcodeFate::label)
-                .counts()
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v as i64))
-                .collect()
-        });
+    let barcodes_per_enclone_filter: TxHashMap<String, i64> = enclone_filters
+        .values()
+        .map(BarcodeFate::label)
+        .counts()
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v as i64))
+        .collect();
 
     let mut barcode_treemap_data = vec![TreeMapPlotUnit {
         label: BC_WITH_PROD_CONTIGS.into(),
@@ -462,8 +402,6 @@ pub fn generate_filter_summary(
                 for (filter_label, filter_barcodes) in
                     barcodes.iter().into_group_map_by(|&&barcode| {
                         enclone_filters
-                            .as_ref()
-                            .unwrap()
                             .get(barcode)
                             .map_or("UNKNOWN", BarcodeFate::label)
                     })
@@ -505,7 +443,6 @@ pub fn generate_filter_summary(
                 .chain(
                     enclone_filters
                         .iter()
-                        .flatten()
                         .map(|(k, v)| (k.as_str(), v.label().to_string())),
                 )
                 .collect();
@@ -1082,7 +1019,13 @@ fn make_vdj_filters_per_barcode(
     }
     bc_filters
 }
-martian_filetype! {HtmlFile, "html"}
+mod filetypes {
+    use martian_derive::martian_filetype;
+    use serde::{Deserialize, Serialize};
+
+    martian_filetype! {HtmlFile, "html"}
+}
+use filetypes::HtmlFile;
 
 #[derive(Clone, Deserialize, MartianStruct)]
 pub struct SummarizeVdjFiltersStageInputs {
@@ -1101,9 +1044,10 @@ pub struct SummarizeVdjFiltersStageOutputs {
     per_bc_filters: ParquetFile,
 }
 
+/// Martian stage SUMMARIZE_VDJ_FILTERS
 pub struct SummarizeVdjFilters;
 
-#[make_mro(mem_gb = 5)]
+#[make_mro(mem_gb = 5, volatile = strict)]
 impl MartianMain for SummarizeVdjFilters {
     type StageInputs = SummarizeVdjFiltersStageInputs;
     type StageOutputs = SummarizeVdjFiltersStageOutputs;
@@ -1116,7 +1060,7 @@ impl MartianMain for SummarizeVdjFilters {
         } = generate_filter_summary(
             &args.sample_id,
             args.sample_description.as_deref(),
-            Annotations::json(&args.all_contig_annotations, &args.enclone_barcode_fate),
+            Annotations::new(&args.all_contig_annotations, &args.enclone_barcode_fate),
             args.asm_filter_diagnostics.as_ref(),
             args.raw_matrix_h5.as_ref(),
         )?;

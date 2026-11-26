@@ -1,13 +1,10 @@
-#![deny(missing_docs)]
-
 use crate::aligner::BarcodeSummary;
 use anyhow::Result;
 use barcode::Barcode;
-use cr_types::probe_set::{
-    MAPQ_GAP_MAPPED_NOT_WITHIN_MAX_ERR, MAPQ_HALF_MAPPED, MAPQ_SPLIT_MAPPED,
+use cr_types::{
+    GenomeName, LibraryType, MAPQ_GAP_MAPPED_NOT_WITHIN_MAX_ERR, MAPQ_HALF_MAPPED,
+    MAPQ_SPLIT_MAPPED, Probe, RnaRead,
 };
-use cr_types::rna_read::RnaRead;
-use cr_types::{GenomeName, LibraryType};
 use itertools::Itertools;
 use json_report_derive::JsonReport;
 use metric::{
@@ -18,20 +15,26 @@ use metric_derive::Metric;
 use serde::{Deserialize, Serialize};
 use shardio::ShardSender;
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::convert::From;
 use std::fmt;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use strum::{Display, EnumIter, IntoEnumIterator};
 use transcriptome::Gene;
-use tx_annotation::mark_dups::DupInfo;
-use tx_annotation::read::{AnnotationInfo, ReadAnnotations};
-use tx_annotation::transcript::AnnotationRegion;
-use tx_annotation::visitor::AnnotatedReadVisitor;
+use tx_annotation::{
+    AnnotatedReadVisitor, AnnotationInfo, AnnotationRegion, DupInfo, ReadAnnotations,
+    walk_read_annotation,
+};
 
 /// The genome name used for multi-genome metrics.
 pub const MULTI_GENOME: &str = "multi";
+
+fn distinct_pair<T: Copy + Eq>(first: Option<T>, second: Option<T>) -> impl Iterator<Item = T> {
+    first
+        .into_iter()
+        .chain(second.filter(|value| Some(*value) != first))
+}
 
 #[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Display, EnumIter, Hash)]
 #[strum(serialize_all = "snake_case")]
@@ -177,14 +180,20 @@ impl Drop for AlignAndCountVisitor {
     }
 }
 
+/// One `per_barcode_metrics` shard row: the alignment metrics accumulated for a
+/// single (barcode, library type).
 #[derive(Serialize, Deserialize, Clone)]
 pub struct BarcodeMetrics {
+    /// The barcode, or `Invalid` for the aggregate no-barcode row.
     pub barcode: BarcodeKind,
+    /// The library the metrics were accumulated over.
     pub library_type: LibraryType,
+    /// The accumulated counters.
     pub metrics: VisitorMetrics,
 }
 
 impl BarcodeMetrics {
+    /// Write the GEX `per_barcode_metrics.csv` header row.
     pub fn to_csv_header(genomes: &[GenomeName], stream: &mut BufWriter<File>) -> Result<()> {
         let mut per_genome_metrics = [
             "mapped_reads",
@@ -225,6 +234,7 @@ impl BarcodeMetrics {
         Ok(writeln!(stream, "{}", header.join(","))?)
     }
 
+    /// Write this row to `per_barcode_metrics.csv`. Non-GEX rows are skipped.
     pub fn to_csv_row(&self, genomes: &[GenomeName], stream: &mut BufWriter<File>) -> Result<()> {
         if self.library_type != LibraryType::Gex {
             return Ok(());
@@ -349,9 +359,13 @@ impl shardio::SortKey<BarcodeMetrics> for LibFeatThenBarcodeOrder {
     }
 }
 
+/// The barcode a `BarcodeMetrics` row is keyed on. Every read without a valid
+/// barcode collates into the single `Invalid` row.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Hash)]
 pub enum BarcodeKind {
+    /// A whitelist-valid barcode.
     Valid(Barcode),
+    /// Any read whose barcode is not whitelist-valid.
     Invalid,
 }
 
@@ -372,7 +386,7 @@ pub struct GenomeAnnotationRegion {
 }
 
 impl GenomeAnnotationRegion {
-    fn new(genome: GenomeName, region: AnnotationRegion) -> Self {
+    pub(crate) fn new(genome: GenomeName, region: AnnotationRegion) -> Self {
         GenomeAnnotationRegion { genome, region }
     }
 }
@@ -416,8 +430,59 @@ pub struct PerMappingStatusMetrics {
 
     /// LHS and RHS map, but the gap sequence is not within max error of expected gap(MAPQ = 5)
     pub gap_mapped_not_within_max_error: CountMetric,
+
+    /// Reads rescued by the Smith-Waterman fallback path. These are a subset of
+    /// the MAPQ = 255 confidently-mapped reads.
+    fallback_rescue: CountMetric,
 }
 
+impl PerMappingStatusMetrics {
+    /// Emit every counter under `prefix` into a flat `name -> value` sink.
+    ///
+    /// A helper for [`VisitorMetrics::flat_counters`], and used only by the
+    /// align-first / sort-first per-barcode metric comparison.
+    ///
+    /// Destructured exhaustively: a new counter on this struct is a compile
+    /// error here until it is projected, so the sink cannot silently lose a
+    /// field.
+    ///
+    /// TODO: delete along with [`VisitorMetrics::flat_counters`] once the
+    /// align-first per-barcode metric comparison is retired.
+    fn put_flat(&self, prefix: &str, put: &mut impl FnMut(String, i64)) {
+        let Self {
+            mapped,
+            conf_mapped,
+            conf_mapped_bc,
+            half_mapped,
+            split_mapped,
+            gap_mapped_not_within_max_error,
+            fallback_rescue,
+        } = self;
+        put(format!("{prefix}/mapped"), mapped.count());
+        put(format!("{prefix}/conf_mapped"), conf_mapped.count());
+        put(format!("{prefix}/conf_mapped_bc"), conf_mapped_bc.count());
+        put(format!("{prefix}/half_mapped"), half_mapped.count());
+        put(format!("{prefix}/split_mapped"), split_mapped.count());
+        put(
+            format!("{prefix}/gap_mapped_not_within_max_error"),
+            gap_mapped_not_within_max_error.count(),
+        );
+        put(format!("{prefix}/fallback_rescue"), fallback_rescue.count());
+    }
+}
+
+/// How a feature-barcode read's extracted barcode resolved against the whitelist.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FeatureExtraction {
+    /// Extracted feature matched the whitelist exactly.
+    Exact,
+    /// Extracted feature was corrected to a different whitelist entry.
+    Corrected,
+    /// Extracted feature could not be resolved to a whitelist entry.
+    Invalid,
+}
+
+/// The alignment counters accumulated over one (barcode, library type).
 #[derive(Clone, Default, Metric, Serialize, Deserialize)]
 pub struct VisitorMetrics {
     /// Number of sequenced reads where the raw barcode was corrected
@@ -443,10 +508,12 @@ pub struct VisitorMetrics {
     insert_sizes: MeanMetric,
     /// Number of reads that match the template-switching oligo (TSO) sequence.
     tso_reads: CountMetric,
+    /// Per-genome UMI, usable-read, antisense and transcriptome-unique tallies.
     pub per_genome_name: TxHashMap<GenomeName, PerGenomeNameMetrics>,
     // Additional metrics split by region needed for per barcode metrics
     per_genome_annotation_region:
         TxHashMap<GenomeAnnotationRegion, PerGenomeAnnotationRegionMetrics>,
+    /// Per-(genome, mapping region) mapping-status tallies.
     pub per_genome_mapping: TxHashMap<GenomeMapping, PerMappingStatusMetrics>,
     /// Additional metrics split by targeting status
     per_targeted_mapping: TxHashMap<TargetedMapping, PerMappingStatusMetrics>,
@@ -458,8 +525,31 @@ pub struct VisitorMetrics {
     pub usable_reads: i64,
 }
 
+/// The confidently-mapped gene of one read, plus the tallies that hang off the
+/// same visitor callback: the targeting decision, the unique annotation region,
+/// the transcriptome-unique bit and the insert size.
+pub(crate) struct ConfMappedGene<'a> {
+    /// The genome the read confidently mapped to.
+    pub genome: &'a GenomeName,
+    /// The gene the read confidently mapped to.
+    pub gene: &'a Gene,
+    /// The on-target gene set, when the library is targeted.
+    pub target_genes: Option<&'a HashSet<Gene>>,
+    /// The read's unique annotation region, when it has one.
+    pub conf_mapped_region: Option<AnnotationRegion>,
+    /// Whether the read maps uniquely to the transcriptome.
+    pub is_conf_mapped_unique_txomic: bool,
+    /// The read's insert size, when paired-end and measurable.
+    pub insert_size: Option<i64>,
+}
+
 impl VisitorMetrics {
-    fn increment_mapped(&mut self, genome_mapping: GenomeMapping, mapq: u8) {
+    fn increment_mapped(
+        &mut self,
+        genome_mapping: GenomeMapping,
+        mapq: u8,
+        is_fallback_rescue: bool,
+    ) {
         let metric = self.per_genome_mapping.entry(genome_mapping).or_default();
         metric.mapped.increment();
 
@@ -471,17 +561,25 @@ impl VisitorMetrics {
             }
             _ => (),
         };
+        if is_fallback_rescue {
+            metric.fallback_rescue.increment();
+        }
     }
 
-    fn increment_conf_mapped(&mut self, barcode: Barcode, genome_mapping: GenomeMapping) {
+    fn increment_conf_mapped(&mut self, barcode_is_valid: bool, genome_mapping: GenomeMapping) {
         let entry = self.per_genome_mapping.entry(genome_mapping).or_default();
-        if barcode.is_valid() {
+        if barcode_is_valid {
             entry.conf_mapped_bc.increment();
         }
         entry.conf_mapped.increment();
     }
 
-    fn increment_mapped_targeting(&mut self, targeted_mapping: TargetedMapping, mapq: u8) {
+    fn increment_mapped_targeting(
+        &mut self,
+        targeted_mapping: TargetedMapping,
+        mapq: u8,
+        is_fallback_rescue: bool,
+    ) {
         let metric = self
             .per_targeted_mapping
             .entry(targeted_mapping)
@@ -496,23 +594,474 @@ impl VisitorMetrics {
             }
             _ => (),
         }
+        if is_fallback_rescue {
+            metric.fallback_rescue.increment();
+        }
     }
 
     fn increment_conf_mapped_targeting(
         &mut self,
-        barcode: Barcode,
+        barcode_is_valid: bool,
         targeted_mapping: TargetedMapping,
     ) {
         let entry = self
             .per_targeted_mapping
             .entry(targeted_mapping)
             .or_default();
-        if barcode.is_valid() {
+        if barcode_is_valid {
             entry.conf_mapped_bc.increment();
         }
         entry.conf_mapped.increment();
     }
 
+    /// Tally one read into `total_reads`, and into
+    /// `barcode_corrected_sequenced_reads` when its barcode was corrected.
+    ///
+    /// Exactly one caller per read owns this; it is the sole writer of
+    /// `total_reads`.
+    pub(crate) fn observe_every_read(&mut self, barcode_was_corrected: bool) {
+        self.total_reads.increment();
+        if barcode_was_corrected {
+            self.barcode_corrected_sequenced_reads.increment();
+        }
+    }
+
+    /// Tally a read that mapped to no genome.
+    pub(crate) fn observe_unmapped_read(&mut self) {
+        self.unmapped_reads.increment();
+    }
+
+    /// Tally the genome(s) a mapped read aligned to, into the `Genome` mapping
+    /// region — once per distinct genome plus once into the `multi` aggregate.
+    pub(crate) fn observe_mapped_read_genomes(
+        &mut self,
+        genomes: &HashSet<&GenomeName>,
+        mapq: u8,
+        is_fallback_rescue: bool,
+    ) {
+        if !genomes.is_empty() {
+            self.increment_mapped(
+                GenomeMapping::multi(MappingRegion::Genome),
+                mapq,
+                is_fallback_rescue,
+            );
+        }
+        for genome in genomes {
+            self.increment_mapped(
+                GenomeMapping::new((*genome).clone(), MappingRegion::Genome),
+                mapq,
+                is_fallback_rescue,
+            );
+        }
+    }
+
+    /// Tally the (genome, gene) pairs a mapped read aligned to, into the
+    /// `Transcriptome` mapping region and, when a target-gene set is supplied,
+    /// into the targeting buckets.
+    ///
+    /// `genes` is deduplicated on value, so two distinct probes for one gene
+    /// contribute a single increment.
+    pub(crate) fn observe_mapped_read_genes(
+        &mut self,
+        genes: &HashSet<(&GenomeName, &Gene)>,
+        target_genes: Option<&HashSet<Gene>>,
+        mapq: u8,
+        is_fallback_rescue: bool,
+    ) {
+        let genomes: HashSet<_> = genes.iter().copied().map(|(g, _)| g).collect();
+        if !genomes.is_empty() {
+            self.increment_mapped(
+                GenomeMapping::multi(MappingRegion::Transcriptome),
+                mapq,
+                is_fallback_rescue,
+            );
+        }
+        for &genome in &genomes {
+            self.increment_mapped(
+                GenomeMapping::new(genome.clone(), MappingRegion::Transcriptome),
+                mapq,
+                is_fallback_rescue,
+            );
+        }
+        if let Some(target_genes) = target_genes {
+            // If mapped to more than one gene, count on-target if at least one gene is targeted
+            let is_targeted = genes.iter().any(|(_, g)| target_genes.contains(g));
+            let targeting = if is_targeted {
+                TargetingStatus::Targeted
+            } else {
+                TargetingStatus::Untargeted
+            };
+            if !genomes.is_empty() {
+                self.increment_mapped_targeting(
+                    TargetedMapping::multi(MappingRegion::Transcriptome, targeting),
+                    mapq,
+                    is_fallback_rescue,
+                );
+            };
+            for genome in genomes {
+                self.increment_mapped_targeting(
+                    TargetedMapping::new(genome.clone(), MappingRegion::Transcriptome, targeting),
+                    mapq,
+                    is_fallback_rescue,
+                );
+            }
+        }
+    }
+
+    /// Tally the (genome, annotation region) pairs a mapped read aligned to.
+    pub(crate) fn observe_mapped_read_regions(
+        &mut self,
+        genome_regions: &HashSet<(&GenomeName, AnnotationRegion)>,
+        mapq: u8,
+        is_fallback_rescue: bool,
+    ) {
+        for region in genome_regions.iter().map(|&(_g, r)| r).unique() {
+            self.increment_mapped(
+                GenomeMapping::multi(region.into()),
+                mapq,
+                is_fallback_rescue,
+            );
+        }
+        for &(genome, region) in genome_regions {
+            self.increment_mapped(
+                GenomeMapping::new(genome.clone(), region.into()),
+                mapq,
+                is_fallback_rescue,
+            );
+        }
+    }
+
+    /// Tally a probe-mapped read without allocating per-read deduplication sets.
+    pub(crate) fn observe_mapped_probes(
+        &mut self,
+        lhs: Option<&Probe>,
+        rhs: Option<&Probe>,
+        target_genes: Option<&HashSet<Gene>>,
+        mapq: u8,
+        is_fallback_rescue: bool,
+    ) {
+        debug_assert!(lhs.is_some() || rhs.is_some());
+
+        self.increment_mapped(
+            GenomeMapping::multi(MappingRegion::Genome),
+            mapq,
+            is_fallback_rescue,
+        );
+        for genome in distinct_pair(lhs.map(|p| &p.genome), rhs.map(|p| &p.genome)) {
+            self.increment_mapped(
+                GenomeMapping::new(genome.clone(), MappingRegion::Genome),
+                mapq,
+                is_fallback_rescue,
+            );
+        }
+
+        self.increment_mapped(
+            GenomeMapping::multi(MappingRegion::Transcriptome),
+            mapq,
+            is_fallback_rescue,
+        );
+        for genome in distinct_pair(lhs.map(|p| &p.genome), rhs.map(|p| &p.genome)) {
+            self.increment_mapped(
+                GenomeMapping::new(genome.clone(), MappingRegion::Transcriptome),
+                mapq,
+                is_fallback_rescue,
+            );
+        }
+
+        if let Some(target_genes) = target_genes {
+            let is_targeted = distinct_pair(
+                lhs.map(|p| (&p.genome, &p.gene)),
+                rhs.map(|p| (&p.genome, &p.gene)),
+            )
+            .any(|(_, gene)| target_genes.contains(gene));
+            let targeting = if is_targeted {
+                TargetingStatus::Targeted
+            } else {
+                TargetingStatus::Untargeted
+            };
+            self.increment_mapped_targeting(
+                TargetedMapping::multi(MappingRegion::Transcriptome, targeting),
+                mapq,
+                is_fallback_rescue,
+            );
+            for genome in distinct_pair(lhs.map(|p| &p.genome), rhs.map(|p| &p.genome)) {
+                self.increment_mapped_targeting(
+                    TargetedMapping::new(genome.clone(), MappingRegion::Transcriptome, targeting),
+                    mapq,
+                    is_fallback_rescue,
+                );
+            }
+        }
+
+        self.increment_mapped(
+            GenomeMapping::multi(MappingRegion::Exonic),
+            mapq,
+            is_fallback_rescue,
+        );
+        for genome in distinct_pair(lhs.map(|p| &p.genome), rhs.map(|p| &p.genome)) {
+            self.increment_mapped(
+                GenomeMapping::new(genome.clone(), MappingRegion::Exonic),
+                mapq,
+                is_fallback_rescue,
+            );
+        }
+    }
+
+    /// Tally a confidently-mapped read's genome.
+    pub(crate) fn observe_conf_mapped_read_genome(
+        &mut self,
+        barcode_is_valid: bool,
+        genome: &GenomeName,
+    ) {
+        self.increment_conf_mapped(
+            barcode_is_valid,
+            GenomeMapping::multi(MappingRegion::Genome),
+        );
+        self.increment_conf_mapped(
+            barcode_is_valid,
+            GenomeMapping::new(genome.clone(), MappingRegion::Genome),
+        );
+    }
+
+    /// Tally a confidently-mapped read's gene, along with the targeting,
+    /// unique-region, transcriptome-unique and insert-size tallies that hang off
+    /// the same callback.
+    pub(crate) fn observe_conf_mapped_read_gene(
+        &mut self,
+        barcode_is_valid: bool,
+        ConfMappedGene {
+            genome,
+            gene,
+            target_genes,
+            conf_mapped_region,
+            is_conf_mapped_unique_txomic,
+            insert_size,
+        }: ConfMappedGene<'_>,
+    ) {
+        self.increment_conf_mapped(
+            barcode_is_valid,
+            GenomeMapping::multi(MappingRegion::Transcriptome),
+        );
+        self.increment_conf_mapped(
+            barcode_is_valid,
+            GenomeMapping::new(genome.clone(), MappingRegion::Transcriptome),
+        );
+        if let Some(target_genes) = target_genes {
+            let targeting = if target_genes.contains(gene) {
+                TargetingStatus::Targeted
+            } else {
+                TargetingStatus::Untargeted
+            };
+            self.increment_conf_mapped_targeting(
+                barcode_is_valid,
+                TargetedMapping::multi(MappingRegion::Transcriptome, targeting),
+            );
+            self.increment_conf_mapped_targeting(
+                barcode_is_valid,
+                TargetedMapping::new(genome.clone(), MappingRegion::Transcriptome, targeting),
+            );
+        }
+        if let Some(region) = conf_mapped_region {
+            self.per_genome_annotation_region
+                .entry(GenomeAnnotationRegion::new(genome.clone(), region))
+                .or_default()
+                .conf_mapped_unique_region
+                .increment();
+        }
+        if is_conf_mapped_unique_txomic {
+            for g in [genome.clone(), MULTI_GENOME.into()] {
+                self.per_genome_name
+                    .entry(g)
+                    .or_default()
+                    .txomic_unique
+                    .increment();
+            }
+        }
+        if let Some(insert_size) = insert_size {
+            self.insert_sizes.record(insert_size as f64);
+        }
+    }
+
+    /// Tally a confidently-mapped read's annotation region.
+    pub(crate) fn observe_conf_mapped_read_region(
+        &mut self,
+        barcode_is_valid: bool,
+        genome: &GenomeName,
+        region: AnnotationRegion,
+    ) {
+        self.increment_conf_mapped(barcode_is_valid, GenomeMapping::multi(region.into()));
+        self.increment_conf_mapped(
+            barcode_is_valid,
+            GenomeMapping::new(genome.clone(), region.into()),
+        );
+    }
+
+    /// Tally a feature-barcode read's extraction outcome. `None` is a read whose
+    /// feature barcode was not extracted at all.
+    pub(crate) fn observe_feature_read(&mut self, extraction: Option<FeatureExtraction>) {
+        self.total_feature_bc_reads.increment();
+        let Some(extraction) = extraction else {
+            return;
+        };
+        self.extracted_feature_bc_reads.increment();
+        match extraction {
+            FeatureExtraction::Corrected => self.corrected_feature_bc_reads.increment(),
+            FeatureExtraction::Invalid => self.invalid_feature_bc_reads.increment(),
+            FeatureExtraction::Exact => (),
+        }
+    }
+
+    /// Tally a valid UMI on a valid-barcode read.
+    pub(crate) fn observe_valid_umi(&mut self) {
+        self.good_umi_with_good_bc.increment(true);
+    }
+
+    /// Tally an invalid UMI on a valid-barcode read.
+    pub(crate) fn observe_invalid_umi(&mut self) {
+        self.good_umi_with_good_bc.increment(false);
+    }
+
+    /// A flat `name -> value` projection of every counter this struct holds,
+    /// including the struct-keyed per-genome / per-region / per-targeting maps.
+    ///
+    /// This exists solely so that the `count_slfe_diff` development binary can
+    /// compare the per-barcode metrics produced by the align-first and
+    /// sort-first code paths counter-by-counter. Nothing in the pipeline itself
+    /// consumes it; the pipeline reports these metrics through [`JsonReport`].
+    ///
+    /// This is deliberately not the `JsonReport` projection: that one collapses
+    /// [`PercentMetric`] and [`MeanMetric`] into a single ratio, whereas a
+    /// per-barcode comparison needs the numerator and denominator separately in
+    /// order to localize where the two paths diverge.
+    ///
+    /// The struct is destructured exhaustively, so adding a counter to
+    /// [`VisitorMetrics`] is a compile error here until it is projected. The
+    /// projection can therefore never silently stop covering a field.
+    ///
+    /// TODO: delete this, [`PerMappingStatusMetrics::put_flat`] and the
+    /// `cr_lib` re-exports that exist to reach them, once the align-first
+    /// per-barcode metric comparison is retired.
+    pub fn flat_counters(&self) -> BTreeMap<String, i64> {
+        let Self {
+            barcode_corrected_sequenced_reads,
+            total_reads,
+            unmapped_reads,
+            corrected_umi_reads,
+            low_support_umi_reads,
+            candidate_dup_reads,
+            dup_reads,
+            corrected_feature_bc_reads,
+            extracted_feature_bc_reads,
+            invalid_feature_bc_reads,
+            total_feature_bc_reads,
+            insert_sizes,
+            tso_reads,
+            per_genome_name,
+            per_genome_annotation_region,
+            per_genome_mapping,
+            per_targeted_mapping,
+            good_umi_with_good_bc,
+            umi_counts,
+            usable_reads,
+        } = self;
+
+        let mut out = BTreeMap::new();
+        let mut put = |k: String, v: i64| {
+            out.insert(k, v);
+        };
+        put(
+            "barcode_corrected_sequenced_reads".to_string(),
+            barcode_corrected_sequenced_reads.count(),
+        );
+        put("total_reads".to_string(), total_reads.count());
+        put("unmapped_reads".to_string(), unmapped_reads.count());
+        put(
+            "corrected_umi_reads".to_string(),
+            corrected_umi_reads.count(),
+        );
+        put(
+            "low_support_umi_reads".to_string(),
+            low_support_umi_reads.count(),
+        );
+        put(
+            "candidate_dup_reads".to_string(),
+            candidate_dup_reads.count(),
+        );
+        put("dup_reads".to_string(), dup_reads.count());
+        put(
+            "corrected_feature_bc_reads".to_string(),
+            corrected_feature_bc_reads.count(),
+        );
+        put(
+            "extracted_feature_bc_reads".to_string(),
+            extracted_feature_bc_reads.count(),
+        );
+        put(
+            "invalid_feature_bc_reads".to_string(),
+            invalid_feature_bc_reads.count(),
+        );
+        put(
+            "total_feature_bc_reads".to_string(),
+            total_feature_bc_reads.count(),
+        );
+        put(
+            "insert_sizes_denominator".to_string(),
+            insert_sizes.denominator() as i64,
+        );
+        put(
+            "insert_sizes_numerator".to_string(),
+            insert_sizes.numerator() as i64,
+        );
+        put("tso_reads".to_string(), tso_reads.count());
+        put(
+            "good_umi_with_good_bc_numerator".to_string(),
+            good_umi_with_good_bc.numerator.count(),
+        );
+        put(
+            "good_umi_with_good_bc_denominator".to_string(),
+            good_umi_with_good_bc.denominator.count(),
+        );
+        put("umi_counts".to_string(), *umi_counts);
+        put("usable_reads".to_string(), *usable_reads);
+
+        for (genome, m) in per_genome_name {
+            let p = format!("per_genome_name/{genome}");
+            put(format!("{p}/antisense"), m.antisense.count());
+            put(format!("{p}/txomic_unique"), m.txomic_unique.count());
+            put(format!("{p}/umi_counts"), m.umi_counts.count());
+            put(format!("{p}/usable_reads"), m.usable_reads.count());
+        }
+        for (key, m) in per_genome_annotation_region {
+            let p = format!(
+                "per_genome_annotation_region/{}/{:?}",
+                key.genome, key.region
+            );
+            put(
+                format!("{p}/conf_mapped_unique_region"),
+                m.conf_mapped_unique_region.count(),
+            );
+            put(
+                format!("{p}/low_support_umi_region"),
+                m.low_support_umi_region.count(),
+            );
+            put(
+                format!("{p}/filtered_target_umi_region"),
+                m.filtered_target_umi_region.count(),
+            );
+            put(format!("{p}/dup_reads_region"), m.dup_reads_region.count());
+            put(format!("{p}/antisense_region"), m.antisense_region.count());
+            put(format!("{p}/umis_region"), m.umis_region.count());
+        }
+        for (key, m) in per_genome_mapping {
+            m.put_flat(&format!("per_genome_mapping/{key}"), &mut put);
+        }
+        for (key, m) in per_targeted_mapping {
+            m.put_flat(&format!("per_targeted_mapping/{key}"), &mut put);
+        }
+        out
+    }
+
+    /// Collapse these counters into the JSON metric report for `library_type`.
     pub fn make_report(
         self,
         library_type: LibraryType,
@@ -530,20 +1079,69 @@ impl VisitorMetrics {
             LibraryType::Vdj(_) | LibraryType::Atac => unreachable!("{library_type}"),
         }
     }
+
+    /// Accumulate the dedup metrics for one `(read, DupInfo)` pair.
+    ///
+    /// `genome` gates the per-genome UMI/usable-read tallies and `region_key`
+    /// (the caller-built genome+region key) gates the region-split tallies;
+    /// a caller with no genome/region annotation passes `None` for both, and
+    /// only the genome/region-independent scalars are updated. `total_reads` is
+    /// not touched here — its owner increments it once per read.
+    pub(crate) fn observe_dup_info(
+        &mut self,
+        dup_info: &DupInfo,
+        genome: Option<&GenomeName>,
+        region_key: Option<GenomeAnnotationRegion>,
+    ) {
+        self.corrected_umi_reads += CountMetric::from(dup_info.is_corrected);
+
+        if let Some(umi_count) = dup_info.umi_count() {
+            if let Some(genome) = genome {
+                for g in [genome.clone(), MULTI_GENOME.into()] {
+                    let entry = self.per_genome_name.entry(g).or_default();
+                    entry.umi_counts.increment();
+                    entry.usable_reads.increment_by(umi_count.read_count);
+                }
+            }
+            self.umi_counts += 1;
+            self.usable_reads += umi_count.read_count as i64;
+        }
+
+        if dup_info.is_low_support_umi {
+            self.low_support_umi_reads.increment();
+            if let Some(region_key) = region_key {
+                self.per_genome_annotation_region
+                    .entry(region_key)
+                    .or_default()
+                    .low_support_umi_region
+                    .increment();
+            }
+        } else {
+            self.candidate_dup_reads.increment();
+            self.dup_reads += CountMetric::from(!dup_info.is_umi_count());
+            if let Some(region_key) = region_key {
+                if dup_info.is_umi_count() {
+                    self.per_genome_annotation_region
+                        .entry(region_key)
+                        .or_default()
+                        .umis_region
+                        .increment();
+                } else {
+                    self.per_genome_annotation_region
+                        .entry(region_key)
+                        .or_default()
+                        .dup_reads_region
+                        .increment();
+                }
+            }
+        }
+    }
 }
 
 impl AnnotatedReadVisitor for AlignAndCountVisitor {
     fn visit_mapped_read_genomes(&mut self, ann: &ReadAnnotations, genomes: HashSet<&GenomeName>) {
-        if !genomes.is_empty() {
-            self.metrics
-                .increment_mapped(GenomeMapping::multi(MappingRegion::Genome), ann.mapq());
-        }
-        for genome in genomes {
-            self.metrics.increment_mapped(
-                GenomeMapping::new(genome.clone(), MappingRegion::Genome),
-                ann.mapq(),
-            );
-        }
+        self.metrics
+            .observe_mapped_read_genomes(&genomes, ann.mapq(), ann.is_fallback_rescue());
     }
 
     fn visit_mapped_read_genes(
@@ -551,40 +1149,12 @@ impl AnnotatedReadVisitor for AlignAndCountVisitor {
         ann: &ReadAnnotations,
         genes: HashSet<(&GenomeName, &Gene)>,
     ) {
-        let genomes: HashSet<_> = genes.iter().copied().map(|(g, _)| g).collect();
-        if !genomes.is_empty() {
-            self.metrics.increment_mapped(
-                GenomeMapping::multi(MappingRegion::Transcriptome),
-                ann.mapq(),
-            );
-        }
-        for &genome in &genomes {
-            self.metrics.increment_mapped(
-                GenomeMapping::new(genome.clone(), MappingRegion::Transcriptome),
-                ann.mapq(),
-            );
-        }
-        if let Some(target_genes) = &self.target_genes {
-            // If mapped to more than one gene, count on-target if at least one gene is targeted
-            let is_targeted = genes.iter().any(|(_, g)| target_genes.contains(g));
-            let targeting = if is_targeted {
-                TargetingStatus::Targeted
-            } else {
-                TargetingStatus::Untargeted
-            };
-            if !genomes.is_empty() {
-                self.metrics.increment_mapped_targeting(
-                    TargetedMapping::multi(MappingRegion::Transcriptome, targeting),
-                    ann.mapq(),
-                );
-            };
-            for genome in genomes {
-                self.metrics.increment_mapped_targeting(
-                    TargetedMapping::new(genome.clone(), MappingRegion::Transcriptome, targeting),
-                    ann.mapq(),
-                );
-            }
-        }
+        self.metrics.observe_mapped_read_genes(
+            &genes,
+            self.target_genes.as_ref(),
+            ann.mapq(),
+            ann.is_fallback_rescue(),
+        );
     }
 
     fn visit_mapped_read_regions(
@@ -592,16 +1162,11 @@ impl AnnotatedReadVisitor for AlignAndCountVisitor {
         ann: &ReadAnnotations,
         genome_regions: HashSet<(&GenomeName, AnnotationRegion)>,
     ) {
-        for region in genome_regions.iter().map(|&(_g, r)| r).unique() {
-            self.metrics
-                .increment_mapped(GenomeMapping::multi(region.into()), ann.mapq());
-        }
-        for (genome, region) in genome_regions {
-            self.metrics.increment_mapped(
-                GenomeMapping::new(genome.clone(), region.into()),
-                ann.mapq(),
-            );
-        }
+        self.metrics.observe_mapped_read_regions(
+            &genome_regions,
+            ann.mapq(),
+            ann.is_fallback_rescue(),
+        );
     }
 
     fn visit_conf_mapped_read_genome(
@@ -610,11 +1175,7 @@ impl AnnotatedReadVisitor for AlignAndCountVisitor {
         genome: &GenomeName,
     ) {
         self.metrics
-            .increment_conf_mapped(read.barcode(), GenomeMapping::multi(MappingRegion::Genome));
-        self.metrics.increment_conf_mapped(
-            read.barcode(),
-            GenomeMapping::new(genome.clone(), MappingRegion::Genome),
-        );
+            .observe_conf_mapped_read_genome(read.barcode().is_valid(), genome);
     }
 
     fn visit_conf_mapped_read_gene(
@@ -623,50 +1184,17 @@ impl AnnotatedReadVisitor for AlignAndCountVisitor {
         genome: &GenomeName,
         gene: &Gene,
     ) {
-        self.metrics.increment_conf_mapped(
-            annotation.read.barcode(),
-            GenomeMapping::multi(MappingRegion::Transcriptome),
+        self.metrics.observe_conf_mapped_read_gene(
+            annotation.read.barcode().is_valid(),
+            ConfMappedGene {
+                genome,
+                gene,
+                target_genes: self.target_genes.as_ref(),
+                conf_mapped_region: annotation.primary.conf_mapped_region().map(|(_, r)| r),
+                is_conf_mapped_unique_txomic: annotation.primary.is_conf_mapped_unique_txomic(),
+                insert_size: annotation.insert_size(),
+            },
         );
-        self.metrics.increment_conf_mapped(
-            annotation.read.barcode(),
-            GenomeMapping::new(genome.clone(), MappingRegion::Transcriptome),
-        );
-        if let Some(target_genes) = &self.target_genes {
-            let targeting = if target_genes.contains(gene) {
-                TargetingStatus::Targeted
-            } else {
-                TargetingStatus::Untargeted
-            };
-            self.metrics.increment_conf_mapped_targeting(
-                annotation.read.barcode(),
-                TargetedMapping::multi(MappingRegion::Transcriptome, targeting),
-            );
-            self.metrics.increment_conf_mapped_targeting(
-                annotation.read.barcode(),
-                TargetedMapping::new(genome.clone(), MappingRegion::Transcriptome, targeting),
-            );
-        }
-        if let Some((_, region)) = annotation.primary.conf_mapped_region() {
-            self.metrics
-                .per_genome_annotation_region
-                .entry(GenomeAnnotationRegion::new(genome.clone(), region))
-                .or_default()
-                .conf_mapped_unique_region
-                .increment();
-        }
-        if annotation.primary.is_conf_mapped_unique_txomic() {
-            for g in [genome.clone(), MULTI_GENOME.into()] {
-                self.metrics
-                    .per_genome_name
-                    .entry(g)
-                    .or_default()
-                    .txomic_unique
-                    .increment();
-            }
-        }
-        if let Some(insert_size) = annotation.insert_size() {
-            self.metrics.insert_sizes.record(insert_size as f64);
-        }
     }
 
     fn visit_conf_mapped_read_region(
@@ -676,11 +1204,7 @@ impl AnnotatedReadVisitor for AlignAndCountVisitor {
         region: AnnotationRegion,
     ) {
         self.metrics
-            .increment_conf_mapped(read.barcode(), GenomeMapping::multi(region.into()));
-        self.metrics.increment_conf_mapped(
-            read.barcode(),
-            GenomeMapping::new(genome.clone(), region.into()),
-        );
+            .observe_conf_mapped_read_region(read.barcode().is_valid(), genome, region);
     }
 
     fn visit_antisense_conf_mapped_read(&mut self, annotation: &ReadAnnotations) {
@@ -710,13 +1234,10 @@ impl AnnotatedReadVisitor for AlignAndCountVisitor {
     }
 
     fn visit_every_read(&mut self, read: &RnaRead) {
-        self.metrics.total_reads.increment();
-        if read
-            .segmented_barcode
-            .is_valid_and_at_least_one_segment_corrected()
-        {
-            self.metrics.barcode_corrected_sequenced_reads.increment();
-        }
+        self.metrics.observe_every_read(
+            read.segmented_barcode
+                .is_valid_and_at_least_one_segment_corrected(),
+        );
     }
 
     fn visit_read_annotation(&mut self, annotation: &ReadAnnotations) {
@@ -750,92 +1271,46 @@ impl AnnotatedReadVisitor for AlignAndCountVisitor {
                 }
                 bc_summaries.last_mut().unwrap().observe(annotation);
             }
-            self.metrics
-                .good_umi_with_good_bc
-                .increment(annotation.umi_info.is_valid);
+            if annotation.umi_info.is_valid {
+                self.metrics.observe_valid_umi();
+            } else {
+                self.metrics.observe_invalid_umi();
+            }
         }
 
         self.last_barcode = Some(barcode);
 
         debug_assert!(annotation.read.library_type == self.library_type);
-        tx_annotation::visitor::walk_read_annotation(self, annotation);
+        walk_read_annotation(self, annotation);
         self.metrics.tso_reads += CountMetric::from(annotation.matched_tso);
     }
 
     fn visit_feature_read(&mut self, annotation: &ReadAnnotations) {
-        self.metrics.total_feature_bc_reads.increment();
-        if annotation.is_feature_extracted() {
-            self.metrics.extracted_feature_bc_reads.increment();
+        // `is_feature_corrected` / `is_feature_invalid` are only defined for an
+        // extracted read; they panic otherwise.
+        let extraction = annotation.is_feature_extracted().then(|| {
             if annotation.is_feature_corrected() {
-                self.metrics.corrected_feature_bc_reads.increment();
+                FeatureExtraction::Corrected
             } else if annotation.is_feature_invalid() {
-                self.metrics.invalid_feature_bc_reads.increment();
+                FeatureExtraction::Invalid
+            } else {
+                FeatureExtraction::Exact
             }
-        }
+        });
+        self.metrics.observe_feature_read(extraction);
     }
 
     fn visit_unmapped_read(&mut self, _: &ReadAnnotations) {
-        self.metrics.unmapped_reads.increment();
+        self.metrics.observe_unmapped_read();
     }
 
     fn visit_dup_info(&mut self, annotation: &ReadAnnotations, dup_info: &DupInfo) {
-        self.metrics.corrected_umi_reads += CountMetric::from(dup_info.is_corrected);
         let genome = annotation.conf_mapped_genome();
-
-        if let Some(umi_count) = dup_info.umi_count() {
-            if let Some(genome) = genome {
-                for g in [genome.clone(), MULTI_GENOME.into()] {
-                    let entry = self.metrics.per_genome_name.entry(g).or_default();
-                    entry.umi_counts.increment();
-                    entry.usable_reads.increment_by(umi_count.read_count);
-                }
-            }
-            self.metrics.umi_counts += 1;
-            self.metrics.usable_reads += umi_count.read_count as i64;
-        }
-
-        let region = annotation.conf_mapped_region();
-        let is_mapped_to_region = genome.is_some() && region.is_some();
-        if dup_info.is_low_support_umi {
-            self.metrics.low_support_umi_reads.increment();
-            if is_mapped_to_region {
-                self.metrics
-                    .per_genome_annotation_region
-                    .entry(GenomeAnnotationRegion::new(
-                        genome.unwrap().clone(),
-                        region.unwrap().1,
-                    ))
-                    .or_default()
-                    .low_support_umi_region
-                    .increment();
-            }
-        } else {
-            self.metrics.candidate_dup_reads.increment();
-            self.metrics.dup_reads += CountMetric::from(!dup_info.is_umi_count());
-            if is_mapped_to_region {
-                if dup_info.is_umi_count() {
-                    self.metrics
-                        .per_genome_annotation_region
-                        .entry(GenomeAnnotationRegion::new(
-                            genome.unwrap().clone(),
-                            region.unwrap().1,
-                        ))
-                        .or_default()
-                        .umis_region
-                        .increment();
-                } else {
-                    self.metrics
-                        .per_genome_annotation_region
-                        .entry(GenomeAnnotationRegion::new(
-                            genome.unwrap().clone(),
-                            region.unwrap().1,
-                        ))
-                        .or_default()
-                        .dup_reads_region
-                        .increment();
-                }
-            }
-        }
+        let region_key = match (genome, annotation.conf_mapped_region()) {
+            (Some(g), Some((_, region))) => Some(GenomeAnnotationRegion::new(g.clone(), region)),
+            _ => None,
+        };
+        self.metrics.observe_dup_info(dup_info, genome, region_key);
     }
 }
 
@@ -863,6 +1338,9 @@ struct RegionMetrics {
 
     /// LHS and RHS map, but the gap sequence is not within max error of expected gap (MAPQ = 5)
     gap_mapped_not_within_max_error_reads: PercentMetric,
+
+    /// Reads rescued by the Smith-Waterman fallback path (subset of MAPQ = 255 conf-mapped reads).
+    fallback_rescue_reads: PercentMetric,
 }
 
 impl RegionMetrics {
@@ -875,6 +1353,7 @@ impl RegionMetrics {
             half_mapped,
             split_mapped,
             gap_mapped_not_within_max_error,
+            fallback_rescue,
         }: PerMappingStatusMetrics,
     ) -> Self {
         RegionMetrics {
@@ -887,6 +1366,7 @@ impl RegionMetrics {
                 gap_mapped_not_within_max_error,
                 total,
             ),
+            fallback_rescue_reads: PercentMetric::from_parts(fallback_rescue, total),
         }
     }
 
@@ -1108,10 +1588,43 @@ impl JsonReport for AlignCountReport {
     }
 }
 
+/// Test-only view of the module-private dedup scalar counters, so wiring tests
+/// in sibling modules can assert them.
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DedupScalarSnapshot {
+    pub corrected_umi_reads: i64,
+    pub low_support_umi_reads: i64,
+    pub candidate_dup_reads: i64,
+    pub dup_reads: i64,
+}
+
+#[cfg(test)]
+impl VisitorMetrics {
+    /// Snapshot the module-private dedup scalar counters for cross-module tests.
+    pub(crate) fn dedup_scalar_snapshot(&self) -> DedupScalarSnapshot {
+        DedupScalarSnapshot {
+            corrected_umi_reads: self.corrected_umi_reads.count(),
+            low_support_umi_reads: self.low_support_umi_reads.count(),
+            candidate_dup_reads: self.candidate_dup_reads.count(),
+            dup_reads: self.dup_reads.count(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn valid_and_invalid_umis_share_the_percentage_denominator() {
+        let mut metrics = VisitorMetrics::default();
+        metrics.observe_valid_umi();
+        metrics.observe_invalid_umi();
+        assert_eq!(metrics.good_umi_with_good_bc.numerator.count(), 1);
+        assert_eq!(metrics.good_umi_with_good_bc.denominator.count(), 2);
+    }
 
     #[test]
     fn test_default_keys() {
@@ -1148,6 +1661,7 @@ mod tests {
                     format!("{gm}_gap_mapped_not_within_max_error_reads_frac"),
                     0.0f64,
                 );
+                expected.insert(format!("{gm}_fallback_rescue_reads_frac"), 0.0f64);
             }
             for ts in TargetingStatus::iter() {
                 let tm = TargetedMapping::new(g.clone(), MappingRegion::Transcriptome, ts);
@@ -1160,6 +1674,7 @@ mod tests {
                     format!("{tm}_gap_mapped_not_within_max_error_reads_frac"),
                     0.0f64,
                 );
+                expected.insert(format!("{tm}_fallback_rescue_reads_frac"), 0.0f64);
             }
         }
         assert_eq!(actual, expected);

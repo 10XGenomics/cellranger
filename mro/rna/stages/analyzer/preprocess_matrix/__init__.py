@@ -1,7 +1,5 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#
+"""Stage that filters and preprocesses the feature-barcode matrix ahead of secondary analysis."""
 
 import martian
 import numpy as np
@@ -18,6 +16,10 @@ from cellranger.rna.library import (
     ANTIGEN_LIBRARY_TYPE,
     GENE_EXPRESSION_LIBRARY_TYPE,
 )
+
+# Resident memory per input feature of the FeatureReferences the join can hold at once,
+# including the copies made while dropping all-zero features.
+MEM_BYTES_PER_FEATURE = 2048
 
 __MRO__ = """
 stage PREPROCESS_MATRIX(
@@ -38,11 +40,11 @@ stage PREPROCESS_MATRIX(
     in  bool skip_multigenome_analysis,
     in  bool enable_tsne,
     in  bool is_standalone_pca_ppln,
+    in  bool write_cloupe_matrix,
     out bool skip_antibody_analysis,
     out bool skip_antigen_analysis,
     out h5   cloupe_matrix_h5,
     out h5   preprocessed_matrix_h5,
-    out bool is_multi_genome,
     out bool skip,
     out bool skip_tsne,
     out bool is_antibody_only,
@@ -58,14 +60,15 @@ stage PREPROCESS_MATRIX(
 """
 
 
-def select_barcodes_and_features(
-    matrix,
-    num_bcs=None,
-    use_bcs=None,
-    use_genes=None,
-    exclude_genes=None,
-    force_cells=None,
+def select_barcodes_and_features(  # noqa: ANN201
+    matrix,  # noqa: ANN001
+    num_bcs=None,  # noqa: ANN001
+    use_bcs=None,  # noqa: ANN001
+    use_genes=None,  # noqa: ANN001
+    exclude_genes=None,  # noqa: ANN001
+    force_cells=None,  # noqa: ANN001
 ):
+    """Restrict matrix to the requested barcodes/genes/cell count, in that order of precedence."""
     if force_cells is not None:
         bc_counts = matrix.get_counts_per_bc()
         bc_indices, _, _ = cell_calling_helpers.filter_cellular_barcodes_fixed_cutoff(
@@ -76,11 +79,8 @@ def select_barcodes_and_features(
 
     elif use_bcs is not None:
         bc_seqs = cr_csv_io.load_csv_rownames(use_bcs)
-        missing_bcs = []
         bcs_in_matrix = set(matrix.bcs)
-        for bc in bc_seqs:
-            if bc not in bcs_in_matrix:
-                missing_bcs.append(bc)
+        missing_bcs = [bc for bc in bc_seqs if bc not in bcs_in_matrix]
         if missing_bcs:  # is not empty
             martian.exit(
                 "ERROR: The following barcodes are not present in the feature-barcode matrix:\n{}\n\nPlease check the input csv file which lists the barcodes to use.".format(
@@ -97,6 +97,9 @@ def select_barcodes_and_features(
         )
         with LogPerf("f3"):
             matrix = matrix.select_barcodes(bc_indices)
+
+    if use_genes is None and exclude_genes is None:
+        return matrix
 
     include_indices = list(range(matrix.features_dim))
     if use_genes is not None:
@@ -124,20 +127,43 @@ def select_barcodes_and_features(
                 )
                 martian.exit(err_message)
 
-    gene_indices = np.array(sorted(list(set(include_indices) - set(exclude_indices))), dtype=int)
-    with LogPerf("ff"):
-        matrix = matrix.select_features(gene_indices)
+    gene_indices = np.array(sorted(set(include_indices) - set(exclude_indices)), dtype=int)
+    if len(gene_indices) < matrix.features_dim:
+        with LogPerf("ff"):
+            matrix = matrix.select_features(gene_indices)
 
     return matrix
 
 
-def split(args):
+def _has_no_gene_expression_entries(matrix_h5: str, library_types: set[str]) -> bool:
+    """Return whether the matrix has antibody features and no gene expression entries.
+
+    Streams the matrix file rather than loading it.
+    """
+    if ANTIBODY_LIBRARY_TYPE not in library_types:
+        return False
+    return (
+        GENE_EXPRESSION_LIBRARY_TYPE not in library_types
+        or CountMatrix.get_non_zero_entries_by_library_type_from_h5(
+            matrix_h5, GENE_EXPRESSION_LIBRARY_TYPE
+        )
+        == 0
+    )
+
+
+def split(args):  # noqa: ANN001, ANN201
     assert (not args.is_antibody_only) or (not args.get_peak_matrix)
-    matrix_mem_gb = CountMatrix.get_mem_gb_from_matrix_h5(args.matrix_h5)
-    return {"chunks": [], "join": {"__mem_gb": max(matrix_mem_gb, h5_constants.MIN_MEM_GB)}}
+    num_features, num_barcodes, nnz = CountMatrix.load_dims_from_h5(args.matrix_h5)
+    # The sparse matrix estimate does not cover the FeatureReference, which dominates for large
+    # probe panels; the join holds several of them at once while dropping all-zero features.
+    mem_gb = (
+        CountMatrix.get_mem_gb_from_matrix_dim(num_barcodes, nnz)
+        + num_features * MEM_BYTES_PER_FEATURE / 1024**3
+    )
+    return {"chunks": [], "join": {"__mem_gb": max(mem_gb, h5_constants.MIN_MEM_GB)}}
 
 
-def join(args, outs, chunk_defs, chunk_outs):
+def join(args, outs, chunk_defs, chunk_outs):  # noqa: ANN001, ANN201, ARG001 FIXME
     outs.skip = args.skip
     outs.skip_tsne = (not args.enable_tsne) or outs.skip or args.is_visium_hd
     outs.is_antibody_only = args.is_antibody_only
@@ -162,29 +188,22 @@ def join(args, outs, chunk_defs, chunk_outs):
     if args.random_seed is not None:
         np.random.seed(args.random_seed)
 
-    # detect barnyard
-    genomes = CountMatrix.get_genomes_from_h5(args.matrix_h5)
-    if len(genomes) > 1:
-        outs.is_multi_genome = True
-    else:
-        outs.is_multi_genome = False
+    assert library_types is not None
+    with LogPerf("select"):
+        outs.is_antibody_only = args.is_antibody_only or _has_no_gene_expression_entries(
+            args.matrix_h5, library_types
+        )
 
     with LogPerf("load"):
         matrix = CountMatrix.load_h5_file(args.matrix_h5)
 
     with LogPerf("select"):
-        assert library_types is not None
-        outs.is_antibody_only = args.is_antibody_only or (
-            ANTIBODY_LIBRARY_TYPE in library_types
-            and (
-                GENE_EXPRESSION_LIBRARY_TYPE not in library_types
-                or matrix.get_non_zero_entries_by_library_type(GENE_EXPRESSION_LIBRARY_TYPE) == 0
-            )
-        )
         library_type = (
             ATACSEQ_LIBRARY_TYPE
             if args.get_peak_matrix
-            else ANTIBODY_LIBRARY_TYPE if outs.is_antibody_only else GENE_EXPRESSION_LIBRARY_TYPE
+            else ANTIBODY_LIBRARY_TYPE
+            if outs.is_antibody_only
+            else GENE_EXPRESSION_LIBRARY_TYPE
         )
 
         matrix = select_barcodes_and_features(
@@ -221,25 +240,30 @@ def join(args, outs, chunk_defs, chunk_outs):
         # matrix_attrs.update(count_attrs)
 
     # matrix h5 for cloupe (gene with zero count preserved)
-    # this will only be used in reanalyzer, where user could include/exclude genes
-    with LogPerf("w1"):
-        matrix.save_h5_file(
-            outs.cloupe_matrix_h5,
-            extra_attrs=matrix_attrs,
-            sw_version=martian.get_pipelines_version(),
-        )
+    # this is only used in reanalyzer, where user could include/exclude genes
+    if args.write_cloupe_matrix:
+        with LogPerf("w1"):
+            matrix.save_h5_file(
+                outs.cloupe_matrix_h5,
+                extra_attrs=matrix_attrs,
+                sw_version=martian.get_pipelines_version(),
+            )
+    else:
+        outs.cloupe_matrix_h5 = None
 
-    with LogPerf("selnz"):
-        matrix, _, _ = matrix.select_nonzero_axes()
+    try:
+        with LogPerf("selnz"):
+            matrix, _, _ = matrix.select_nonzero_axes()
+        with LogPerf("w2"):
+            matrix.save_h5_file(
+                outs.preprocessed_matrix_h5,
+                extra_attrs=matrix_attrs,
+                sw_version=martian.get_pipelines_version(),
+            )
+        _, total_bcs = matrix.get_shape()
+    except cr_matrix.NullAxisMatrixError:
+        total_bcs = 0
 
-    with LogPerf("w2"):
-        matrix.save_h5_file(
-            outs.preprocessed_matrix_h5,
-            extra_attrs=matrix_attrs,
-            sw_version=martian.get_pipelines_version(),
-        )
-
-    _, total_bcs = matrix.get_shape()
     # if we don't have enough barcodes after processing, skip!
     if total_bcs <= 1:
         martian.log_info(
@@ -266,8 +290,9 @@ def join(args, outs, chunk_defs, chunk_outs):
         and len(cr_matrix.get_gem_group_index(args.matrix_h5)) > 1
     ):
         outs.skip_antigen_analysis = True
+
     # if we don't have enough features after processing, skip!
-    if all(v <= 1 for (_, v) in feature_cnts.items()):
+    if all(count <= 1 for count in feature_cnts.values()):
         martian.log_info(
             "Feature-barcode matrix is tiny (fewer than 2 features per library type) - skipping analysis."
         )
@@ -277,3 +302,12 @@ def join(args, outs, chunk_defs, chunk_outs):
         outs.disable_correct_chemistry_batch = True
         outs.skip_multigenome_analysis = True
         outs.skip_tsne = True
+
+    # Skip chemistry batch correction if too many GEX features.
+    num_gex_features = feature_cnts.get(GENE_EXPRESSION_LIBRARY_TYPE, 0)
+    if num_gex_features >= 100000:
+        martian.log_info(
+            "Disabling chemistry batch correction because the number of GEX features "
+            f"{num_gex_features} exceeds 100,000"
+        )
+        outs.disable_correct_chemistry_batch = True

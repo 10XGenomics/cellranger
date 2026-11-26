@@ -1708,6 +1708,54 @@
             }
         ]
     },
+    "Flex-v2-R1:71": {
+        "barcode": [
+            {
+                "kind": "gel_bead",
+                "length": 16,
+                "offset": 0,
+                "read_type": "R1",
+                "whitelist": {
+                    "name": "737K-flex-v2"
+                }
+            },
+            {
+                "kind": "right_probe",
+                "length": 10,
+                "offset": 70,
+                "read_type": "R1",
+                "whitelist": {
+                    "name": "flex-v2-384",
+                    "strand": "-",
+                    "translation": true
+                }
+            }
+        ],
+        "barcode_extraction": {
+            "method": "variable_multiplexing_barcode",
+            "params": {
+                "min_offset": -1,
+                "max_offset": 3
+            }
+        },
+        "description": "GEM-X Flex v2 (R1:71)",
+        "endedness": "three_prime",
+        "name": "Flex-v2-R1:71",
+        "rna": {
+            "length": null,
+            "offset": 0,
+            "read_type": "R2"
+        },
+        "rna2": null,
+        "strandedness": "-",
+        "umi": [
+            {
+                "length": 12,
+                "offset": 16,
+                "read_type": "R1"
+            }
+        ]
+    },
     "Flex-v2-RNA-R2": {
         "barcode": [
             {
@@ -2411,7 +2459,7 @@
                 }
             },
             {
-                "kind": "overhang",
+                "kind": "right_probe",
                 "length": 8,
                 "offset": 8,
                 "read_type": "R2",

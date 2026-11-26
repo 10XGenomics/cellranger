@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2023 10X Genomics, Inc. All rights reserved.
 #
 
@@ -31,7 +29,7 @@ stage AGGREGATE_CELL_TYPE_CSV(
 """
 
 
-def aggregate_csv_files(
+def aggregate_csv_files(  # noqa: ANN201
     files_to_process: list[tuple[str, str | bytes]], out_file_path: str | bytes
 ):
     """Aggregate files."""
@@ -47,15 +45,14 @@ def aggregate_csv_files(
                 aggregated_data.append(
                     lines[0].strip() + ",sample_name\n"
                 )  # Add header with sample_name column
-            for line in lines[1:]:
-                aggregated_data.append(f"{line.strip()},{sample_name}\n")
+            aggregated_data.extend(f"{line.strip()},{sample_name}\n" for line in lines[1:])
 
     # Write the aggregated data to the output file
     with open(out_file_path, "w") as out_file:
         out_file.writelines(aggregated_data)
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.cell_types_all_methods:
         martian.clear(outs)
         return

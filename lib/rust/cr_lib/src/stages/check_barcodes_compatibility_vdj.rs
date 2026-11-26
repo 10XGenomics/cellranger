@@ -1,20 +1,20 @@
 //! Martian stage CHECK_BARCODES_COMPATIBILITY_VDJ
-#![deny(missing_docs)]
 
+use super::check_barcodes_compatibility::merge_counts;
 use super::sample_valid_barcodes;
 use anyhow::{Result, ensure};
 use barcode::BcSegSeq;
-use cr_types::chemistry::{ChemistryDef, ChemistryDefs, ChemistryName};
-use cr_types::sample_def::SampleDef;
-use cr_types::{ERROR_CODE_INFO, LibraryType};
+use cr_types::{
+    ChemistryDef, ChemistryDefs, ChemistryName, ERROR_CODE_INFO, LibraryType, SampleDef,
+};
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
-use metric::{Histogram, Metric, SimpleHistogram, TxHashSet};
+use metric::{TxHashMap, TxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
-const MIN_SIMILARITY: f64 = 0.2;
+const MIN_VDJ_SIMILARITY: f64 = 0.2;
 const CELL_CALLING_THRESH: f64 = 0.9;
 
 #[derive(Clone, Deserialize, MartianStruct)]
@@ -38,20 +38,20 @@ pub struct CheckBarcodesCompatibilityVdj;
 
 /// Sort barcodes by read count and take the barcodes containing the top CELL_CALLING_THRESH percent
 /// of reads as cells
-fn approx_call_cells(c: &SimpleHistogram<BcSegSeq>) -> TxHashSet<BcSegSeq> {
-    let reads_threshold = (CELL_CALLING_THRESH * c.raw_counts().sum::<i64>() as f64).ceil() as u64;
+fn approx_call_cells(c: &TxHashMap<BcSegSeq, usize>) -> TxHashSet<BcSegSeq> {
+    let reads_threshold = (CELL_CALLING_THRESH * c.values().sum::<usize>() as f64).ceil() as u64;
     let mut total_reads = 0;
     c.iter()
         .sorted_by_key(|&(barcode, reads)| (Reverse(reads), barcode))
-        .filter_map(|(&barcode, reads)| {
+        .filter_map(|(&barcode, &reads)| {
             let is_cell = total_reads < reads_threshold;
-            total_reads += reads.count() as u64;
+            total_reads += reads as u64;
             is_cell.then_some(barcode)
         })
         .collect()
 }
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for CheckBarcodesCompatibilityVdj {
     type StageInputs = CheckBarcodesCompatibilityVdjStageInputs;
     type StageOutputs = CheckBarcodesCompatibilityVdjStageOutputs;
@@ -64,7 +64,8 @@ impl MartianMain for CheckBarcodesCompatibilityVdj {
             });
         };
 
-        let allowed_gex_chem = [
+        const ALLOWED_GEX_CHEM: [ChemistryName; 16] = [
+            ChemistryName::Custom,
             ChemistryName::FivePrimePE,
             ChemistryName::FivePrimePEV3,
             ChemistryName::FivePrimePEOCMV3,
@@ -74,12 +75,16 @@ impl MartianMain for CheckBarcodesCompatibilityVdj {
             ChemistryName::FivePrimeR2OCM,
             ChemistryName::FivePrimeR2V3,
             ChemistryName::FivePrimeR2OCMV3,
-            ChemistryName::Custom,
+            ChemistryName::Flex_v2_R1,
+            ChemistryName::Flex_v2_RNA_R2,
+            ChemistryName::Flex_v2_singleplex,
+            ChemistryName::MFRP_RNA_R1,
+            ChemistryName::MFRP_RNA,
+            ChemistryName::SFRP,
         ];
-
         ensure!(
-            allowed_gex_chem.contains(&gex_chemistry_def.name),
-            "Only 5' gene expression library types are supported with VDJ. Got {:?}",
+            ALLOWED_GEX_CHEM.contains(&gex_chemistry_def.name),
+            "Only 5' Universal and Flex chemistries are supported with VDJ. Got {:?}",
             gex_chemistry_def.name
         );
 
@@ -88,61 +93,58 @@ impl MartianMain for CheckBarcodesCompatibilityVdj {
             .into_iter()
             .filter(|sdef| sdef.library_type.unwrap_or_default() == LibraryType::Gex)
             .collect();
-
         assert!(!gex_sample_def.is_empty());
 
-        // -----------------------------------------------------------------------------------------
-        // Compute barcode histogram
         assert_eq!(
-            gex_chemistry_def.barcode_whitelist_spec(),
-            args.vdj_chemistry_def.barcode_whitelist_spec()
+            gex_chemistry_def.barcode_whitelist_spec().gel_bead(),
+            args.vdj_chemistry_def.barcode_whitelist_spec().gel_bead(),
         );
-
-        let wl = gex_chemistry_def
+        let whitelist = gex_chemistry_def
             .barcode_whitelist_source()?
             .gel_bead()
             .as_whitelist()?;
 
-        let mut gex_bc_hist = SimpleHistogram::default();
-        let mut vdj_bc_hist = SimpleHistogram::default();
+        let gex_bc_hist: TxHashMap<BcSegSeq, usize> = gex_sample_def
+            .iter()
+            .map(|sdef| {
+                sample_valid_barcodes(
+                    sdef,
+                    gex_chemistry_def.barcode_range().gel_bead(),
+                    None,
+                    &whitelist,
+                )
+            })
+            .fold_ok(TxHashMap::default(), merge_counts)?;
 
-        for sdef in &gex_sample_def {
-            let this_hist = sample_valid_barcodes(
-                sdef,
-                gex_chemistry_def.barcode_range().gel_bead(),
-                None,
-                &wl,
-            )?;
-            gex_bc_hist.merge(this_hist);
-        }
-
-        for sdef in &args.vdj_sample_def {
-            let this_hist = sample_valid_barcodes(
-                sdef,
-                args.vdj_chemistry_def.barcode_range().gel_bead(),
-                None,
-                &wl,
-            )?;
-            vdj_bc_hist.merge(this_hist);
-        }
+        let vdj_bc_hist: TxHashMap<BcSegSeq, usize> = args
+            .vdj_sample_def
+            .iter()
+            .map(|sdef| {
+                sample_valid_barcodes(
+                    sdef,
+                    args.vdj_chemistry_def.barcode_range().gel_bead(),
+                    None,
+                    &whitelist,
+                )
+            })
+            .fold_ok(TxHashMap::default(), merge_counts)?;
 
         let vdj_cells = approx_call_cells(&vdj_bc_hist);
         let gex_cells = approx_call_cells(&gex_bc_hist);
-
-        let similarity: f64 =
+        let similarity =
             (gex_cells.intersection(&vdj_cells).count() as f64) / (vdj_cells.len() as f64);
 
         if args.check_library_compatibility {
             use LibraryType::GeneExpression;
             ensure!(
-                similarity >= MIN_SIMILARITY,
+                similarity >= MIN_VDJ_SIMILARITY,
                 "TXRNGR10007: Barcodes from the [{GeneExpression}] library and the [VDJ] library \
-                 have insufficient overlap. \
+                 have insufficient overlap: {similarity:.4} < {MIN_VDJ_SIMILARITY}. \
                  This usually indicates the libraries originated from different cells or samples. \
                  This error can usually be fixed by providing correct FASTQ files from the same \
                  sample. If you are certain the input libraries are matched, you can bypass \
                  this check by adding `check-library-compatibility,false` in the \
-                 [gene-expression] section of your multi config CSV. \
+                 [gene-expression] section of your config CSV. \
                  If you have questions regarding this error or your results, please contact \
                  support@10xgenomics.com. {ERROR_CODE_INFO}",
             );
@@ -157,9 +159,9 @@ impl MartianMain for CheckBarcodesCompatibilityVdj {
 #[cfg(test)]
 mod barcode_compatibility_tests {
     use super::*;
-    use cr_types::sample_def::{FastqMode, SampleDefBuilder};
+    use cr_types::{FastqMode, SampleDefBuilder};
     use insta::assert_debug_snapshot;
-    use std::path::PathBuf;
+    use universal_io::UniversalPath;
 
     fn gex_chem_map(name: ChemistryName) -> ChemistryDefs {
         [(LibraryType::Gex, ChemistryDef::named(name))]
@@ -172,13 +174,13 @@ mod barcode_compatibility_tests {
         let args = CheckBarcodesCompatibilityVdjStageInputs {
             vdj_chemistry_def: ChemistryDef::named(ChemistryName::VdjPE),
             vdj_sample_def: vec![
-                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new())
+                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default())
                     .library_type(LibraryType::VdjAuto)
                     .build(),
             ],
             count_chemistry_defs: gex_chem_map(ChemistryName::ThreePrimeV1),
             gex_sample_def: vec![
-                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new())
+                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default())
                     .library_type(LibraryType::Gex)
                     .build(),
             ],
@@ -190,13 +192,13 @@ mod barcode_compatibility_tests {
         let args = CheckBarcodesCompatibilityVdjStageInputs {
             vdj_chemistry_def: ChemistryDef::named(ChemistryName::VdjPE),
             vdj_sample_def: vec![
-                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new())
+                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default())
                     .library_type(LibraryType::VdjAuto)
                     .build(),
             ],
             count_chemistry_defs: gex_chem_map(ChemistryName::ThreePrimeV2),
             gex_sample_def: vec![
-                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new())
+                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default())
                     .library_type(LibraryType::Gex)
                     .build(),
             ],
@@ -208,13 +210,13 @@ mod barcode_compatibility_tests {
         let args = CheckBarcodesCompatibilityVdjStageInputs {
             vdj_chemistry_def: ChemistryDef::named(ChemistryName::VdjPE),
             vdj_sample_def: vec![
-                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new())
+                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default())
                     .library_type(LibraryType::VdjAuto)
                     .build(),
             ],
             count_chemistry_defs: gex_chem_map(ChemistryName::ThreePrimeV3PolyA),
             gex_sample_def: vec![
-                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new())
+                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default())
                     .library_type(LibraryType::Gex)
                     .build(),
             ],
@@ -229,7 +231,7 @@ mod barcode_compatibility_tests {
         let args = CheckBarcodesCompatibilityVdjStageInputs {
             vdj_chemistry_def: ChemistryDef::named(ChemistryName::VdjPE),
             vdj_sample_def: vec![
-                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new())
+                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default())
                     .library_type(LibraryType::VdjAuto)
                     .build(),
             ],
@@ -240,7 +242,7 @@ mod barcode_compatibility_tests {
             .into_iter()
             .collect(),
             gex_sample_def: vec![
-                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new())
+                SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default())
                     .library_type(LibraryType::Antibody)
                     .build(),
             ],

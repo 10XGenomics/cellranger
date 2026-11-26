@@ -29,7 +29,7 @@ stage DISABLE_SECONDARY_ANALYSIS(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """DISABLE_SECONDARY_ANALYSIS stage inputs."""
 
     is_spatial: bool
@@ -38,7 +38,7 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     is_visium_hd_main_run_in: bool
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """DISABLE_SECONDARY_ANALYSIS stage outputs."""
 
     no_secondary_analysis: bool
@@ -47,11 +47,11 @@ class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
     is_visium_hd_main_run: bool
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """DISABLE_SECONDARY_ANALYSIS chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """DISABLE_SECONDARY_ANALYSIS chunk outputs."""
 
 
@@ -65,7 +65,8 @@ MAX_BARCODES_FOR_SEC_ANALYSIS_SPATIAL = 2_000_000
 SPATIAL_HIGH_BARCODE_LIMIT = 1_000_000
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
+    outs.is_visium_hd_main_run = bool(args.is_visium_hd_main_run_in)
     if args.no_secondary_analysis or args.is_visium_hd_main_run_in:
         outs.no_secondary_analysis = True
         return
@@ -78,4 +79,3 @@ def main(args: ChunkInputs, outs: ChunkOutputs):
     spatial_high_barcodes = args.is_spatial and num_bcs >= SPATIAL_HIGH_BARCODE_LIMIT
     outs.sketch_graphclust = spatial_high_barcodes
     outs.parallel_umap = spatial_high_barcodes
-    outs.is_visium_hd_main_run = bool(args.is_visium_hd_main_run_in)

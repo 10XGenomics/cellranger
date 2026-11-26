@@ -1,15 +1,14 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 // Find the optimal D segment, the runner up, and the delta between the scores.  This uses
 // the donor V and J segments that are assigned to the clonotype.  Note that the optimal D
 // segment may be null.  This is obvious from looking at data.
 
 use super::align_to_vdj_ref::{align_to_vdj_ref, match_bit_score, zero_one};
-use enclone_proto::types::DonorReferenceItem;
+use bio::alignment::AlignmentOperation;
+use enclone_proto::DonorReferenceItem;
 use std::cmp::min;
-use vdj_ann::annotate::Annotation;
-use vdj_ann::refx::RefData;
+use vdj_ann::{Annotation, RefData};
 
 pub(crate) fn vflank(_seq: &[u8], vref: &[u8]) -> usize {
     let mut flank = 13;
@@ -48,7 +47,7 @@ pub(crate) fn jflank(seq: &[u8], jref: &[u8]) -> usize {
 
     min(flank + start, jref.len())
 }
-#[allow(clippy::too_many_arguments)]
+
 pub(crate) fn evaluate_d(
     tig: &[u8],
     vref: &[u8],
@@ -56,12 +55,7 @@ pub(crate) fn evaluate_d(
     ds: &[usize],
     jref: &[u8],
     refdata: &RefData,
-    jscore_match: i32,
-    jscore_mismatch: i32,
-    jscore_gap_open: i32,
-    jscore_gap_extend: i32,
-    jscore_bits_multiplier: f64,
-) -> (Vec<bio::alignment::AlignmentOperation>, f64) {
+) -> (Vec<AlignmentOperation>, f64) {
     // Start to build reference concatenation.  First append the V segment.
 
     let mut concat = Vec::<u8>::new();
@@ -101,23 +95,10 @@ pub(crate) fn evaluate_d(
     let seq = &tig[seq_start..seq_end];
     let jref = &jref[0..jend];
     concat.extend(jref);
-    let (ops, count) = align_to_vdj_ref(
-        seq,
-        vref,
-        &dref,
-        &d2ref,
-        jref,
-        &drefname,
-        true,
-        jscore_match,
-        jscore_mismatch,
-        jscore_gap_open,
-        jscore_gap_extend,
-        jscore_bits_multiplier,
-    );
+    let (ops, count) = align_to_vdj_ref(seq, vref, &dref, &d2ref, jref, &drefname, true);
     (ops, count)
 }
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn opt_d(
     v_ref_id: usize,     // ex.share[mid].v_ref_id
     j_ref_id: usize,     // ex.share[mid].j_ref_id
@@ -127,11 +108,6 @@ pub(crate) fn opt_d(
     refdata: &RefData,
     dref: &[DonorReferenceItem],
     dsx: &mut Vec<Vec<usize>>,
-    jscore_match: i32,
-    jscore_mismatch: i32,
-    jscore_gap_open: i32,
-    jscore_gap_extend: i32,
-    jscore_bits_multiplier: f64,
     v_alt: Option<usize>,
 ) {
     let mut comp = 1000000.0;
@@ -161,19 +137,7 @@ pub(crate) fn opt_d(
     let jref = refdata.refs[j_ref_id].to_ascii_vec();
     const MIN_BITS_FOR_D2: f64 = 14.0;
     for di in &todo {
-        let (ops, count) = evaluate_d(
-            tig,
-            &vref,
-            seq_start as usize,
-            di,
-            &jref,
-            refdata,
-            jscore_match,
-            jscore_mismatch,
-            jscore_gap_open,
-            jscore_gap_extend,
-            jscore_bits_multiplier,
-        );
+        let (ops, count) = evaluate_d(tig, &vref, seq_start as usize, di, &jref, refdata);
         counts.push(count);
         if !di.is_empty() {
             let drefx = refdata.refs[di[0]].to_ascii_vec();
@@ -198,19 +162,7 @@ pub(crate) fn opt_d(
             }
         }
         for di in &todo {
-            let (_ops, count) = evaluate_d(
-                tig,
-                &vref,
-                seq_start as usize,
-                di,
-                &jref,
-                refdata,
-                jscore_match,
-                jscore_mismatch,
-                jscore_gap_open,
-                jscore_gap_extend,
-                jscore_bits_multiplier,
-            );
+            let (_ops, count) = evaluate_d(tig, &vref, seq_start as usize, di, &jref, refdata);
             counts.push(count);
             ds.push(di.clone());
             if count > comp {
@@ -221,11 +173,11 @@ pub(crate) fn opt_d(
 
     // Reverse sort sync (counts, ds).
 
-    let mut counts_ds = counts
+    let mut counts_ds: Vec<_> = counts
         .iter()
         .zip(ds.iter())
         .map(|(&c, d)| (c, d.clone()))
-        .collect::<Vec<_>>();
+        .collect();
     counts_ds.sort_by(|a, b| b.partial_cmp(a).unwrap()); // reverse sort
     counts.clear();
     ds.clear();

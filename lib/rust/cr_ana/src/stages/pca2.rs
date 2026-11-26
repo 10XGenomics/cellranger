@@ -1,6 +1,5 @@
 //! Martian stage RUN_PCA2
 //! Replacement for RUN_FBPCA. Could be absorbed into RUN_PCA_NG stage after some refactoring
-#![expect(missing_docs)]
 
 use crate::io::h5;
 use crate::types::H5File;
@@ -29,6 +28,7 @@ pub struct RunPca2StageOutputs {
     dimred_matrix: NpyFile,
 }
 
+/// Martian stage for PCA2 dimensionality reduction.
 pub struct RunPca2;
 
 const NUM_PCS_DEFAULT: usize = 100;

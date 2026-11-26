@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2015 10X Genomics, Inc. All rights reserved.
 #
+"""Parse GTF/FASTA reference files and build gene/transcript indices."""
 
 from __future__ import annotations
 
@@ -23,6 +22,8 @@ import tenkit.seq as tk_seq
 
 
 class Interval(NamedTuple):
+    """A genomic interval on a chromosome."""
+
     chrom: str | bytes  # TODO: be consistent
     start: int
     end: int
@@ -31,6 +32,8 @@ class Interval(NamedTuple):
 
 
 class Gene(NamedTuple):
+    """A gene and its genomic intervals."""
+
     id: str | bytes  # TODO: be consistent
     name: str
     length: int | None
@@ -39,13 +42,15 @@ class Gene(NamedTuple):
 
 
 class Transcript(NamedTuple):
+    """A transcript belonging to a gene and its genomic intervals."""
+
     gene: Gene
     length: int | None
     gc_content: float | None
     intervals: list[Interval]
 
 
-class GtfParser:
+class GtfParser:  # pylint: disable=too-few-public-methods
     """This is an old-style GtfParser class.
 
     It is used so that we can produce backwards compatible references that work
@@ -57,10 +62,10 @@ class GtfParser:
     named `GtfParser`.
     """
 
-    def __init__(self, skip_exception=False):
+    def __init__(self, skip_exception=False):  # noqa: ANN001, ANN204
         # don't call this unless you're dealing with pickle backward compat issues
         if not skip_exception:
-            raise Exception(
+            raise RuntimeError(  # noqa: TRY003
                 "GtfParser is deprecated & is only present for backwards compatibility reasons. Use NewGtfParser"
             )
 
@@ -68,7 +73,7 @@ class GtfParser:
 class GtfParseError(Exception):
     """Exception class for errors while parsing a GTF file."""
 
-    def __init__(self, filename, msg):
+    def __init__(self, filename, msg):  # noqa: ANN001, ANN204
         super().__init__(
             f"Error while parsing GTF file {filename}\n{msg}\n\nPlease fix your GTF and start again."
         )
@@ -83,10 +88,12 @@ class GexReferenceError(BaseReferenceError):
 
 
 class NewGtfParser:
+    """A parser for GTF files into rows of comments and attribute dictionaries."""
+
     # Precompiled RegEx to get attributes in GTF Records
     _attribute_pattern = re.compile(r'(\S+?)\s+(".*?"|[^";\n\r]+)\s*;{0,1}')
 
-    def gtf_reader_iter(
+    def gtf_reader_iter(  # noqa: ANN201
         self,
         filename: os.PathLike | str | bytes,
         contig_lengths: dict[str, int] | None = None,
@@ -101,6 +108,7 @@ class NewGtfParser:
         the properties dict back into GTF format, use format_properties_dict.
 
         Args:
+            filename: path of the GTF file to read (optionally gzip-compressed).
             contig_lengths: dictionary of {contig: length}. If specified we check
                 that start/end of gtf are consistent with contig lengths
             no_transcript_fail: should we accept a gtf that has no 'transcript' row, but
@@ -138,7 +146,7 @@ class NewGtfParser:
                     )
                 if contig_lengths:
                     if row[0] not in contig_lengths:
-                        contigs = sorted(list(contig_lengths.keys()))
+                        contigs = sorted(contig_lengths.keys())
                         raise GtfParseError(
                             filename,
                             f"Invalid contig name encountered on GTF line {i + 1}: {row[0]}. The FASTA file "
@@ -197,7 +205,8 @@ class NewGtfParser:
                 yield row, False, properties
 
     @staticmethod
-    def validate_transcript_id(filename, properties, i, row):
+    def validate_transcript_id(filename, properties, i, row):  # noqa: ANN001, ANN205
+        """Raise `GtfParseError` if `transcript_id` is missing, empty, or invalid."""
         if "transcript_id" not in properties:
             raise GtfParseError(
                 filename,
@@ -228,7 +237,13 @@ class NewGtfParser:
             )
 
     @staticmethod
-    def validate_gene_id(filename, properties: dict[str, str | int], i, row):
+    def validate_gene_id(  # noqa: ANN205
+        filename,  # noqa: ANN001
+        properties: dict[str, str | int],
+        i,  # noqa: ANN001
+        row,  # noqa: ANN001
+    ):
+        """Raise `GtfParseError` if `gene_id` is missing, empty, or invalid."""
         if "gene_id" not in properties:
             raise GtfParseError(
                 filename,
@@ -247,9 +262,10 @@ class NewGtfParser:
                 ),
             )
 
-    def load_gtf(
+    def load_gtf(  # pylint: disable=too-many-locals
         self, in_gtf_fn: os.PathLike | str | bytes, fasta_parser: FastaParser | None = None
     ) -> tuple[dict[str, Transcript], list[Gene]]:
+        """Parse exon rows from a GTF into transcripts and genes with lengths and GC content."""
         transcripts: dict[str, Transcript] = {}
         gene_to_transcripts: dict[Gene, set[str]] = collections.OrderedDict()
 
@@ -323,7 +339,7 @@ class NewGtfParser:
                 interval = Interval(chrom, start, end, end - start, None)
                 intervals.append(interval)
 
-            gene = Gene(gene.id, gene.name, length, gc_content, intervals)
+            gene = Gene(gene.id, gene.name, length, gc_content, intervals)  # noqa: PLW2901
             genes.append(gene)
 
             for transcript_id in transcript_ids:
@@ -404,7 +420,7 @@ class NewGtfParser:
         return properties
 
     @staticmethod
-    def format_properties_dict(properties, uniquify_keys=True):
+    def format_properties_dict(properties, uniquify_keys=True):  # noqa: ANN001, ANN205
         """Translate a properties dict into a GTF-formatted string.
 
         Note:
@@ -413,15 +429,12 @@ class NewGtfParser:
             disabled by setting `uniquify_keys=False`.
         """
         properties_str = []
-        for key, value in properties.items():
+        for key, value_raw in properties.items():
             # convert value to string
-            if isinstance(value, int):
-                value = str(value)
-            else:
-                value = f'"{value}"'
+            value = str(value_raw) if isinstance(value_raw, int) else f'"{value_raw}"'
             # translate uniquified key if necessary
             if uniquify_keys:
-                key = NewGtfParser._translate_unique_key(key)
+                key = NewGtfParser._translate_unique_key(key)  # noqa: PLW2901
             properties_str.append(f"{key} {value}")
         return "; ".join(properties_str) + ";"
 
@@ -438,12 +451,15 @@ class NewGtfParser:
 
 
 class GtfBuilder(NewGtfParser):
-    def __init__(self, in_gtf_fn, out_gtf_fn, attributes=()):
+    """A writer for a filtered copy of a GTF file, keeping only rows matching given attributes."""
+
+    def __init__(self, in_gtf_fn, out_gtf_fn, attributes=()):  # noqa: ANN001, ANN204
         self.in_gtf_fn = in_gtf_fn
         self.out_gtf_fn = out_gtf_fn
         self.attributes = attributes or {}
 
-    def build_gtf(self):
+    def build_gtf(self):  # noqa: ANN201
+        """Write the filtered GTF to `out_gtf_fn`."""
         print("Writing new genes GTF file (may take 10 minutes for a 1GB input GTF file)...")
         with open(self.out_gtf_fn, "w") as f:
             writer = csv.writer(
@@ -475,7 +491,9 @@ _GTF_TO_GENE_INDEX = os.path.join(
 
 
 class FastaParser:
-    def __init__(self, in_fasta_fn: os.PathLike | str | bytes):
+    """A loader for a FASTA file's sequences, queryable by chromosome name."""
+
+    def __init__(self, in_fasta_fn: os.PathLike | str | bytes):  # noqa: ANN204
         self.chroms = self.load_fasta(in_fasta_fn)
 
     @staticmethod
@@ -485,12 +503,13 @@ class FastaParser:
 
     @staticmethod
     def load_fasta(in_fasta_fn: os.PathLike | str | bytes) -> dict[bytes, bytes]:
+        """Load a FASTA file into a dict mapping chromosome name to sequence."""
         chroms = {}
 
         current_chrom, current_seq = None, None
         with open(in_fasta_fn, "rb") as f:
-            for line in f:
-                line = line.strip()
+            for line_raw in f:
+                line = line_raw.strip()
                 if line.startswith(b">"):
                     if current_chrom is not None:
                         assert current_seq is not None
@@ -506,12 +525,12 @@ class FastaParser:
 
         return chroms
 
-    def is_valid_interval(self, chrom: bytes, start: int, end: int):
+    def is_valid_interval(self, chrom: bytes, start: int, end: int):  # noqa: ANN201
         """Determine whether the half-open interval [start,end) is within the bounds of chrom."""
         assert isinstance(chrom, bytes)
         return chrom in self.chroms and start >= 0 and end <= len(self.chroms[chrom])
 
-    def get_sequence(
+    def get_sequence(  # noqa: ANN201
         self, chrom: bytes, start: int, end: int, strand: bytes = cr_constants.FORWARD_STRAND
     ):
         """Get genomic sequence for the half-open interval [start,end)."""
@@ -522,9 +541,10 @@ class FastaParser:
         elif strand == cr_constants.REVERSE_STRAND:
             return tk_seq.get_rev_comp(seq)
         else:
-            raise Exception(f"Invalid strand: {strand}")
+            raise ValueError(f"Invalid strand: {strand}")  # noqa: TRY003
 
     def get_transcript_gc_content(self, transcript_obj: Transcript) -> float:
+        """Compute the fraction of G/C bases across a transcript's intervals."""
         pattern = re.compile(b"[cCgG]")
 
         gc, length = 0, 0
@@ -544,27 +564,27 @@ class FastaParser:
 
 
 # NOTE: these stub classes are necessary to maintain backwards compatibility with old refdata (1.2 or older)
-class IntervalTree:
+class IntervalTree:  # pylint: disable=too-few-public-methods
     pass
 
 
-class Region:
+class Region:  # pylint: disable=too-few-public-methods
     pass
 
 
-class IntergenicRegion(Region):
+class IntergenicRegion(Region):  # pylint: disable=too-few-public-methods
     pass
 
 
-class IntronicRegion(Region):
+class IntronicRegion(Region):  # pylint: disable=too-few-public-methods
     pass
 
 
-class ExonicRegion(Region):
+class ExonicRegion(Region):  # pylint: disable=too-few-public-methods
     pass
 
 
-def map_path(module: str, name: str):
+def map_path(module: str, name: str):  # noqa: ANN201
     """Choose the appropriate type for loading a given file type.
 
     When unpickling an object with type named `cellranger.reference.GeneIndex` in a
@@ -583,8 +603,17 @@ def map_path(module: str, name: str):
     return getattr(mod, name)
 
 
-class GeneIndex(GtfParser):
-    def __init__(self, in_gtf_fn, in_fasta_fn, genes, transcripts, gene_ids_map):
+class GeneIndex(GtfParser):  # pylint: disable=too-few-public-methods
+    """Old-style gene index, kept only for unpickling backward compatibility."""
+
+    def __init__(  # noqa: ANN204
+        self,
+        in_gtf_fn,  # noqa: ANN001
+        in_fasta_fn,  # noqa: ANN001
+        genes,  # noqa: ANN001
+        transcripts,  # noqa: ANN001
+        gene_ids_map,  # noqa: ANN001
+    ):
         """Constructor.
 
         This should not be called directly!! Use NewGeneIndex for new usages.
@@ -598,7 +627,9 @@ class GeneIndex(GtfParser):
 
 
 class NewGeneIndex(NewGtfParser):
-    def __init__(
+    """Index of genes and transcripts built from a GTF and FASTA reference."""
+
+    def __init__(  # noqa: ANN204
         self,
         in_gtf_fn: os.PathLike | str | bytes | None = None,
         in_fasta_fn: os.PathLike | str | bytes | None = None,
@@ -623,7 +654,7 @@ class NewGeneIndex(NewGtfParser):
         # super(NewGeneIndex, self).__init__()
 
     @staticmethod
-    def load_from_reference(reference_path: str | bytes):
+    def load_from_reference(reference_path: str | bytes):  # noqa: ANN205
         """Load the GeneIndex directly from the reference path.
 
         Directly parses the GTF and FASTA files using helper Rust tool.
@@ -633,7 +664,7 @@ class NewGeneIndex(NewGtfParser):
 
         cmd = [_GTF_TO_GENE_INDEX, ensure_binary(reference_path), gene_index_fn]
         try:
-            subprocess.check_output(cmd, stderr=subprocess.STDOUT)
+            subprocess.check_output(cmd, stderr=subprocess.STDOUT)  # noqa: S603
         except subprocess.CalledProcessError as exc:
             raise RuntimeError("couldn't load reference info: " + ensure_str(exc.output)) from exc
 
@@ -664,10 +695,7 @@ class NewGeneIndex(NewGtfParser):
             )
 
         def conv_interval(obj: dict[str, str | int | None]) -> Interval:
-            if obj["strand"]:
-                s = str(obj["strand"])
-            else:
-                s = None
+            s = str(obj["strand"]) if obj["strand"] else None
             return Interval(str(obj["chrom"]).encode(), obj["start"], obj["end"], obj["length"], s)
 
         def conv_transcript(obj: dict[str, Any]) -> Transcript:
@@ -697,19 +725,22 @@ class NewGeneIndex(NewGtfParser):
         s.gene_ids_map = {gene.id: i for i, gene in enumerate(s.genes)}
         return s
 
-    def get_transcript_length(self, transcript: str):
+    def get_transcript_length(self, transcript: str):  # noqa: ANN201
+        """Return the length of `transcript`, or None if it is not in the index."""
         assert isinstance(transcript, str)
         if transcript in self.transcripts:
             return self.transcripts[transcript].length
         return None
 
-    def get_transcript_gc_content(self, transcript: str):
+    def get_transcript_gc_content(self, transcript: str):  # noqa: ANN201
+        """Return the GC content of `transcript`, or None if it is not in the index."""
         assert isinstance(transcript, str)
         if transcript in self.transcripts:
             return self.transcripts[transcript].gc_content
         return None
 
-    def get_gene_from_transcript(self, transcript: str):
+    def get_gene_from_transcript(self, transcript: str):  # noqa: ANN201
+        """Return the `Gene` for `transcript`, or None if it is not in the index."""
         assert isinstance(transcript, str)
         if transcript in self.transcripts:
             return self.transcripts[transcript].gene
@@ -722,7 +753,7 @@ class NewGeneIndex(NewGtfParser):
             return self.gene_ids_map[gene_id]
         return None
 
-    def get_genes(self):
+    def get_genes(self):  # noqa: ANN201
         return self.genes
 
     def get_gene(self, gene_id: bytes) -> Gene | None:
@@ -734,16 +765,16 @@ class NewGeneIndex(NewGtfParser):
     def get_gene_lengths(self) -> list[int]:
         return [gene.length for gene in self.genes]
 
-    def get_gene_gc_contents(self):
+    def get_gene_gc_contents(self):  # noqa: ANN201
         return [gene.gc_content for gene in self.genes]
 
-    def get_gene_names(self):
+    def get_gene_names(self):  # noqa: ANN201
         return [x.name for x in self.genes]
 
-    def get_gene_ids(self):
+    def get_gene_ids(self):  # noqa: ANN201
         return [x.id for x in self.genes]
 
-    def subset_index(self, target_genes):
+    def subset_index(self, target_genes):  # noqa: ANN001, ANN201
         """Reduce this GeneIndex to only genes in the set target_genes."""
         self.genes = [g for g in self.genes if g.id in target_genes]
         txs = {tx_id: tx for tx_id, tx in self.transcripts.items() if tx.gene.id in target_genes}

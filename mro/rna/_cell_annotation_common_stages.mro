@@ -22,7 +22,7 @@ struct CellTypeResults(
 stage CELL_ANNOTATION_PREFLIGHT(
     in  bool   is_cr_annotate,
     in  bool   is_multi,
-    in  string tenx_cloud_token_path,
+    in  path   tenx_cloud_token_path,
     in  string cell_annotation_model,
     in  path   reference_path,
     in  string cas_track_name,
@@ -31,7 +31,6 @@ stage CELL_ANNOTATION_PREFLIGHT(
     in  cloupe cr_annotate_sample_cloupe,
     src py     "stages/cas_cell_typing/cell_annotation_preflight",
 ) using (
-    mem_gb   = 8,
     volatile = strict,
 )
 
@@ -40,7 +39,7 @@ stage CALL_CLOUD_CELL_TYPES(
     in  string          sample_desc,
     in  h5              filtered_matrix,
     in  string          cell_annotation_model,
-    in  file            tenx_cloud_token_path,
+    in  path            tenx_cloud_token_path,
     in  string          pipestance_type,
     in  bool            override_num_bc_limit,
     in  bool            is_pd,
@@ -52,6 +51,7 @@ stage CALL_CLOUD_CELL_TYPES(
     src py              "stages/cas_cell_typing/call_cloud_cell_types",
 ) split (
 ) using (
+    volatile = strict,
 )
 
 stage CALL_AZIMUTH_CELL_TYPES(
@@ -59,7 +59,7 @@ stage CALL_AZIMUTH_CELL_TYPES(
     in  string          sample_desc,
     in  h5              filtered_matrix,
     in  string          cell_annotation_model,
-    in  file            tenx_cloud_token_path,
+    in  path            tenx_cloud_token_path,
     in  string          pipestance_type,
     in  bool            override_num_bc_limit,
     in  bool            is_pd,
@@ -74,14 +74,33 @@ stage CALL_AZIMUTH_CELL_TYPES(
     in  int             chunk_ind_end,
     out csv             cell_types_csv,
 ) using (
+    mem_gb   = 2,
     volatile = strict,
 )
 
 stage CELL_TYPING_DEMULTIPLEXER(
     in  string model_family,
+    in  string cell_annotation_model,
+    in  h5     filtered_matrix,
+    in  bool   is_pd,
     out bool   disable_cloud_cell_types,
     out bool   disable_azimuth_cell_types,
     src py     "stages/cas_cell_typing/cell_typing_demultiplexer",
+) using (
+    volatile = strict,
+)
+
+stage SELECT_CELL_TYPING_MODEL_FAMILIES(
+    in  string[]    model_families,
+    in  string      cell_annotation_model,
+    in  h5          filtered_matrix,
+    in  bool        is_pd,
+    out string[]    enabled_model_families,
+    out map<string> enabled_model_family_map,
+    out bool        no_enabled_model_families,
+    src py          "stages/cas_cell_typing/select_cell_typing_model_families",
+) using (
+    volatile = strict,
 )
 
 stage CREATE_META_CELLS(
@@ -123,6 +142,8 @@ stage CELL_TYPING_MULTIPLEXER(
     out bool            disable_summarize,
     out json            summary,
     src py              "stages/cas_cell_typing/cell_typing_multiplexer",
+) using (
+    volatile = strict,
 )
 
 pipeline CALL_CELL_TYPES(
@@ -131,7 +152,7 @@ pipeline CALL_CELL_TYPES(
     in  string          model_family,
     in  h5              filtered_matrix,
     in  string          cell_annotation_model,
-    in  file            tenx_cloud_token_path,
+    in  path            tenx_cloud_token_path,
     in  string          pipestance_type,
     in  bool            override_num_bc_limit,
     in  bool            is_pd,
@@ -143,7 +164,10 @@ pipeline CALL_CELL_TYPES(
 )
 {
     call CELL_TYPING_DEMULTIPLEXER(
-        model_family = self.model_family,
+        model_family          = self.model_family,
+        cell_annotation_model = self.cell_annotation_model,
+        filtered_matrix       = self.filtered_matrix,
+        is_pd                 = self.is_pd,
     )
 
     call CALL_CLOUD_CELL_TYPES(
@@ -183,6 +207,8 @@ stage VALIDATE_SEGMENTATION_DIRECTORY(
     out ValidateSegmentationOutputs validate_segmentation_outputs,
     out bool                        disable_segmentation_spatial_plot,
     src py                          "stages/cas_cell_typing/validate_segmentation_directory",
+) using (
+    volatile = strict,
 )
 
 stage STRUCTIFY_WEBSUMMARY_INPUTS(
@@ -190,4 +216,6 @@ stage STRUCTIFY_WEBSUMMARY_INPUTS(
     in  map<json>                cell_type_spatial_plot,
     out WebSummaryCellTypeInputs websummary_inputs_with_spatial_charts,
     src py                       "stages/cas_cell_typing/structify_websummary_inputs",
+) using (
+    volatile = strict,
 )

@@ -1,16 +1,16 @@
 //! Martian stage GENERATE_CAS_WEBSUMMARY
 //! Dump vega plots into cell annotation websummary
-#![deny(missing_docs)]
+
 use crate::HtmlFile;
 use crate::cell_annotation_ws_parameters::{
     CellAnnotationMetrics, CellTypeWebSummaryBundle, CellTypeWebSummaryBundleValue,
-    WebSummaryCellTypeInputs, generate_cas_bc_mismatch_alert, generate_cas_de_warn_alert,
-    generate_cas_failure_alert, generate_cell_type_barcharts_from_json,
+    WebSummaryCellTypeInputs, generate_annotate_deprecation_alert, generate_cas_bc_mismatch_alert,
+    generate_cas_de_warn_alert, generate_cas_failure_alert, generate_cell_type_barcharts_from_json,
     generate_cell_type_diffexp_from_json, generate_cell_type_metrics,
     generate_cell_type_umap_plot_from_json, generate_cell_type_violin_plot_from_json,
 };
 use anyhow::{Ok, Result, bail};
-use cr_types::constants::{COMMAND_LINE_ENV_DEFAULT_VALUE, COMMAND_LINE_ENV_VARIABLE_NAME};
+use cr_types::{COMMAND_LINE_ENV_DEFAULT_VALUE, COMMAND_LINE_ENV_VARIABLE_NAME};
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
@@ -56,11 +56,33 @@ pub struct WebSummaryContent {
     command_line_card: Option<Card<CommandLine>>,
 }
 
+const CELLRANGER_ANNOTATE_PIPESTANCE_TYPE: &str = "CELLRANGER_ANNOTATE_CS";
+const SPACERANGER_ANNOTATE_PIPESTANCE_TYPE: &str = "SPACERANGER_ANNOTATE_CS";
+
+/// The deprecated annotate commands, by the pipestance type they run this stage with.
+const DEPRECATED_ANNOTATE_COMMANDS: [(&str, &str); 2] = [
+    (CELLRANGER_ANNOTATE_PIPESTANCE_TYPE, "cellranger annotate"),
+    (SPACERANGER_ANNOTATE_PIPESTANCE_TYPE, "spaceranger annotate"),
+];
+
+/// Add the deprecation banner to `alerts` if this web summary is for a deprecated annotate command.
+fn with_deprecation_alert(alerts: Option<Vec<Alert>>, pipestance_type: &str) -> Option<Vec<Alert>> {
+    let Some((_, command)) = DEPRECATED_ANNOTATE_COMMANDS
+        .iter()
+        .find(|(ps_type, _)| pipestance_type.contains(ps_type))
+    else {
+        return alerts;
+    };
+    let mut alerts = alerts.unwrap_or_default();
+    alerts.insert(0, generate_annotate_deprecation_alert(command));
+    Some(alerts)
+}
+
 pub const NO_ANNOTATE_WS_PIPESTANCE_TYPES: [&str; 4] = [
     "SC_MULTI_CORE_SAMPLE",
     "SPATIAL_RNA_COUNTER_HD_SEGMENTATION",
-    "CELLRANGER_ANNOTATE_CS",
-    "SPACERANGER_ANNOTATE_CS",
+    CELLRANGER_ANNOTATE_PIPESTANCE_TYPE,
+    SPACERANGER_ANNOTATE_PIPESTANCE_TYPE,
 ];
 
 impl WebSummaryContent {
@@ -227,7 +249,7 @@ fn process_websummary_bundles(
 /// Martian stage GENERATE_CAS_WEBSUMMARY
 pub struct GenerateCasWebsummary;
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for GenerateCasWebsummary {
     type StageInputs = GenerateCasWebsummaryStageInputs;
     type StageOutputs = GenerateCasWebsummaryStageOutputs;
@@ -329,6 +351,7 @@ impl MartianMain for GenerateCasWebsummary {
                     }
                     _ => None,
                 };
+                let final_alerts = with_deprecation_alert(final_alerts, &pipestance_type);
 
                 let html = SinglePageHtml::new(nav_bar, websummary_content, final_alerts);
                 html.generate_html_file_with_build_files(&summary_html, build_files()?)?;
@@ -344,5 +367,49 @@ impl MartianMain for GenerateCasWebsummary {
             summary: summary_output,
             cell_type_websummary_bundle_value: output_bundle,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titles(alerts: Option<Vec<Alert>>) -> Vec<String> {
+        alerts
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| a.title)
+            .collect()
+    }
+
+    #[test]
+    fn deprecation_alert_is_first_for_deprecated_annotate_commands() {
+        for (pipestance_type, title) in [
+            (
+                "CELLRANGER_ANNOTATE_CS",
+                "cellranger annotate is deprecated",
+            ),
+            (
+                "SPACERANGER_ANNOTATE_CS",
+                "spaceranger annotate is deprecated",
+            ),
+        ] {
+            let existing = vec![generate_cas_de_warn_alert()];
+            assert_eq!(
+                titles(with_deprecation_alert(Some(existing), pipestance_type)),
+                [title, "Cell type differential expression not run"]
+            );
+            assert_eq!(
+                titles(with_deprecation_alert(None, pipestance_type)),
+                [title]
+            );
+        }
+    }
+
+    #[test]
+    fn no_deprecation_alert_for_other_pipestance_types() {
+        for pipestance_type in ["SC_MULTI_CS", "SC_MULTI_CORE_SAMPLE", ""] {
+            assert!(with_deprecation_alert(None, pipestance_type).is_none());
+        }
     }
 }

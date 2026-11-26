@@ -1,13 +1,13 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2023 10X Genomics, Inc. All rights reserved.
 #
 """Cell Typing utility functions."""
+
 import json
 import os
 import pathlib
 
 import cellranger.matrix as cr_matrix
+import cellranger.universal_io as universal_io
 from cellranger.rna.library import GENE_EXPRESSION_LIBRARY_TYPE
 
 ALLOWED_GENOMES = ["GRCh38", "hg19", "mm10", "GRCm39"]
@@ -24,7 +24,7 @@ CELL_ANNOTATION_REQUIRES_JSON_RESULTS = "results:json"
 CELL_ANNOTATION_REQUIRES_QUALITY_SCORES = "qscores"
 
 
-class MisformedToken(Exception):
+class MisformedToken(Exception):  # noqa: N818
     """Raise an error if a misformed token found."""
 
 
@@ -39,7 +39,7 @@ def check_h5_type(filtered_matrix_path: str) -> str:
     """
     matrix_type = pathlib.Path(filtered_matrix_path).suffix
     if matrix_type not in [".h5", ".h5ad"]:
-        raise ValueError(f"Unsupported matrix type: {matrix_type}")
+        raise ValueError(f"Unsupported matrix type: {matrix_type}")  # noqa: TRY003
     return matrix_type.replace(".", "")
 
 
@@ -66,31 +66,35 @@ def check_valid_genome_and_library(matrix: str) -> tuple[bool, bool, str | None]
     )
 
 
-def read_cli_token(path) -> tuple[str | None, str | None]:
+def read_cli_token(path: str) -> tuple[str | None, str | None]:
     """Returns the server URL and CLI token at the specified path."""
     url = os.environ.get("TENX_CLOUD_URL", "https://cloud.10xgenomics.com")
     try:
-        with open(path) as infile:
+        with universal_io.open(path, "r") as infile:
             cli_token = infile.read()
             cli_token = cli_token.strip()
-        return url, cli_token
-    except Exception as err:  # pylint: disable=broad-except
+        return url, cli_token  # noqa: TRY300
+    except Exception as err:
         # could not read the token
         print(f"Error decoding CLI token at {path}.\n error seen {err}")
-        raise MisformedToken(f"Error while reading the CLI token at {path}.\n") from err
+        raise MisformedToken(  # noqa: TRY003
+            f"Error while reading the CLI token at {path}.\n"
+        ) from err
 
 
-def read_full_token(path) -> tuple[str | None, dict | None]:
+def read_full_token(path: str) -> tuple[str | None, dict | None]:
     """Returns the server URL and token info contained in the full token JSON at the specified path.
 
     If the token at the specified path isn't JSON, return None.
     """
     try:
-        with open(path) as infile:
+        with universal_io.open(path, "r") as infile:
             token_info: dict = json.load(infile)
             # should only be one key -- the server url
             url = next(iter(token_info.keys()))
             return url, token_info[url]
     except json.JSONDecodeError as err:
         print(f"Error decoding full token JSON at {path}.\n error seen {err}")
-        raise MisformedToken(f"Error decoding full token JSON at {path}.\n") from err
+        raise MisformedToken(  # noqa: TRY003
+            f"Error decoding full token JSON at {path}.\n"
+        ) from err

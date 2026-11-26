@@ -1,4 +1,5 @@
-#![expect(missing_docs)]
+//! A vector that spills to disk when it exceeds a threshold.
+
 use crate::in_flight::TryIntoIterator;
 use anyhow::Result;
 use martian_filetypes::{LazyFileTypeIO, LazyWrite};
@@ -9,6 +10,7 @@ enum SpillableStorage<M, D> {
     MemAndDisk(M, D),
 }
 
+/// A vector that spills to disk when a memory threshold is exceeded.
 pub struct SpillVec<T, F>
 where
     F: LazyFileTypeIO<T>,
@@ -23,6 +25,7 @@ impl<T, F> SpillVec<T, F>
 where
     F: LazyFileTypeIO<T>,
 {
+    /// Create a new spill vector with a maximum in-memory capacity.
     pub fn new(max_items: usize, spill_file: F) -> Self {
         let buffer = Vec::with_capacity(16);
         SpillVec {
@@ -33,10 +36,12 @@ where
         }
     }
 
+    /// Push an item into the vector.
     pub fn push(&mut self, item: T) -> Result<()> {
         self.push_weighted(item, 1)
     }
 
+    /// Push an item with a specified weight contribution to the count.
     pub fn push_weighted(&mut self, item: T, weight: usize) -> Result<()> {
         assert!(weight > 0);
         self.num_items += weight;
@@ -60,6 +65,7 @@ where
         Ok(())
     }
 
+    /// Consume the spill vector and return an iterator over all items.
     pub fn iter(self) -> Result<SpillVecReader<T, F>> {
         match self.storage.unwrap() {
             SpillableStorage::MemOnly(buffer) => Ok(SpillVecReader {
@@ -97,6 +103,7 @@ impl<T, F: LazyFileTypeIO<T>> TryIntoIterator for SpillVec<T, F> {
     }
 }
 
+/// Iterator over items in a SpillVec.
 pub struct SpillVecReader<T, F>
 where
     F: LazyFileTypeIO<T>,

@@ -1,5 +1,4 @@
 //! cr_lib
-#![deny(missing_docs)]
 
 use anyhow::{Context, Result, bail};
 use cr_lib::{load_dist, write_web_summary_html};
@@ -44,8 +43,11 @@ fn main() -> Result<()> {
 
     let (stage_registry, mro_registry) = martian_stages![
         AlignAndCount,
+        AlignFirstProcessReads,
+        CountUmisByBarcode,
         BarcodeCorrection,
         BuildPerSampleVdjWsContents,
+        CalculateMatrixMetrics,
         CallTagsGenetic,
         CallTagsReadLevel,
         CheckBarcodesCompatibility,
@@ -55,6 +57,7 @@ fn main() -> Result<()> {
         CollateProbeMetrics,
         CombineChemistryDefs,
         ComputeAntigenVdjMetrics,
+        ComputeIngestGuards,
         ComputeSubseqMetrics,
         CopyChemistrySpec,
         CountAlleles,
@@ -76,17 +79,27 @@ fn main() -> Result<()> {
         MergeVdjCellBarcodes,
         MultiPreflight,
         MultiSetupChunks,
+        MultiWritePerSampleMatrices,
         ParseMultiConfig,
+        PickBamOutputs,
         PickBeamAnalyzer,
+        PickReadAlignerOutputs,
+        PickSampleValue,
+        RecompressBam,
+        RescueShuntedReads,
         RustBridge,
+        SanitizeVdjAnalyzer,
         SetupReferenceInfo,
         SetupVDJDemux,
         SetupVdjAnalysis,
         SplitPerturbationMatrix,
+        StructifyPerSampleMatrices,
+        StructifyPerSampleProbeFiles,
         SummarizeMatrixDims,
         WriteBarcodeIndex,
         WriteBarcodeSummary,
         WriteCrisprOnlyMatrix,
+        WriteFilteredMatrix,
         WriteGeneIndex,
         WriteH5Matrix,
         WriteMatrixMarket,
@@ -94,6 +107,8 @@ fn main() -> Result<()> {
         WriteMoleculeInfo,
         WriteMultiWebSummary,
         WritePosBam,
+        WriteProbeBcMatrix,
+        WriteUnsortedBam,
     ];
 
     if args.cmd_martian {

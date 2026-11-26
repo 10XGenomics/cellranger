@@ -1,13 +1,11 @@
-#![deny(missing_docs)]
 use super::chemistry_filter::{ChemistryFilter, DetectChemistryUnit};
 use super::errors::DetectChemistryErrors;
 use crate::detect_chemistry::chemistry_filter::DetectChemistryCandidates;
 use anyhow::Result;
-use cr_types::LibraryType;
-use cr_types::chemistry::{ChemistryDef, ChemistryName};
-use cr_types::reference::feature_reference::{FeatureConfig, FeatureReferenceFile, FeatureType};
-use fastq_set::WhichRead;
-use fastq_set::read_pair::ReadPair;
+use cr_types::{
+    ChemistryDef, ChemistryName, FeatureConfig, FeatureReferencePath, FeatureType, LibraryType,
+};
+use fastq_set::{ReadPair, WhichRead};
 use metric::{Histogram, SimpleHistogram, TxHashMap};
 use std::fmt;
 
@@ -97,7 +95,7 @@ impl ChemistryFilter for LengthFilter {
 impl LengthFilter {
     pub(crate) fn new(
         library_type: LibraryType,
-        feature_ref: Option<&FeatureReferenceFile>,
+        feature_ref: Option<&FeatureReferencePath>,
         feature_config: Option<&FeatureConfig>,
     ) -> Result<Self> {
         let min_feature_read_lengths = if let Some(ref_path) = feature_ref {
@@ -111,7 +109,6 @@ impl LengthFilter {
         })
     }
 
-    #[allow(clippy::type_complexity)]
     pub(crate) fn process_reads(
         &self,
         possible_chems: &DetectChemistryCandidates,

@@ -1,8 +1,10 @@
 @include "cell_annotation_service.mro"
+@include "_basic_sc_rna_counter.mro"
 @include "_common_stages.mro"
 @include "_cr_lib_stages.mro"
 @include "_cr_vdj_stages.mro"
 @include "_sc_multi_defs.mro"
+@include "_sc_rna_analyzer_stages.mro"
 
 struct VdjWebSummaryInputs(
     json      metrics_summary,
@@ -17,10 +19,12 @@ struct VdjWebSummaryInputs(
 pipeline SC_MULTI_CORE(
     in  CommonInputs             common_input,
     in  CountInputs              count_input,
+    in  string                   aligner,
     in  CellCalling              count_cell_calling_config,
     in  VdjInputs[]              vdj_inputs,
     in  VdjGenInputs             vdj_gen_inputs,
     in  BasicPipelineConfig      basic_config,
+    in  StaticPipelineConfig     static_config,
     in  csv                      multi_config,
     in  bool                     is_pd,
     # We would ultimately want to consolidate or get rid of the
@@ -34,6 +38,8 @@ pipeline SC_MULTI_CORE(
     out FullPipelineConfig       full_config,
     out SPLIT_VDJ_INPUTS         split_vdj,
     out MULTI_GEM_WELL_PROCESSOR multi_gw,
+    out h5                       raw_matrix_h5,
+    out h5                       filtered_matrix_h5,
     out MULTI_REPORTER           multi_reporter,
     out COUNT_ANALYZER           count_analyzer,
     out DETECT_CHEMISTRY         detect_count_chem,
@@ -62,7 +68,6 @@ pipeline SC_MULTI_CORE(
     # the GEX and VDJ libraries
     call MULTI_CHEMISTRY_DETECTOR(
         count_inputs        = {
-            aligner:                     self.count_input.aligner,
             check_library_compatibility: self.count_input.check_library_compatibility,
             chemistry_specs:             self.count_input.chemistry_specs,
             custom_chemistry_defs:       self.count_input.custom_chemistry_defs,
@@ -73,9 +78,11 @@ pipeline SC_MULTI_CORE(
             sample_def:                  self.count_input.sample_def,
             target_set:                  self.count_input.target_set,
         },
+        aligner             = self.aligner,
         vdj_inputs          = self.vdj_inputs,
         vdj_gen_inputs      = self.vdj_gen_inputs,
         basic_config        = self.basic_config,
+        static_config       = self.static_config,
         count_allowed_chems = self.count_allowed_chems,
         multi_config        = self.multi_config,
         is_multi            = self.is_multi,
@@ -94,11 +101,12 @@ pipeline SC_MULTI_CORE(
     )
 
     call SPLIT_VDJ_INPUTS(
-        vdj_inputs         = self.vdj_inputs,
-        vdj_chemistry_defs = MULTI_CHEMISTRY_DETECTOR.detect_vdj_chem.chemistry_def,
-        vdj_receptors      = MULTI_CHEMISTRY_DETECTOR.detect_vdj_chem.receptor,
+        vdj_inputs                    = self.vdj_inputs,
+        vdj_chemistry_defs            = MULTI_CHEMISTRY_DETECTOR.detect_vdj_chem.chemistry_def,
+        vdj_receptors                 = MULTI_CHEMISTRY_DETECTOR.detect_vdj_chem.receptor,
+        vdj_config_declared_platforms = MULTI_CHEMISTRY_DETECTOR.detect_vdj_chem.config_declared_platform,
     ) using (
-        disabled = self.basic_config.disable_vdj,
+        disabled = self.static_config.disable_vdj,
     )
 
     call MAKE_FULL_CONFIG(
@@ -106,6 +114,7 @@ pipeline SC_MULTI_CORE(
         vdj_t_gd_input     = SPLIT_VDJ_INPUTS.vdj_t_gd_input,
         vdj_b_input        = SPLIT_VDJ_INPUTS.vdj_b_input,
         basic_config       = self.basic_config,
+        static_config      = self.static_config,
         vdj_reference_path = self.vdj_gen_inputs.vdj_reference_path,
     )
 
@@ -116,43 +125,76 @@ pipeline SC_MULTI_CORE(
         count_chem                = MULTI_CHEMISTRY_DETECTOR.detect_count_chem,
         vdj_t_chem_def            = SPLIT_VDJ_INPUTS.vdj_t_chemistry_def,
         vdj_t_receptor            = SPLIT_VDJ_INPUTS.vdj_t_receptor,
+        vdj_t_config_declared_platform = SPLIT_VDJ_INPUTS.vdj_t_config_declared_platform,
         vdj_t_inputs              = SPLIT_VDJ_INPUTS.vdj_t_input,
         vdj_t_gd_chem_def         = SPLIT_VDJ_INPUTS.vdj_t_gd_chemistry_def,
         vdj_t_gd_receptor         = SPLIT_VDJ_INPUTS.vdj_t_gd_receptor,
+        vdj_t_gd_config_declared_platform = SPLIT_VDJ_INPUTS.vdj_t_gd_config_declared_platform,
         vdj_t_gd_inputs           = SPLIT_VDJ_INPUTS.vdj_t_gd_input,
         vdj_b_chem_def            = SPLIT_VDJ_INPUTS.vdj_b_chemistry_def,
         vdj_b_receptor            = SPLIT_VDJ_INPUTS.vdj_b_receptor,
+        vdj_b_config_declared_platform = SPLIT_VDJ_INPUTS.vdj_b_config_declared_platform,
         vdj_b_inputs              = SPLIT_VDJ_INPUTS.vdj_b_input,
         vdj_gen_inputs            = self.vdj_gen_inputs,
         is_pd                     = self.is_pd,
         config                    = MAKE_FULL_CONFIG.config,
+        static_config             = self.static_config,
         multi_graph               = CREATE_MULTI_GRAPH.multi_graph,
         multi_config              = self.multi_config,
         feature_config            = self.feature_config,
+    )
+
+    call STRUCTIFY_PER_SAMPLE_MATRICES(
+        sample_matrices = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.multi_matrices,
+        multi_graph     = CREATE_MULTI_GRAPH.multi_graph,
+    )
+
+    # The probe files of the samples are kept apart from the per-sample matrices, so that the
+    # stages that read only the matrices do not wait for the demultiplexed probe barcode matrices.
+    call STRUCTIFY_PER_SAMPLE_PROBE_FILES(
+        sample_raw_probe_bc_matrices = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.sample_raw_probe_bc_matrices,
+        samples_per_probe_metrics    = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.samples_per_probe_metrics,
+        multi_graph                  = CREATE_MULTI_GRAPH.multi_graph,
+    )
+
+    # The final matrices also hold the metrics of the molecule info.
+    call ADD_H5_METRICS(
+        molecule_info   = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.molecule_info,
+        raw_matrix      = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.raw_gene_bc_matrices_h5,
+        filtered_matrix = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.filtered_gene_bc_matrices_h5,
+    ) using (
+        disabled = self.static_config.disable_count,
+    )
+
+    # The per-sample matrices of the final outputs also hold the metrics of the molecule info.
+    call ADD_H5_METRICS_TO_SAMPLE_MATRICES(
+        sample_matrices = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.multi_matrices,
+        molecule_infos  = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.multi_molecule_info,
+    ) using (
+        disabled = MAKE_FULL_CONFIG.config.disable_multi_count,
     )
 
     call STRUCTIFY_PER_SAMPLE_OUTS(
         sample_bams           = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.multi_pos_sorted_bam,
         sample_metrics        = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.multi_metrics,
         sample_molecule_infos = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.multi_molecule_info,
-        sample_matrices       = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.multi_matrices,
+        sample_matrices       = ADD_H5_METRICS_TO_SAMPLE_MATRICES.sample_matrices,
+        sample_probe_files    = STRUCTIFY_PER_SAMPLE_PROBE_FILES.sample_probe_files,
         multi_graph           = CREATE_MULTI_GRAPH.multi_graph,
         feature_reference     = self.count_input.feature_reference,
         target_panel          = MULTI_GEM_WELL_PROCESSOR.count.target_outs.target_panel,
         probe_set             = MULTI_GEM_WELL_PROCESSOR.count.target_outs.probe_set,
     )
 
-    # TODO: Can `disable_crispr` be part of the `BasicPipelineConfig`?
+    # TODO: Can `disable_crispr_secondary_analysis` be part of the `BasicPipelineConfig`?
     call DISABLE_FEATURE_STAGES(
         disable_count         = MAKE_FULL_CONFIG.config.disable_count,
         disable_multi         = MAKE_FULL_CONFIG.config.disable_multi,
         in_disable_targeted   = MULTI_GEM_WELL_PROCESSOR.count.target_outs.disable_targeted,
         is_pd                 = self.is_pd,
-        multi_graph           = CREATE_MULTI_GRAPH.multi_graph,
         no_secondary_analysis = self.count_input.no_secondary_analysis,
-        reference_info        = self.count_input.reference_info,
         sample_def            = self.count_input.sample_def,
-        sample_outs           = STRUCTIFY_PER_SAMPLE_OUTS.sample_outs,
+        static_config         = self.static_config,
     )
 
     call DISABLE_MULTI_CORE_STAGES(
@@ -162,62 +204,84 @@ pipeline SC_MULTI_CORE(
         disable_gex           = DISABLE_FEATURE_STAGES.disable_gex,
         no_secondary_analysis = self.count_input.no_secondary_analysis,
         skip_cell_annotation  = self.count_input.skip_cell_annotation,
+        static_config         = self.static_config,
     )
 
     # per-sample map call of the count analyzer for multi runs
+    # The feature analyzers are pruned before the run using static_config; the
+    # merged per-sample outputs of the pruned subpipelines are resolved when
+    # the samples are known.
     map call COUNT_ANALYZER as SAMPLE_ANALYZER(
-        filtered_matrices_h5  = split STRUCTIFY_PER_SAMPLE_OUTS.sample_outs.filtered_matrix_h5,
-        molecule_info         = split STRUCTIFY_PER_SAMPLE_OUTS.sample_outs.molecule_info,
+        filtered_matrices_h5  = split STRUCTIFY_PER_SAMPLE_MATRICES.filtered_matrix_h5,
         count_inputs          = self.count_input,
-        filtered_barcodes     = split STRUCTIFY_PER_SAMPLE_OUTS.sample_outs.filtered_barcodes,
-        aggregate_barcodes    = split STRUCTIFY_PER_SAMPLE_OUTS.sample_outs.aggregate_barcodes,
-        counter_metrics_json  = split STRUCTIFY_PER_SAMPLE_OUTS.sample_outs.metrics_summary,
-        disable_rna           = false,
+        aggregate_barcodes    = split STRUCTIFY_PER_SAMPLE_MATRICES.aggregate_barcodes,
         is_pd                 = self.is_pd,
-        disable_crispr        = DISABLE_FEATURE_STAGES.disable_crispr,
-        disable_antibody      = DISABLE_FEATURE_STAGES.disable_antibody,
-        disable_antigen       = DISABLE_FEATURE_STAGES.disable_antigen,
-        disable_targeted      = DISABLE_FEATURE_STAGES.disable_targeted,
-        feature_reference     = self.count_input.feature_reference,
+        disable_crispr_secondary_analysis = self.static_config.disable_crispr_secondary_analysis,
+        disable_antibody      = self.static_config.disable_antibody,
+        disable_antigen       = self.static_config.disable_antigen,
         multi_graph           = CREATE_MULTI_GRAPH.multi_graph,
         no_secondary_analysis = self.count_input.no_secondary_analysis,
-        parse_target_features = MULTI_GEM_WELL_PROCESSOR.count.target_outs,
         enable_tsne           = self.count_input.enable_tsne,
-        sample_id             = split STRUCTIFY_PER_SAMPLE_OUTS.sample_outs.sample,
+        sample_id             = split STRUCTIFY_PER_SAMPLE_MATRICES.sample,
     ) using (
         disabled = MAKE_FULL_CONFIG.config.disable_multi_count,
     )
 
-    # library-level count analyzer
-    # library-level rna analyzer is not run for legacy count runs
+    # per-sample gDNA metrics for multi runs
+    map call GDNA_METRICS(
+        raw_probe_bc_matrix = split STRUCTIFY_PER_SAMPLE_PROBE_FILES.sample_probe_files.raw_probe_bc_matrix,
+        probe_set           = MULTI_GEM_WELL_PROCESSOR.count.target_outs.probe_set,
+    ) using (
+        disabled = MAKE_FULL_CONFIG.config.disable_multi_count,
+    )
+
+    # Library-level species-mixing metrics. The library-level count analyzer
+    # computes them in count runs, so this call is only needed in multi runs.
+    call RUN_MULTIGENOME_ANALYSIS(
+        filtered_matrices_h5 = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.filtered_gene_bc_matrices_h5,
+    ) using (
+        disabled = MAKE_FULL_CONFIG.config.disable_multi_count,
+    )
+
+    # Library-level count analyzer. Mutually exclusive with SAMPLE_ANALYZER:
+    # this call is disabled when that map call runs, and when count is off.
     call COUNT_ANALYZER(
         filtered_matrices_h5  = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.filtered_gene_bc_matrices_h5,
-        molecule_info         = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.molecule_info,
         count_inputs          = self.count_input,
         is_pd                 = self.is_pd,
-        filtered_barcodes     = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.filtered_barcodes,
         aggregate_barcodes    = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.aggregate_barcodes,
-        counter_metrics_json  = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.summary,
-        disable_rna           = DISABLE_FEATURE_STAGES.disable_library_rna,
-        disable_crispr        = DISABLE_FEATURE_STAGES.disable_library_crispr,
-        disable_antibody      = DISABLE_FEATURE_STAGES.disable_antibody,
-        disable_antigen       = DISABLE_FEATURE_STAGES.disable_antigen,
-        disable_targeted      = DISABLE_FEATURE_STAGES.disable_targeted,
-        feature_reference     = self.count_input.feature_reference,
+        disable_crispr_secondary_analysis = self.static_config.disable_library_crispr_secondary_analysis,
+        disable_antibody      = self.static_config.disable_antibody,
+        disable_antigen       = self.static_config.disable_antigen,
         multi_graph           = null,
         no_secondary_analysis = self.count_input.no_secondary_analysis,
-        parse_target_features = MULTI_GEM_WELL_PROCESSOR.count.target_outs,
         enable_tsne           = self.count_input.enable_tsne,
         sample_id             = null,
     ) using (
-        disabled = MAKE_FULL_CONFIG.config.disable_count,
+        disabled = self.static_config.disable_library_count_analyzer,
+    )
+
+    # Library-level antibody UMI histogram and treemap. These summarize all
+    # cells in the library and do not depend on the library-level count
+    # analyzer.
+    call _ANTIBODY_ANALYZER(
+        filtered_feature_counts_matrix = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.filtered_gene_bc_matrices_h5,
+        aggregate_barcodes = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.aggregate_barcodes,
+        is_antibody        = true,
+        is_spatial         = false,
+        multi_graph        = null,
+        sample_id          = null,
+        is_visium_hd       = false,
+    ) using (
+        disabled = self.static_config.disable_antibody,
     )
 
     map call CELL_ANNOTATION_ALL_MODELS as SAMPLE_CELL_ANNOTATION_SERVICE(
-        filtered_matrix        = split STRUCTIFY_PER_SAMPLE_OUTS.sample_outs.filtered_matrix_h5,
+        filtered_matrix        = split STRUCTIFY_PER_SAMPLE_MATRICES.filtered_matrix_h5,
         analysis               = split SAMPLE_ANALYZER.common_analyzer.analysis,
+        aggregation_analysis   = null,
         sample_id              = self.common_input.sample_id,
-        sample_desc            = split STRUCTIFY_PER_SAMPLE_OUTS.sample_outs.sample,
+        sample_desc            = split STRUCTIFY_PER_SAMPLE_MATRICES.sample,
         model_families         = [
             "Azimuth",
             "10x_Cloud",
@@ -237,7 +301,7 @@ pipeline SC_MULTI_CORE(
     )
 
     map call CLOUD_CELL_ANNOTATION_VIABLE_BUT_NOT_REQUESTED as SAMPLE_CLOUD_CELL_ANNOTATION_VIABLE_BUT_NOT_REQUESTED(
-        filtered_matrix       = split STRUCTIFY_PER_SAMPLE_OUTS.sample_outs.filtered_matrix_h5,
+        filtered_matrix       = split STRUCTIFY_PER_SAMPLE_MATRICES.filtered_matrix_h5,
         skip_cell_annotation  = self.count_input.skip_cell_annotation,
         tenx_cloud_token_path = self.count_input.tenx_cloud_token_path,
     )
@@ -245,6 +309,7 @@ pipeline SC_MULTI_CORE(
     call CELL_ANNOTATION_ALL_MODELS as LIBRARY_CELL_ANNOTATION_SERVICE(
         filtered_matrix        = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.filtered_gene_bc_matrices_h5,
         analysis               = COUNT_ANALYZER.common_analyzer.analysis,
+        aggregation_analysis   = null,
         sample_id              = self.common_input.sample_id,
         sample_desc            = self.common_input.sample_desc,
         model_families         = [
@@ -262,7 +327,7 @@ pipeline SC_MULTI_CORE(
         cloupe_projection      = null,
         aggregate_and_annotate = null,
     ) using (
-        disabled = DISABLE_MULTI_CORE_STAGES.disable_library_cas_celltyping,
+        disabled = self.static_config.disable_library_cas,
     )
 
     call CLOUD_CELL_ANNOTATION_VIABLE_BUT_NOT_REQUESTED as LIBRARY_CLOUD_CELL_ANNOTATION_VIABLE_BUT_NOT_REQUESTED(
@@ -276,20 +341,25 @@ pipeline SC_MULTI_CORE(
         sample_outs                  = split STRUCTIFY_PER_SAMPLE_OUTS.sample_outs,
         count_analyzer               = split SAMPLE_ANALYZER.common_analyzer,
         crispr_analyzer              = split SAMPLE_ANALYZER.crispr_analyzer,
-        targeted_analyzer            = split SAMPLE_ANALYZER.targeted_analyzer,
-        sample_assignment_metrics    = split MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.sample_assignment_metrics,
+        gdna_summary                 = split GDNA_METRICS.gdna_summary,
+        sample_assignment_metrics    = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.sample_assignment_metrics,
         cell_annotation_loupe_inputs = split SAMPLE_CELL_ANNOTATION_SERVICE.loupe_file_inputs,
         cell_annotation_metrics      = split SAMPLE_CELL_ANNOTATION_SERVICE.cell_annotation_primary_metrics,
         cell_annotation_analysis_metrics = split SAMPLE_CELL_ANNOTATION_SERVICE.cell_annotation_analysis_metrics,
         target_panel_summary         = MULTI_GEM_WELL_PROCESSOR.count.target_outs.target_panel_summary,
         sample_id                    = self.common_input.sample_id,
         sample_desc                  = self.common_input.sample_desc,
-        config                       = MAKE_FULL_CONFIG.config,
+        static_config                = self.static_config,
         count_pipestance_type        = self.count_pipestance_type,
         cell_calling_config          = self.count_cell_calling_config,
         barcode_summary              = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.barcode_summary,
         cells_per_sample             = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.assign_tags.sample_cell_barcodes,
         cells_per_tag                = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.assign_tags.cells_per_tag,
+        is_pd                        = self.is_pd,
+        disable_targeted             = DISABLE_FEATURE_STAGES.disable_targeted,
+        gex_all_reads_subsampling    = DISABLE_FEATURE_STAGES.gex_all_reads_subsampling,
+        disable_calculate_targeted_metrics = DISABLE_FEATURE_STAGES.disable_calculate_targeted_metrics,
+        no_secondary_analysis        = self.count_input.no_secondary_analysis,
     ) using (
         disabled = MAKE_FULL_CONFIG.config.disable_multi_count,
     )
@@ -299,6 +369,7 @@ pipeline SC_MULTI_CORE(
         sample_id                    = self.common_input.sample_id,
         sample_desc                  = self.common_input.sample_desc,
         config                       = MAKE_FULL_CONFIG.config,
+        static_config                = self.static_config,
         count_pipestance_type        = self.count_pipestance_type,
         feature_reference            = self.count_input.feature_reference,
         reference_info               = self.count_input.reference_info,
@@ -307,9 +378,9 @@ pipeline SC_MULTI_CORE(
         include_introns              = self.count_input.include_introns,
         count_analyzer               = COUNT_ANALYZER.common_analyzer,
         crispr_analyzer              = COUNT_ANALYZER.crispr_analyzer,
-        antibody_analyzer            = COUNT_ANALYZER.antibody_analyzer,
+        antibody_analyzer            = _ANTIBODY_ANALYZER,
         antigen_analyzer             = COUNT_ANALYZER.antigen_analyzer,
-        targeted_analyzer            = COUNT_ANALYZER.targeted_analyzer,
+        gdna_summary                 = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.gdna_summary,
         filtered_barcodes            = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.filtered_barcodes,
         barcode_summary              = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.barcode_summary,
         assign_tags_outs             = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.assign_tags,
@@ -320,6 +391,9 @@ pipeline SC_MULTI_CORE(
         cell_type_websummary_bundle_value = LIBRARY_CELL_ANNOTATION_SERVICE.cell_type_websummary_bundle_value,
         cloud_cell_annotation_viable_but_not_requested = LIBRARY_CLOUD_CELL_ANNOTATION_VIABLE_BUT_NOT_REQUESTED.cloud_cell_annotation_viable_but_not_requested,
         skip_cell_annotation         = self.count_input.skip_cell_annotation,
+        no_secondary_analysis        = self.count_input.no_secondary_analysis,
+        multi_genome_summary         = RUN_MULTIGENOME_ANALYSIS.multi_genome_summary,
+        multi_genome_json            = RUN_MULTIGENOME_ANALYSIS.multi_genome_json,
     )
 
     call PICK_BEAM_ANALYZER(
@@ -327,13 +401,13 @@ pipeline SC_MULTI_CORE(
         vdj_t_gd = MULTI_GEM_WELL_PROCESSOR.vdj_t_gd.per_sample.beam_analyzer,
         vdj_b    = MULTI_GEM_WELL_PROCESSOR.vdj_b.per_sample.beam_analyzer,
     ) using (
-        disabled = self.basic_config.disable_vdj,
+        disabled = self.static_config.disable_vdj,
     )
 
     call COPY_VDJ_REFERENCE(
         vdj_reference_path = self.vdj_gen_inputs.vdj_reference_path,
     ) using (
-        disabled = self.basic_config.disable_vdj,
+        disabled = self.static_config.disable_vdj,
     )
 
     call MERGE_VDJ_CELL_BARCODES(
@@ -351,27 +425,11 @@ pipeline SC_MULTI_CORE(
         disabled = MAKE_FULL_CONFIG.config.count_is_enabled,
     )
 
-    call SANITIZE_MAP_CALLS(
-        multi_graph                  = CREATE_MULTI_GRAPH.multi_graph,
-        in_crispr_analysis           = null,
-        in_rna_analysis              = null,
-        in_cloupe_file               = null,
-        in_metrics_summary           = SAMPLE_REPORTER.metrics_summary,
-        in_sample_projection_plots   = SAMPLE_REPORTER.sample_projection_plots,
-        in_sample_barcode_rank_plots = SAMPLE_REPORTER.sample_library_to_barcode_rank,
-        in_sample_treemap_plots      = SAMPLE_REPORTER.sample_treemap_plots,
-        in_vdj_t_analyzer            = null,
-        in_vdj_t_gd_analyzer         = null,
-        in_vdj_b_analyzer            = null,
-    ) using (
-        disabled = MAKE_FULL_CONFIG.config.disable_multi,
-    )
-
     call WRITE_MULTI_WEB_SUMMARY(
         vdj_t_contents               = MULTI_GEM_WELL_PROCESSOR.vdj_t.vdj_ws_contents,
         vdj_t_gd_contents            = MULTI_GEM_WELL_PROCESSOR.vdj_t_gd.vdj_ws_contents,
         vdj_b_contents               = MULTI_GEM_WELL_PROCESSOR.vdj_b.vdj_ws_contents,
-        per_sample_metrics           = SANITIZE_MAP_CALLS.metrics_summary,
+        per_sample_metrics           = SAMPLE_REPORTER.metrics_summary,
         library_metrics              = MULTI_REPORTER.count_summary.metrics_summary_json,
         multi_config                 = self.multi_config,
         multi_graph                  = CREATE_MULTI_GRAPH.multi_graph,
@@ -380,9 +438,9 @@ pipeline SC_MULTI_CORE(
         count_cell_calling_config    = self.count_cell_calling_config,
         sequencing_metrics           = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.sequencing_metrics,
         tag_contaminant_info         = MULTI_GEM_WELL_PROCESSOR.count.basic_counter_outs.assign_tags.tag_contaminant_info,
-        sample_projection_plots      = SANITIZE_MAP_CALLS.sample_projection_plots,
-        sample_barcode_rank_plots    = SANITIZE_MAP_CALLS.sample_barcode_rank_plots,
-        sample_treemap_plots         = SANITIZE_MAP_CALLS.sample_treemap_plots,
+        sample_projection_plots      = SAMPLE_REPORTER.sample_projection_plots,
+        sample_barcode_rank_plots    = SAMPLE_REPORTER.sample_library_to_barcode_rank,
+        sample_treemap_plots         = SAMPLE_REPORTER.sample_treemap_plots,
         barcode_rank_plots           = MULTI_REPORTER.barcode_rank_plots,
         antibody_histograms          = MULTI_REPORTER.antibody_histograms,
         cell_type_websummary_bundles = SAMPLE_CELL_ANNOTATION_SERVICE.websummary_inputs,
@@ -397,7 +455,7 @@ pipeline SC_MULTI_CORE(
         feature_config               = self.feature_config,
         chemistry_defs               = MULTI_CHEMISTRY_DETECTOR.detect_count_chem.chemistry_defs,
         detected_probe_barcode_pairing = MULTI_CHEMISTRY_DETECTOR.detect_count_chem.detected_probe_barcode_pairing,
-        sample_filtered_barcodes     = STRUCTIFY_PER_SAMPLE_OUTS.sample_outs.filtered_barcodes,
+        sample_filtered_barcodes     = STRUCTIFY_PER_SAMPLE_MATRICES.filtered_barcodes,
         no_preflight                 = self.no_preflight,
     ) using (
         disabled = MAKE_FULL_CONFIG.config.disable_multi,
@@ -407,6 +465,7 @@ pipeline SC_MULTI_CORE(
         summaries = [
             MULTI_CHEMISTRY_DETECTOR.summary,
             MULTI_REPORTER.count_summary.metrics_summary_json,
+            MULTI_REPORTER.barcode_rank_metrics,
             VDJ_COMPUTE_SUBSEQ_METRICS.summary,
         ],
     )
@@ -422,6 +481,8 @@ pipeline SC_MULTI_CORE(
         metrics_summary_json = MERGE_METRICS.summary,
         multi_graph          = CREATE_MULTI_GRAPH.multi_graph,
         multi_gw             = MULTI_GEM_WELL_PROCESSOR,
+        raw_matrix_h5        = ADD_H5_METRICS.raw_matrix,
+        filtered_matrix_h5   = ADD_H5_METRICS.filtered_matrix,
         multi_metrics_csvs   = WRITE_MULTI_WEB_SUMMARY.metrics_summary_csv,
         multi_reporter       = MULTI_REPORTER,
         multi_web_summaries  = WRITE_MULTI_WEB_SUMMARY.web_summary,
@@ -441,10 +502,11 @@ pipeline SC_MULTI_CORE(
 
     retain (
         MERGE_METRICS.summary,
+        SAMPLE_REPORTER.metrics_summary,
     )
 }
 
-pipeline BUILD_VDJ_OUTPUTS_CS(
+pipeline _BUILD_VDJ_OUTPUTS_CS(
     in  SC_VDJ_CONTIG_ASSEMBLER vdj_t_assembler,
     in  VDJ_ANALYZER            vdj_t_analyzer,
     in  SC_VDJ_CONTIG_ASSEMBLER vdj_t_gd_assembler,

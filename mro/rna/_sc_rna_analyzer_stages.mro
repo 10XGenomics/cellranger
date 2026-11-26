@@ -16,7 +16,6 @@ struct PcaOutputs(
 
 stage ANALYZER_PREFLIGHT(
     in  bool   no_secondary_analysis,
-    in  h5     molecule_info,
     in  h5     filtered_matrices_h5,
     in  csv    use_genes,
     in  csv    exclude_genes,
@@ -56,6 +55,7 @@ stage ANALYZER_PREFLIGHT(
     out bool   skip_multigenome_analysis,
     src py     "stages/analyzer/analyzer_preflight",
 ) using (
+    mem_gb   = 2,
     volatile = strict,
 )
 
@@ -93,11 +93,11 @@ stage PREPROCESS_MATRIX(
     in  bool skip_multigenome_analysis,
     in  bool enable_tsne,
     in  bool is_standalone_pca_ppln,
+    in  bool write_cloupe_matrix,
     out bool skip_antibody_analysis,
     out bool skip_antigen_analysis,
     out h5   cloupe_matrix_h5,
     out h5   preprocessed_matrix_h5,
-    out bool is_multi_genome,
     out bool skip,
     out bool skip_tsne,
     out bool is_antibody_only,
@@ -113,26 +113,10 @@ stage PREPROCESS_MATRIX(
 
 stage RUN_MULTIGENOME_ANALYSIS(
     in  h5   filtered_matrices_h5,
-    in  bool is_multi_genome,
     out path multi_genome_csv,
     out path multi_genome_json,
     out json multi_genome_summary,
     src py   "stages/analyzer/run_multigenome_analysis",
-) split (
-) using (
-    volatile = strict,
-)
-
-stage RUN_PCA(
-    in  h5   matrix_h5,
-    in  int  random_seed,
-    in  int  num_pca_bcs,
-    in  int  num_pca_genes,
-    in  int  num_principal_comps,
-    in  bool is_antibody_only,
-    out h5   pca_h5,
-    out path pca_csv,
-    src py   "stages/analyzer/run_pca",
 ) split (
 ) using (
     volatile = strict,
@@ -167,7 +151,6 @@ stage SUMMARIZE_ANALYSIS(
     in  json  multi_genome_summary,
     in  path  multi_genome_csv,
     in  path  multi_genome_json,
-    in  bool  is_multi_genome,
     in  bool  chemistry_batch_correction,
     in  float batch_score_before_correction,
     in  float batch_score_after_correction,
@@ -255,6 +238,5 @@ stage CORRECT_CHEMISTRY_BATCH(
     in  pickle          barcode_reorder_index,
     out binary          batch_nearest_neighbor,
 ) using (
-    mem_gb   = 4,
     volatile = strict,
 )

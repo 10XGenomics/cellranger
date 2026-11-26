@@ -1,7 +1,4 @@
 [dependencies]
-[dependencies.ahash]
-workspace = true
-
 [dependencies.anyhow]
 workspace = true
 

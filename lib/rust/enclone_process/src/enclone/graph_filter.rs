@@ -1,5 +1,4 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 // This file provides the single function graph_filter.
 

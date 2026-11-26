@@ -1,10 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
 #
 
 """Functions for fast, memory-efficient operations on masked sparse matrices."""
-
 
 from __future__ import annotations
 
@@ -15,7 +12,7 @@ import numpy as np
 
 @overload
 def sum_masked(
-    matrix,
+    matrix,  # noqa: ANN001
     row_mask: np.ndarray[int, np.dtype[np.bool_]],
     col_mask: np.ndarray[int, np.dtype[np.bool_]],
     axis: None,
@@ -24,7 +21,7 @@ def sum_masked(
 
 @overload
 def sum_masked(
-    matrix,
+    matrix,  # noqa: ANN001
     row_mask: np.ndarray[int, np.dtype[np.bool_]],
     col_mask: np.ndarray[int, np.dtype[np.bool_]],
     axis: int,
@@ -66,12 +63,12 @@ def sum_masked(
         return np.sum(row_sums)
 
     else:
-        raise ValueError("axis must be 0, 1, or None")
+        raise ValueError("axis must be 0, 1, or None")  # noqa: TRY003
 
 
 @overload
 def count_ge_masked(
-    m,
+    m,  # noqa: ANN001
     row_mask: np.ndarray[int, np.dtype[np.bool_]],
     col_mask: np.ndarray[int, np.dtype[np.bool_]],
     threshold: int,
@@ -82,7 +79,7 @@ def count_ge_masked(
 
 @overload
 def count_ge_masked(
-    m,
+    m,  # noqa: ANN001
     row_mask: np.ndarray[int, np.dtype[np.bool_]],
     col_mask: np.ndarray[int, np.dtype[np.bool_]],
     threshold: int,
@@ -91,7 +88,7 @@ def count_ge_masked(
 ) -> np.ndarray[int, np.dtype[np.uint64]]: ...
 
 
-def count_ge_masked(
+def count_ge_masked(  # pylint: disable=too-many-locals
     m,
     row_mask: np.ndarray[int, np.dtype[np.bool_]],
     col_mask: np.ndarray[int, np.dtype[np.bool_]],
@@ -131,8 +128,8 @@ def count_ge_masked(
     # Split the matrix into approxiamtely equal-RAM barcode chunks
     chunk_starts = [0]
     chunk_size = 0
-    for i in range(len(bytes_per_col)):
-        chunk_size += bytes_per_col[i]
+    for i, nbytes in enumerate(bytes_per_col):
+        chunk_size += nbytes
         if chunk_size >= chunk_size_bytes:
             chunk_starts.append(i)
             chunk_size = 0
@@ -140,7 +137,7 @@ def count_ge_masked(
     results = []
 
     if axis not in (0, 1, None):
-        raise ValueError("Axis must be 0, 1, or None")
+        raise ValueError("Axis must be 0, 1, or None")  # noqa: TRY003
 
     for chunk_idx, chunk_start in enumerate(chunk_starts):
         chunk_end = (
@@ -161,4 +158,4 @@ def count_ge_masked(
     elif axis is None:
         return np.sum(sum(results)[row_mask])
     else:
-        raise ValueError("Axis must be 0, 1, or None")
+        raise ValueError("Axis must be 0, 1, or None")  # noqa: TRY003

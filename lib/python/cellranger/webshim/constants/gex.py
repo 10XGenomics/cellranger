@@ -1,8 +1,8 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
+"""Legacy web summary constants for gene expression report/display metric prefixes."""
 
+# pylint: disable=too-many-lines
 from __future__ import annotations
 
 import cellranger.analysis.constants as analysis_constants
@@ -480,7 +480,8 @@ CRISPR_SEQUENCING_METRICS = [
         "description": "The fraction of CRISPR library reads originating from an already-observed UMI. This is a function of library complexity and sequencing depth. More specifically, this is the fraction of confidently mapped, valid cell-barcode, valid UMI reads that had a non-unique (cell-barcode, UMI, CRISPR feature barcode).",
         "format": "percent",
     },
-] + CRISPR_Q30_METRICS
+    *CRISPR_Q30_METRICS,
+]
 
 CRISPR_APPLICATION_METRICS = [
     {
@@ -657,7 +658,8 @@ ANTIBODY_SEQUENCING_METRICS = [
         "description": "The fraction of Antibody library reads originating from an already-observed UMI. This is a function of library complexity and sequencing depth. More specifically, this is the fraction of confidently mapped, valid cell-barcode, valid UMI reads that had a non-unique (cell-barcode, UMI, antibody feature barcode).",
         "format": "percent",
     },
-] + ANTIBODY_Q30_METRICS
+    *ANTIBODY_Q30_METRICS,
+]
 
 ANTIBODY_APPLICATION_METRICS = [
     {
@@ -757,7 +759,8 @@ MULTIPLEXING_SEQUENCING_METRICS = [
         "description": "The fraction of MULTIPLEXING library reads originating from an already-observed UMI. This is a function of library complexity and sequencing depth. More specifically, this is the fraction of valid cell-barcode, valid UMI, recongnized MULTIPLEXING feature barcode reads that had a non-unique (cell-barcode, UMI, MULTIPLEXING feature barcode).",
         "format": "percent",
     },
-] + MULTIPLEXING_Q30_METRICS
+    *MULTIPLEXING_Q30_METRICS,
+]
 
 
 CUSTOM_FEATURE_Q30_METRICS = [
@@ -828,7 +831,8 @@ CUSTOM_FEATURE_SEQUENCING_METRICS = [
         "format": "percent",
         "prefix": "custom_features",
     },
-] + CUSTOM_FEATURE_Q30_METRICS
+    *CUSTOM_FEATURE_Q30_METRICS,
+]
 
 CUSTOM_FEATURE_APPLICATION_METRICS = [
     {
@@ -884,7 +888,8 @@ SEQUENCING_METRICS = [
     CDNA_DUPE_FRAC_METRIC,
     SEQUENCING_SATURATION_METRIC,
     TARGETED_SEQUENCING_SATURATION_METRIC,
-] + Q30_METRICS
+    *Q30_METRICS,
+]
 
 MAPPING_METRICS = [
     MULTI_GENOME_MAPPED_READS_METRIC,
@@ -1142,7 +1147,6 @@ METRICS = [
     {"name": "Targeted Enrichment", "metrics": TARGETED_APPLICATION_METRICS},
 ]
 
-# pylint: disable=line-too-long
 CHARTS = [
     {
         "layout": {

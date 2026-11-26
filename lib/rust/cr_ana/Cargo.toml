@@ -3,8 +3,6 @@ name = 'cr_ana'
 test = false
 
 [dependencies]
-noisy_float = '0.2'
-
 [dependencies.anyhow]
 workspace = true
 
@@ -37,8 +35,7 @@ workspace = true
 workspace = true
 
 [dependencies.leiden]
-branch = 'main'
-git = 'https://github.com/10XGenomics/scan-rs'
+workspace = true
 
 [dependencies.log]
 workspace = true
@@ -61,6 +58,9 @@ workspace = true
 [dependencies.ndarray-stats]
 workspace = true
 
+[dependencies.noisy_float]
+workspace = true
+
 [dependencies.num-traits]
 workspace = true
 
@@ -71,8 +71,7 @@ workspace = true
 workspace = true
 
 [dependencies.scan-rs]
-branch = 'main'
-git = 'https://github.com/10XGenomics/scan-rs'
+workspace = true
 
 [dependencies.scan-types]
 workspace = true

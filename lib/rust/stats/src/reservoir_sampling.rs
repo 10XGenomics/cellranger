@@ -1,4 +1,3 @@
-#![deny(missing_docs)]
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use std::iter::IntoIterator;

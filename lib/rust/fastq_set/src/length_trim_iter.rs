@@ -12,26 +12,53 @@ use crate::read_pair::{ReadPair, ReadPairStorage, TrimLengths, trim_read_pair_in
 use anyhow::Result;
 use bytes::BytesMut;
 
+/// Reusable single-read length trimmer.
+///
+/// The internal buffer is retained across calls so worker-style consumers can
+/// trim one read at a time without allocating a new staging buffer per read.
+#[derive(Clone)]
+pub struct ReadPairLengthTrimmer {
+    params: TrimLengths,
+    buffer: BytesMut,
+    storage: ReadPairStorage,
+}
+
+impl ReadPairLengthTrimmer {
+    /// Create a reusable trimmer for `params`.
+    pub fn new(params: TrimLengths) -> Self {
+        Self {
+            params,
+            buffer: BytesMut::new(),
+            storage: ReadPairStorage::default(),
+        }
+    }
+
+    /// Set the storage strategy used when trimming rebuilds a read pair.
+    pub fn storage(mut self, storage: ReadPairStorage) -> Self {
+        self.storage = storage;
+        self
+    }
+
+    /// Trim one read pair, retaining the staging buffer for the next call.
+    pub fn trim(&mut self, read_pair: ReadPair) -> ReadPair {
+        trim_read_pair_into(read_pair, self.params, &mut self.buffer, self.storage)
+    }
+}
+
 /// Iterator adapter that trims reads in a stream of [`ReadPair`]s according to
 /// [`TrimLengths`].
 ///
 /// Constructed via [`trim_read_lengths`].
 pub struct ReadPairLengthTrimIter<I> {
     inner: I,
-    params: TrimLengths,
-    /// Persistent buffer passed to [`ReadPair::trimmed_into`] on each trimmed read.
-    /// Avoids a per-read `BytesMut` allocation; behavior depends on [`storage`](Self::storage).
-    buffer: BytesMut,
-    storage: ReadPairStorage,
+    trimmer: ReadPairLengthTrimmer,
 }
 
 impl<I: Iterator<Item = Result<ReadPair>>> Iterator for ReadPairLengthTrimIter<I> {
     type Item = Result<ReadPair>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|r| {
-            r.map(|rp| trim_read_pair_into(rp, self.params, &mut self.buffer, self.storage))
-        })
+        self.inner.next().map(|r| r.map(|rp| self.trimmer.trim(rp)))
     }
 }
 
@@ -49,7 +76,7 @@ impl<I> ReadPairLengthTrimIter<I> {
     ///
     /// Has no effect on reads that pass through unchanged (no-op trim params).
     pub fn storage(mut self, storage: ReadPairStorage) -> Self {
-        self.storage = storage;
+        self.trimmer = self.trimmer.storage(storage);
         self
     }
 }
@@ -68,9 +95,9 @@ impl<I> ReadPairLengthTrimIter<I> {
 ///
 /// # Example
 /// ```no_run
-/// use fastq_set::length_trim_iter::trim_read_lengths;
-/// use fastq_set::read_pair::TrimLengths;
-/// # use fastq_set::read_pair_iter::FastqReadPairIter;
+/// use fastq_set::trim_read_lengths;
+/// use fastq_set::TrimLengths;
+/// # use fastq_set::FastqReadPairIter;
 /// # let iter: FastqReadPairIter = todo!();
 /// // Trim R1 to 90 bp, leave R2 at full length.
 /// let trimmed = trim_read_lengths(iter, TrimLengths { r1: Some(90), r2: None });
@@ -78,8 +105,6 @@ impl<I> ReadPairLengthTrimIter<I> {
 pub fn trim_read_lengths<I>(iter: I, params: TrimLengths) -> ReadPairLengthTrimIter<I> {
     ReadPairLengthTrimIter {
         inner: iter,
-        params,
-        buffer: BytesMut::new(),
-        storage: ReadPairStorage::default(),
+        trimmer: ReadPairLengthTrimmer::new(params),
     }
 }

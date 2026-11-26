@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10x Genomics, Inc. All rights reserved.
 #
 
@@ -34,15 +32,15 @@ stage AGGREGATOR_PREFLIGHT(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """AGGREGATOR_PREFLIGHT stage inputs."""
 
     sample_defs: list[dict]
-    normalization_mode: None | str
+    normalization_mode: str | None
     is_pd: bool
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """AGGREGATOR_PREFLIGHT stage outputs."""
 
 
@@ -50,11 +48,11 @@ ChunkInputs = StageInputs
 ChunkOutputs = StageOutputs
 
 
-def incompat_msg(reason) -> str:
+def incompat_msg(reason) -> str:  # noqa: ANN001
     return (
         f"TXRNGR10019: The datasets you are trying to aggregate were created with different {reason}s, "
         f"but the 'aggr' command requires identical {reason}s in order to combine datasets. "
-        f"Please re-run the original pipeline ('count' or 'multi', as the case may be) with "
+        f"Please re-run the original pipeline with "
         f"uniform {reason} in order to aggregate these data."
     )
 
@@ -62,7 +60,7 @@ def incompat_msg(reason) -> str:
 NORM_MODES = ["mapped", cr_constants.NORM_MODE_NONE]
 
 
-def _get_include_introns(analysis_parameters):
+def _get_include_introns(analysis_parameters):  # noqa: ANN001, ANN202
     """Get include_introns value from analysis_parameters."""
     if analysis_parameters is None:
         return cr_mol_counter.INTRON_MODE_HISTORIC_DEFAULT
@@ -70,7 +68,7 @@ def _get_include_introns(analysis_parameters):
     return analysis_parameters.get("include_introns", cr_mol_counter.INTRON_MODE_HISTORIC_DEFAULT)
 
 
-def _get_filter_probes(analysis_parameters):
+def _get_filter_probes(analysis_parameters):  # noqa: ANN001, ANN202
     """Return filter_probes value from analysis_parameters or !no_probe_filter if present for backward compatibility."""
     if analysis_parameters is None:
         return cr_mol_counter.FILTER_PROBES_PARAM_DEFAULT
@@ -87,7 +85,7 @@ def _get_filter_probes(analysis_parameters):
     return cr_mol_counter.FILTER_PROBES_PARAM_DEFAULT
 
 
-def convert_v2_to_v4_if_needed(filename: str, is_pd: bool) -> str:
+def convert_v2_to_v4_if_needed(filename: str, is_pd: bool) -> str:  # noqa: RET503
     """Convert v2 to v4 molecule_info.h5 if necessary, otherwise return the original filename."""
     _mc_h5, file_version = cr_mol_counter.get_h5py_file_and_version(filename)
     min_version = 2 if is_pd else 3
@@ -108,8 +106,8 @@ def convert_v2_to_v4_if_needed(filename: str, is_pd: bool) -> str:
         return filename
 
 
-# pylint: disable=too-many-branches,too-many-statements
-def main(args: StageInputs, _outs: StageOutputs):
+# pylint: disable=too-many-locals
+def main(args: StageInputs, _outs: StageOutputs):  # noqa: ANN201, PLR0912, PLR0915
     if args.normalization_mode is not None and args.normalization_mode not in NORM_MODES:
         martian.exit("Normalization mode must be one of: {}".format(", ".join(NORM_MODES)))
 
@@ -201,8 +199,8 @@ def main(args: StageInputs, _outs: StageOutputs):
 
             if molecule_info_type == cr_mol_counter.MOLECULE_INFO_TYPE_RAW and not args.is_pd:
                 martian.exit(
-                    "Raw molecule info files (raw_molecule_info.h5) from Cellranger Multi cannot be used with Cellranger Aggr. \n \
-       Please provide only sample molecule info files from Cellranger Multi (sample_molecule_info.h5) or molecule infos produced by Cellranger Count (molecule_info.h5)."
+                    "Raw molecule info files (raw_molecule_info.h5) cannot be used with Cellranger Aggr. \n \
+       Please provide only sample molecule info files (sample_molecule_info.h5)."
                 )
 
             mol_fasta_hash = counter.get_metric("reference_fasta_hash", "no-transcriptome")
@@ -241,7 +239,7 @@ def main(args: StageInputs, _outs: StageOutputs):
             include_introns_sample = _get_include_introns(analysis_parameters)
 
             # Intron mode must match for any samples where it is relevant (not templated ligation)
-            if not targeting_method == TARGETING_METHOD_TL and not args.is_pd:
+            if targeting_method != TARGETING_METHOD_TL and not args.is_pd:
                 if include_introns is None:
                     include_introns = include_introns_sample
                 elif include_introns != include_introns_sample:
@@ -381,6 +379,6 @@ def main(args: StageInputs, _outs: StageOutputs):
     if len(observed_ag_control_features) > 1:
         martian.exit(
             "TXRNGR10020: The datasets you are trying to aggregate have incompatible control "
-            "feature ids. Please re-run the original multi pipelines with uniform "
+            "feature ids. Please re-run the original pipelines with uniform "
             "[antigen-specificity] sections."
         )

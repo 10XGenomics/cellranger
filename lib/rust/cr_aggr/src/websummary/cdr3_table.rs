@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use crate::websummary::{GenericTable, NamedTable, PrettyMetric, TableRow, TitleWithHelp};
 use serde::Serialize;
 use std::convert::Into;
@@ -65,8 +63,8 @@ impl From<VdjAggrSharedCdr3Row> for TableRow {
     fn from(src: VdjAggrSharedCdr3Row) -> TableRow {
         TableRow(vec![
             src.cdr3_aa,
-            PrettyMetric::integer(src.num_categories as i64).0,
-            PrettyMetric::integer(src.num_cells as i64).0,
+            PrettyMetric::integer(src.num_categories as i64).into_string(),
+            PrettyMetric::integer(src.num_cells as i64).into_string(),
         ])
     }
 }

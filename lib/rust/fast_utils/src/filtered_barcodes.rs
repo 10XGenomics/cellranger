@@ -1,11 +1,11 @@
-#![deny(missing_docs)]
+use anyhow::anyhow;
 use barcode::Barcode;
-use cr_types::GenomeName;
-use cr_types::filtered_barcodes::{FilteredBarcodesCsv, FilteredBarcodesCsvRow};
+use cr_types::{FilteredBarcodesCsv, FilteredBarcodesCsvRow, GenomeName};
 use itertools::Itertools;
 use martian_filetypes::bin_file::BincodeFile;
 use martian_filetypes::{FileTypeRead, FileTypeWrite};
-use numpy::PyArray1;
+use ndarray::Array2;
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1};
 use pyanyhow::Result;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -162,6 +162,48 @@ impl FilteredBarcodes {
         })
     }
 
+    /// Find each barcode among the sorted cells, for each genome.
+    ///
+    /// The barcodes are `barcode_seqs[i]` in gem group `gem_groups[i]`. Returns an array of shape
+    /// `(barcodes, genomes)` whose entry is the index of the barcode among the sorted cells if
+    /// it is a cell for that genome, and -1 otherwise. The genome "" is all genomes.
+    pub fn cell_indices<'py>(
+        &self,
+        py: Python<'py>,
+        barcode_seqs: Vec<Bound<'py, PyBytes>>,
+        gem_groups: PyReadonlyArray1<'_, u16>,
+        genomes: Vec<String>,
+    ) -> Result<Bound<'py, PyArray2<i64>>> {
+        let gem_groups = gem_groups.as_slice()?;
+        if barcode_seqs.len() != gem_groups.len() {
+            return Err(anyhow!("barcode_seqs and gem_groups differ in length").into());
+        }
+        let choices = genomes
+            .iter()
+            .map(|genome| self.genome_choice(Some(genome)))
+            .collect::<Vec<_>>();
+        let mut indices = Array2::from_elem((barcode_seqs.len(), genomes.len()), -1);
+        let mut buffer = Vec::new();
+        for (row, (seq, gem_group)) in barcode_seqs.iter().zip(gem_groups).enumerate() {
+            buffer.clear();
+            buffer.extend_from_slice(seq.as_bytes());
+            buffer.extend_from_slice(format!("-{gem_group}").as_bytes());
+            let barcode = Barcode::from_bytes(&buffer)?;
+            let Ok(bc_idx) = self.sorted_barcodes.binary_search(&barcode) else {
+                continue;
+            };
+            for (column, choice) in choices.iter().enumerate() {
+                if self
+                    .iter_genome_indices(bc_idx)
+                    .any(|genome_idx| choice.contains(genome_idx))
+                {
+                    indices[[row, column]] = bc_idx as i64;
+                }
+            }
+        }
+        Ok(indices.into_pyarray(py))
+    }
+
     pub fn cells_per_gem_group(&self) -> HashMap<u16, usize> {
         self.sorted_barcodes
             .iter()
@@ -213,7 +255,7 @@ impl FilteredBarcodes {
         }
 
         // Otherwise return an error
-        Err(anyhow::anyhow!("barcode must be bytes or str, got {barcode_str_or_bytes:?}").into())
+        Err(anyhow!("barcode must be bytes or str, got {barcode_str_or_bytes:?}").into())
     }
 
     fn index_of_genome(&self, genome: &GenomeNameStr) -> Option<usize> {
@@ -256,7 +298,7 @@ pub fn save_filtered_bcs_groups(
 }
 
 #[pyfunction]
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity)]
 pub fn load_filtered_bcs_groups(
     py: Python<'_>,
     files: Vec<PathBuf>,

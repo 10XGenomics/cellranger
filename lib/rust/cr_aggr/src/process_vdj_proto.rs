@@ -1,5 +1,4 @@
 //! Martian stage PROCESS_VDJ_PROTO
-#![expect(missing_docs)]
 
 use crate::parse_aggr_csv::VdjAggrCsvLibrary;
 use anyhow::Result;
@@ -9,8 +8,7 @@ use martian_derive::{MartianStruct, make_mro};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use vdj_proto::io::VdjProtoReader;
-use vdj_proto::types::VdjMetadata;
+use vdj_proto::{VdjMetadata, VdjProtoReader};
 use vdj_reference::VdjReceptor;
 
 #[derive(Debug, thiserror::Error)]
@@ -87,10 +85,10 @@ pub struct ProcessVdjProtoStageOutputs {
     pub gem_well_map: BTreeMap<u32, (String, u32)>,
 }
 
-// This is our stage struct
+/// Martian stage PROCESS_VDJ_PROTO
 pub struct ProcessVdjProto;
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for ProcessVdjProto {
     type StageInputs = ProcessVdjProtoStageInputs;
     type StageOutputs = ProcessVdjProtoStageOutputs;
@@ -186,8 +184,7 @@ pub(crate) fn make_test_library(key: &'static str) -> VdjAggrCsvLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dui_tests::stage_test::StageFailTest;
-    use dui_tests::{DuiTest, stage_fail_dui_test};
+    use dui_tests::{DuiTest, StageFailTest, stage_fail_dui_test};
     use insta::assert_yaml_snapshot;
 
     #[test]

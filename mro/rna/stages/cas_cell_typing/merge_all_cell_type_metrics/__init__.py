@@ -3,6 +3,7 @@
 #
 
 """Get legacy cell type outs."""
+
 import json
 
 import martian
@@ -21,7 +22,7 @@ stage MERGE_ALL_CELL_TYPE_METRICS(
 """
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.cell_annotation_primary_metrics and not args.cell_annotation_analysis_metrics:
         martian.clear(outs)
         return

@@ -1,13 +1,11 @@
 //! Martian stage RUN_TSNE
-#![expect(missing_docs)]
 
 use crate::EXCLUDED_FEATURE_TYPES;
 use crate::io::{csv, h5};
 use crate::types::{EmbeddingResult, EmbeddingType, H5File, ReductionType};
 use anyhow::Result;
 use bhtsne::BarnesHutTSNE;
-use cr_types::FeatureBarcodeType;
-use cr_types::reference::feature_reference::FeatureType;
+use cr_types::{FeatureBarcodeType, FeatureType};
 use hdf5_io::matrix::{get_barcodes_between, read_adaptive_csr_matrix};
 use martian::{MartianRover, MartianStage, Resource, StageDef};
 use martian_derive::{MartianStruct, make_mro};
@@ -57,6 +55,7 @@ pub struct TsneChunkOutputs {
     tsne_csv: PathBuf,
 }
 
+/// Martian stage for t-SNE dimensionality reduction.
 pub struct RunTsne;
 
 #[make_mro(volatile = strict)]

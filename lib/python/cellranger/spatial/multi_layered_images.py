@@ -1,5 +1,6 @@
 # Copyright (c) 2025 10x Genomics, Inc. All rights reserved.
 """Classes for multi-layered images."""
+
 from dataclasses import dataclass
 from typing import Self
 
@@ -39,7 +40,12 @@ class LabeledImage:
 
     @classmethod
     def get_cell_labelled_image(
-        cls, cell_annotation_matrix, cluster_num, cluster_name, clrmap_in_rgb, css_transform=None
+        cls,
+        cell_annotation_matrix,  # noqa: ANN001
+        cluster_num,  # noqa: ANN001
+        cluster_name,  # noqa: ANN001
+        clrmap_in_rgb,  # noqa: ANN001
+        css_transform=None,  # noqa: ANN001
     ) -> Self:
         """Get cell labelled image from celltypes."""
         nrows, ncols = cell_annotation_matrix.shape
@@ -62,7 +68,7 @@ class LabeledImage:
         )
 
     @classmethod
-    def get_tissue_labelled_image(cls, tissue_image, css_transform=None) -> Self:
+    def get_tissue_labelled_image(cls, tissue_image, css_transform=None) -> Self:  # noqa: ANN001
         return cls(
             label="Tissue image",
             color=None,
@@ -84,17 +90,17 @@ class Layer:
 
 
 @dataclass
-class MultiLayerImages:  # pylint: disable=invalid-name
+class MultiLayerImages:
     """The final multi-layer image."""
 
     focus: InitialFocus
     layers: list[Layer]
-    fullScreen: bool
-    checkAll: bool = True  # start the plot with all boxes checked?
-    showFullScreenButton: bool = False
-    legendTitle: str | None = None
-    legendRightOffset: int | None = 20
-    legendWidthPx: int | None = 120
+    fullScreen: bool  # noqa: N815
+    checkAll: bool = True  # start the plot with all boxes checked?  # noqa: N815
+    showFullScreenButton: bool = False  # noqa: N815
+    legendTitle: str | None = None  # noqa: N815
+    legendRightOffset: int | None = 20  # noqa: N815
+    legendWidthPx: int | None = 120  # noqa: N815
 
 
 @dataclass

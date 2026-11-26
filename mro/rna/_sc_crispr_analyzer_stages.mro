@@ -1,9 +1,3 @@
-#
-# Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
-#
-
-@include "rna/_cr_lib_stages.mro"
-
 filetype csv;
 filetype pdf;
 filetype h5;
@@ -36,7 +30,7 @@ stage COMPUTE_PRESPLIT_ASSIGNMENT(
     out json by_target_chunks,
     src py   "stages/feature/compute_presplit_assignment",
 ) using (
-    mem_gb   = 3,
+    mem_gb   = 2,
     volatile = strict,
 )
 
@@ -62,7 +56,6 @@ stage MEASURE_PERTURBATIONS(
 )
 
 stage SUMMARIZE_CRISPR_ANALYSIS(
-    in  csv  feature_reference,
     in  csv  protospacer_calls_summary,
     in  csv  protospacer_calls_per_cell,
     in  json cells_per_protospacer,

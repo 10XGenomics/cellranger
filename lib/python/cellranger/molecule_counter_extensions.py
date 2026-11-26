@@ -11,7 +11,10 @@ from cellranger import molecule_counter as cr_mc
 
 
 def get_indices_for_values(
-    mc: cr_mc.MoleculeCounter, col_names, values, chunk_size: int = (1 << 20)
+    mc: cr_mc.MoleculeCounter,
+    col_names,  # noqa: ANN001
+    values,  # noqa: ANN001
+    chunk_size: int = (1 << 20),
 ) -> np.ndarray[int, np.dtype[np.bool_]]:
     """Get the molecule indices for those with values (x, y, z) from cols [X, Y, Z].
 
@@ -31,12 +34,12 @@ def get_indices_for_values(
     if not col_names:
         return idxs
     if isinstance(values, set):
-        raise TypeError("Argument cannot be a set, must be list or numpy array")
+        raise TypeError("Argument cannot be a set, must be list or numpy array")  # noqa: TRY003
 
     # Special case filtering in one dimension, originally to use numba
     if len(col_names) == 1:
 
-        def _get_element_in_set(values):
+        def _get_element_in_set(values):  # noqa: ANN001, ANN202
             col_name = col_names[0]
             single_values_ = np.unique(values)
             dtype = single_values_.dtype

@@ -18,11 +18,27 @@ type MetricGroupConfig struct {
 	When        string          `json:"when"`
 	Subcommands StringOrList    `json:"subcommands,omitempty"`
 	Globs       SortedStringMap `json:"globs,omitempty"`
+
+	// Captures extract substrings of a plain glob's match so that other,
+	// templated globs ("${name}") can be correlated with it per replica.
+	Captures map[string]CaptureConfig `json:"captures,omitempty"`
+}
+
+// CaptureConfig extracts the single submatch of Regexp from the path matched
+// by the plain glob named Glob.
+type CaptureConfig struct {
+	Glob   string `json:"glob"`
+	Regexp string `json:"regexp"`
 }
 
 type MetricConfig struct {
 	Name   string       `json:"name"`
 	Groups StringOrList `json:"groups"`
+
+	// Object, if set, nests this metric: its value is written under the key
+	// Name of an object stored at the property named Object, rather than
+	// directly at the top level of the packet's properties.
+	Object string `json:"object,omitempty"`
 
 	Values *BucketSpec `json:"values,omitempty"`
 	Preset string      `json:"preset,omitempty"`
@@ -53,6 +69,8 @@ type FileContentConfig struct {
 	LastLine  string       `json:"last_line,omitempty"`
 	JsonPath  StringOrList `json:"json_path,omitempty"`
 	StageRel  bool         `json:"stage_relative,omitempty"`
+	// Stdin reads the document passed on standard input instead of a file.
+	Stdin bool `json:"stdin,omitempty"`
 }
 
 type FileSizeConfig struct {

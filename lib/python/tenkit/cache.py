@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2015 10X Genomics, Inc. All rights reserved.
 #
+"""An LRU cache of open file handles, bounded by the process's file-descriptor limit."""
 
 from __future__ import annotations
 
@@ -16,7 +15,7 @@ class FileHandleCache[T_co: TextIO | BinaryIO]:
     """LRU cache for file handles."""
 
     @overload
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
         mode: Literal["w", "r"] = ...,
         open_func: Callable[
@@ -26,7 +25,7 @@ class FileHandleCache[T_co: TextIO | BinaryIO]:
     ): ...
 
     @overload
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
         mode: Literal["wb", "rb"] = ...,
         open_func: Callable[
@@ -98,6 +97,6 @@ class FileHandleCache[T_co: TextIO | BinaryIO]:
     def __enter__(self) -> FileHandleCache[T_co]:
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback) -> None:
+    def __exit__(self, exc_type, exc_value, traceback) -> None:  # noqa: ANN001
         for f in self.open_files.values():
             f.close()

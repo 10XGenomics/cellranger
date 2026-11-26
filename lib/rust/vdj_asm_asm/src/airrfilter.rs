@@ -1,26 +1,24 @@
-//! AirrFilter stage code
-#![expect(missing_docs)]
+//! Martian stage CREATE_AIRR_TSV
 
 use anyhow::Result;
 use bio::io::fasta::Reader;
 use martian::{MartianMain, MartianRover};
-use martian_derive::{MartianStruct, make_mro, martian_filetype};
+use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::tabular_file::TsvFile;
 use martian_filetypes::{LazyFileTypeIO, LazyWrite};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use vdj_ann::annotate::ContigAnnotation;
+use vdj_ann::ContigAnnotation;
 use vdj_types::VdjRegion;
 
-// NOTE: The following two structs will serve as the associated type for the
-// trait. The struct fields need to be owned and are limited to
-// - Basic int/float/bool/String types, PathBuf, Vec, Option, HashMap, HashSet
-// - Structs/Enums implementing "AsMartianPrimaryType" (You can use #[derive(MartianType)])
-// - Filetype (see the note below, representing as a filetype in mro)
+mod filetypes {
+    use martian_derive::martian_filetype;
+    use serde::{Deserialize, Serialize};
 
-// If you want to declare a new filetype use the `martian_filetype!` macro:
-martian_filetype!(FastaFile, "fasta");
+    martian_filetype!(FastaFile, "fasta");
+}
+use filetypes::FastaFile;
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
 pub struct AirrFilterStageInputs {
@@ -36,7 +34,7 @@ pub struct AirrFilterStageOutputs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct CustomBool(String); // T for true and F for false
+struct CustomBool(Box<str>); // T for true and F for false
 
 impl From<bool> for CustomBool {
     fn from(v: bool) -> CustomBool {
@@ -48,7 +46,7 @@ impl From<bool> for CustomBool {
     }
 }
 
-// This is our stage struct
+/// Martian stage CREATE_AIRR_TSV
 pub struct AirrFilter;
 
 /// See these pages fro details on the format:
@@ -158,7 +156,7 @@ struct Rearrangement {
     #[serde(skip_serializing_if = "Option::is_none")]
     repertoire_id: Option<String>,
 }
-#[make_mro(stage_name = CREATE_AIRR_TSV)]
+#[make_mro(stage_name = CREATE_AIRR_TSV, volatile = strict)]
 impl MartianMain for AirrFilter {
     type StageInputs = AirrFilterStageInputs;
     type StageOutputs = AirrFilterStageOutputs;

@@ -1,42 +1,29 @@
-#![deny(missing_docs)]
-use anyhow::Result;
+use anyhow::{Result, bail};
 use regex::Regex;
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-// Regexes to check for known incompatible OS versions.  If any of these match, the pipeline will fail with an error.
-// The error can be suppressed for by setting TENX_IGNORE_DEPRECATED_OS=1 in your environment.
-const REGEX_RELEASE_INCOMPATIBLE: &[(&str, &str)] = &[
+// Regexes to check for known unsupported OS versions.  A match produces a warning only; the kernel and
+// glibc checks below are the hard requirements and fail with an error (suppressible by setting
+// TENX_IGNORE_DEPRECATED_OS=1 in your environment).
+const REGEX_RELEASE_UNSUPPORTED: &[(&str, &str)] = &[
     // Red Hat or derivatives 5, 6 or 7
     (r" [567]\.", "/etc/redhat-release"),
     (r" [567]\.", "/etc/rocks-release"),
     (r" [567]\.", "/etc/os-release"),
     (r" [567]\.", "/etc/system-release"),
-    // Ubuntu 16 or earlier
-    (r" 1[0-6]\.", "/etc/lsb-release"),
+    // Ubuntu 20 or earlier
+    (r" (1[0-9]|20)\.", "/etc/lsb-release"),
     (r" [1-9]\.", "/etc/lsb-release"),
     // Suse 10 or 11
     (r"SUSE.* 1[01]\b", "/etc/SuSE-release"),
     // Debian 7 or earlier
-    (r#"PRETTY_NAME="[dD]ebian.*\b[1-7]\."#, "/etc/os-release"),
-];
-
-// Warn for OSes that are currently compatible but will be incompatible in the future, so users have time to upgrade before it becomes a hard error.
-const REGEX_RELEASE_DEPRECATED: &[(&str, &str)] = &[
-    // Red Hat or derivatives 5, 6 or 7
-    (r" [567]\.", "/etc/redhat-release"),
-    (r" [567]\.", "/etc/rocks-release"),
-    (r" [567]\.", "/etc/os-release"),
-    (r" [567]\.", "/etc/system-release"),
-    // Ubuntu 18 or earlier
-    (r" 1[0-8]\.", "/etc/lsb-release"),
-    (r" [1-9]\.", "/etc/lsb-release"),
-    // Suse 10 or 11
-    (r"SUSE.* 1[01]\b", "/etc/SuSE-release"),
-    // Debian 7 or earlier
-    (r#"PRETTY_NAME="[dD]ebian.*\b[1-7]\."#, "/etc/os-release"),
+    (
+        r#"PRETTY_NAME="[dD]ebian[^0-9"]* [1-7][. "]"#,
+        "/etc/os-release",
+    ),
 ];
 
 fn search_file_for_re(path: &Path, regex: &str) -> Option<String> {
@@ -72,33 +59,19 @@ impl PlatformResult {
                 handle_warning(&message);
                 Ok(())
             }
-            PlatformResult::Err(msg) => Err(anyhow::anyhow!(msg)),
+            PlatformResult::Err(msg) => bail!(msg),
         }
     }
 }
 
 fn check_known_os() -> PlatformResult {
-    // check for a known lsb-release file, if we find a matching entry, error due to incompatibility.
-    for (regex, release) in REGEX_RELEASE_INCOMPATIBLE {
-        if let Some(line) = search_file_for_re(Path::new(release), regex) {
-            return PlatformResult::Err(Cow::from(format!(
-                "This operating system version is unsupported:
-    {}
-For more information, see support.10xgenomics.com/os-support.
-
-To continue running this version for now, set TENX_IGNORE_DEPRECATED_OS=1
-in your environment.",
-                line.trim(),
-            )));
-        }
-    }
-    // check for a known lsb-release file, if we find a matching entry, warn about future incompatibility
-    for (regex, release) in REGEX_RELEASE_DEPRECATED {
+    // Warn if a known release file names an unsupported OS version.  This is only a warning: the
+    // kernel and glibc checks decide whether the pipeline can actually run.
+    for (regex, release) in REGEX_RELEASE_UNSUPPORTED {
         if let Some(line) = search_file_for_re(Path::new(release), regex) {
             return PlatformResult::Warn(Cow::from(format!(
-                "WARNING: The operating system version is deprecated and will no longer be supported in a future release:
+                "WARNING: This operating system version is unsupported:
     {}
-Future releases of this pipeline will require a more current system.
 For more information, see support.10xgenomics.com/os-support.",
                 line.trim(),
             )));
@@ -118,17 +91,17 @@ fn check_kernel_version() -> PlatformResult {
                 return PlatformResult::Err(Cow::from(format!(
                     "The kernel used by this operating system version is unsupported: {release}
 This release requires kernel version 3.10.0 or higher. Future releases of this
-pipeline will require kernel version 4.15.0 or higher.
+pipeline will require kernel version 4.18.0 or higher.
 For more information, see support.10xgenomics.com/os-support.
 
 To continue running this version for now, set TENX_IGNORE_DEPRECATED_OS=1
 in your environment."
                 )));
-            } else if (major, minor) < (4, 15) {
+            } else if (major, minor) < (4, 18) {
                 return PlatformResult::Warn(Cow::from(format!(
                     "WARNING: The kernel used by this operating system version will no longer
 be supported in a future release: {release}
-Future releases of this pipeline will require kernel version 4.15.0 or
+Future releases of this pipeline will require kernel version 4.18.0 or
 higher.  For more information, see support.10xgenomics.com/os-support."
                 )));
             }
@@ -176,18 +149,18 @@ higher.  For more information, see support.10xgenomics.com/os-support."
 
 fn check_cpu_features() -> PlatformResult {
     #[cfg(target_arch = "x86_64")]
-    if !is_x86_feature_detected!("avx") {
+    if !is_x86_feature_detected!("avx2") {
         return PlatformResult::Err(Cow::from(
-            "This CPU does not support AVX, which is required. \
+            "This CPU does not support AVX2, which is required. \
              Set TENX_IGNORE_DEPRECATED_OS=1 in your environment to suppress this error. \
              For more information, see \
              https://www.10xgenomics.com/support/software/cell-ranger/downloads/cr-system-requirements",
         ));
     }
     #[cfg(target_arch = "x86_64")]
-    if !is_x86_feature_detected!("avx2") {
+    if !is_x86_feature_detected!("avx512f") {
         return PlatformResult::Warn(Cow::from(
-            "This CPU does not support AVX2, which will be required in the future. \
+            "This CPU does not support AVX-512, which will be required in the future. \
              For more information, see \
              https://www.10xgenomics.com/support/software/cell-ranger/downloads/cr-system-requirements",
         ));

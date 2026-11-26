@@ -1,20 +1,22 @@
 //! Alarms in the websummary (aka alerts)
-#![expect(missing_docs)]
 
 use cr_types::LibraryType;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+/// Alert level enumeration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum AlertLevel {
+    /// Error level.
     Error,
+    /// Warning level.
     Warn,
+    /// Info level.
     Info,
 }
 
-/// Specification of Alarm/Alert that appear in the web summary
-///
+/// Specification of Alarm/Alert that appear in the web summary.
 ///
 /// NOTE: Currently in cellranger, an alert specification looks like this:
 /// ```text
@@ -34,25 +36,38 @@ pub enum AlertLevel {
 /// react code.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AlertSpec {
+    /// The alert level.
     pub level: AlertLevel,
+    /// The alert title.
     pub title: String,
+    /// The formatted value.
     pub formatted_value: String,
+    /// The alert message.
     pub message: String,
 }
 
 /// Common alert configuration data that may be relevant in many contexts.
 #[derive(Debug, Clone, Default)]
 pub struct AlertContext {
+    /// Whether RTL mode is enabled.
     pub is_rtl: bool,
+    /// Whether ARC chemistry is used.
     pub is_arc_chemistry: bool,
+    /// The library types.
     pub library_types: HashSet<LibraryType>,
+    /// The multiplexing method.
     pub multiplexing_method: Option<cr_types::BarcodeMultiplexingType>,
+    /// Whether 5' chemistry is used.
     pub is_fiveprime: bool,
+    /// Whether introns are included.
     pub include_introns: bool,
+    /// Whether preflight was skipped.
     pub no_preflight: bool,
 }
 
+/// Trait for types that can generate alerts.
 pub trait Alert {
+    /// Return alerts for this context.
     fn alerts(&self, _ctx: &AlertContext) -> Vec<AlertSpec> {
         // Default impl has no alerts
         vec![]

@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2016 10X Genomics, Inc. All rights reserved.
 #
+"""Preflight checks for the mkfastq/bcl2fastq pipeline."""
 
 from __future__ import annotations
 
@@ -26,7 +25,7 @@ stage MAKE_FASTQS_PREFLIGHT(
 """
 
 
-def main(args, outs):
+def main(args, _outs):  # noqa: ANN001, ANN201
     hostname = socket.gethostname()
 
     print("Checking run folder...")
@@ -44,7 +43,7 @@ def main(args, outs):
         print("Checking bcl2fastq...")
         rta_info = tk_bcl.RTAVersionInformation(args.run_path)
         rta_info.log_version_info()
-        (major_ver, full_ver) = rta_info.check_bcl2fastq(hostname)
+        major_ver, full_ver = rta_info.check_bcl2fastq(hostname)
         martian.log_info(f"Running bcl2fastq mode: {major_ver}.  Version: {ensure_str(full_ver)}")
 
     ok, msg = tk_preflight.check_open_fh()

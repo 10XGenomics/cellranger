@@ -137,8 +137,14 @@ def make_alt_spatial_plot(
     return final_plot
 
 
-def create_histogram(
-    data_list, field, maxbins, round_multiple, x_title, tooltip_title, plot_width=400
+def create_histogram(  # noqa: ANN201
+    data_list,  # noqa: ANN001
+    field,  # noqa: ANN001
+    maxbins,  # noqa: ANN001
+    round_multiple,  # noqa: ANN001
+    x_title,  # noqa: ANN001
+    tooltip_title,  # noqa: ANN001
+    plot_width=400,  # noqa: ANN001
 ):
     """Create a histogram (bar chart) from a list of values.
 
@@ -177,7 +183,7 @@ def create_histogram(
 
     ## Unfortunately make a pd dataframe
     histogram_data = pd.DataFrame(
-        [{"bin": label, "count": count} for label, count in zip(bin_labels, counts)]
+        [{"bin": label, "count": count} for label, count in zip(bin_labels, counts, strict=False)]
     )
     # Build the Altair chart
     chart = (
@@ -214,7 +220,12 @@ def create_histogram(
     return chart
 
 
-def create_umap_plot(data_frame, plotting_variable: str, color_range: list, title: str):
+def create_umap_plot(  # noqa: ANN201
+    data_frame,  # noqa: ANN001
+    plotting_variable: str,
+    color_range: list,
+    title: str,
+):
     """Create a UMAP plot from a DataFrame.
 
     Parameters:

@@ -1,4 +1,3 @@
-#![deny(missing_docs)]
 use anyhow::{Result, anyhow, bail, ensure};
 use nom::branch::alt;
 use nom::bytes::complete::{is_not, tag, take_until, take_while, take_while1};
@@ -254,7 +253,7 @@ pub fn validate_gtf_line(line: &[u8]) -> Result<()> {
         "expected 9 tab-separated elements but found {}",
         pieces.len()
     );
-    #[allow(clippy::type_complexity)]
+    #[expect(clippy::type_complexity)]
     let validators: [(&str, fn(&[u8]) -> Result<()>); 9] = [
         ("seqname", validate_no_space),
         ("source", validate_no_space),

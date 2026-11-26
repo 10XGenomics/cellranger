@@ -2,6 +2,7 @@
 #
 # Copyright (c) 2016 10x Genomics, Inc. All rights reserved.
 #
+"""Translate pipestance or bcl2fastq output paths into paths usable as pipeline FASTQ inputs."""
 
 from __future__ import annotations
 
@@ -10,7 +11,8 @@ import os
 import sys
 
 
-def make_parser():
+def make_parser():  # noqa: ANN201
+    """Build the command-line argument parser for this script."""
     parser = argparse.ArgumentParser(
         description="Translate paths that link to pipestances or bcl2fastq paths to analysis pipeline-compatible paths."
     )
@@ -24,19 +26,18 @@ def make_parser():
 # TODO: this should go in tenkit.bcl but the martian reference needs
 # to be removed before this can be invoked from outside a stage
 # context
-def get_bcl2fastq_output_folder(path):
+def get_bcl2fastq_output_folder(path):  # noqa: ANN001, ANN201
     """If the path contains a pipestance or bcl2fastq output in a.
 
     known location, return the path to the bcl2fastq output
     root.
 
     :param path: The FASTQ input path.
-    :param project: The supplied project field.
     :return: The FASTQ path that is legal for a downstream run
     :raises: ValueError if the path/project path is illegal
     """
     if not os.path.exists(path):
-        raise ValueError(f"Invalid path: {path}")
+        raise ValueError(f"Invalid path: {path}")  # noqa: TRY003
 
     link = os.path.join(path, "outs", "fastq_path")
     # check path pointed to pipestance
@@ -57,14 +58,15 @@ def get_bcl2fastq_output_folder(path):
 # TODO: this should go in tenkit.bcl but the martian reference needs
 # to be removed before this can be invoked from outside a stage
 # context
-def get_projects(bcl2fastq_path):
+def get_projects(bcl2fastq_path):  # noqa: ANN001, ANN201
+    """Return the project subfolder names within a bcl2fastq output folder."""
     dirnames = next(os.walk(bcl2fastq_path))[1]
 
     project_dirs = [dn for dn in dirnames if dn not in ("Reports", "Stats")]
     return [os.path.basename(project) for project in project_dirs]
 
 
-def main():
+def main():  # noqa: ANN201
     parser = make_parser()
     args = parser.parse_args()
 
@@ -94,7 +96,7 @@ def main():
                 # just don't append if project doesn't match, but don't complain
             elif len(projects) > 1:
                 projects_list = "\n".join(sorted(projects))
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003, TRY301
                     "The --project argument must be specified if BCLs "
                     "were demultiplexed into multiple project folders. "
                     f"Options:\n{projects_list}"

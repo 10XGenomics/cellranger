@@ -1,7 +1,8 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
 #
+"""Gene-barcode sparse matrix I/O and manipulation: HDF5 and MEX formats."""
+
+# pylint: disable=too-many-lines,too-many-locals,too-many-public-methods
 from __future__ import annotations
 
 import copy
@@ -10,7 +11,16 @@ import os.path
 import pathlib
 import shutil
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Container, Generator, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Container,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from io import IOBase
 from typing import Any, overload
 
@@ -26,13 +36,29 @@ import cellranger.rna.library as rna_library
 import cellranger.sparse as cr_sparse
 import cellranger.utils as cr_utils
 import tenkit.safe_json as tk_safe_json
-from cellranger.fast_utils import MatrixBarcodeIndex, load_matrix_by_filtered_feature_type
-from cellranger.feature_ref import GENOME_FEATURE_TAG, FeatureDef, FeatureReference
+from cellranger.fast_utils import (
+    MatrixBarcodeIndex,
+    load_matrix_by_filtered_feature_type,
+    load_matrix_for_probe_barcodes,
+    nnz_by_probe_barcode_sets,
+    write_mex_gz_triplets,
+)
+from cellranger.feature_ref import FEATURE_TYPE, GENOME_FEATURE_TAG, FeatureDef, FeatureReference
 from cellranger.wrapped_tables import tables
 
 HDF5_COMPRESSION = "gzip"
 # Number of elements per chunk. Here, 1 MiB / (12 bytes)
 HDF5_CHUNK_SIZE = 80000
+
+# Number of stored entries renumbered per block when loading a feature-type subset.
+_REMAP_BLOCK_SIZE = 1 << 24
+
+# Number of stored entries moved per block when selecting barcodes in place.
+_MOVE_BLOCK_SIZE = 1 << 24
+
+# Number of elements converted and written per block when saving a matrix; a
+# multiple of HDF5_CHUNK_SIZE so each block fills whole chunks.
+_WRITE_BLOCK_SIZE = 256 * HDF5_CHUNK_SIZE
 
 DEFAULT_DATA_DTYPE = "int32"
 
@@ -41,9 +67,12 @@ FEATURES_TSV_GZ = "features.tsv.gz"
 # Normalization tag in H5
 NORMALIZATION_TAG_IN_H5 = "normalized"
 
+# Number of matrix indices read per block when streaming the indices dataset (64 MiB of int64).
+_NNZ_BLOCK_SIZE = 1 << 23
+
 
 # some helper functions from stats
-def sum_sparse_matrix(matrix, axis: int = 0) -> np.ndarray:
+def sum_sparse_matrix(matrix, axis: int = 0) -> np.ndarray:  # noqa: ANN001
     """Sum a sparse matrix along an axis."""
     axis_sum = np.asarray(matrix.sum(axis=axis))  # sum along given axis
     max_dim = np.prod(axis_sum.shape)  # get the max dimension
@@ -62,7 +91,7 @@ def top_n[T: np.generic](array: np.ndarray[Any, np.dtype[T]], n: int) -> Iterabl
     """
     indices = np.argpartition(array, -n)[-n:]
     indices = indices[np.argsort(array[indices])]
-    return zip(indices, array[indices])
+    return zip(indices, array[indices], strict=False)
 
 
 MATRIX_H5_FILETYPE = "matrix"
@@ -75,7 +104,8 @@ SOFTWARE_H5_VERSION_KEY = "software_version"
 MATRIX_H5_BUILTIN_ATTRS = [
     h5_constants.H5_FILETYPE_KEY,
     MATRIX_H5_VERSION_KEY,
-] + h5_constants.H5_METADATA_ATTRS
+    *h5_constants.H5_METADATA_ATTRS,
+]
 
 
 class NullAxisMatrixError(Exception):
@@ -102,15 +132,15 @@ def _ensure_types_match(
 
 
 def _save_extra_attrs(
-    file: h5.File, extra_attrs: None | (Mapping[str | bytes, str | bytes | Iterable[str | bytes]])
+    file: h5.File, extra_attrs: Mapping[str | bytes, str | bytes | Iterable[str | bytes]] | None
 ) -> None:
     """Set optional top level attributes."""
     if extra_attrs:
-        for k, v in extra_attrs.items():
+        for k, v in sorted(extra_attrs.items()):
             cr_h5.set_hdf5_attr(file, k, v)
 
 
-def _save_sw_version(file: h5.File, sw_version: None | str | bytes) -> None:
+def _save_sw_version(file: h5.File, sw_version: str | bytes | None) -> None:
     if sw_version:
         file.attrs[SOFTWARE_H5_VERSION_KEY] = sw_version
 
@@ -118,7 +148,7 @@ def _save_sw_version(file: h5.File, sw_version: None | str | bytes) -> None:
 class CountMatrixView:
     """Supports summing a sliced CountMatrix w/o copying the whole thing."""
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
         matrix: CountMatrix,
         feature_indices: Collection[int] | None = None,
@@ -139,7 +169,7 @@ class CountMatrixView:
             self.bc_mask.fill(False)
             self.bc_mask[np.asarray(bc_indices)] = True
 
-        self._update_feature_ref()
+        self.update_feature_ref()
 
     @property
     def bcs_dim(self) -> int:
@@ -154,7 +184,7 @@ class CountMatrixView:
         view = CountMatrixView(self.matrix)
         view.bc_mask = np.copy(self.bc_mask)
         view.feature_mask = np.copy(self.feature_mask)
-        view._update_feature_ref()
+        view.update_feature_ref()
         return view
 
     def view(self) -> CountMatrixView:
@@ -235,9 +265,9 @@ class CountMatrixView:
             CountMatrixView: A new view that subsets current view on barcodes with given indices
         """
         if len(indices) > 0:
-            assert self.bc_mask[
-                indices
-            ].all(), "Cannot select barcodes that are not in the current view"
+            assert self.bc_mask[indices].all(), (
+                "Cannot select barcodes that are not in the current view"
+            )
         view = self._copy()
         mask = np.bincount(indices, minlength=len(view.bc_mask)).astype(bool)
         mask[mask > 1] = 1
@@ -270,7 +300,7 @@ class CountMatrixView:
             [bc for bc in self.matrix.bcs if gem_group == cr_utils.split_barcode_seq(bc)[1]]
         )
 
-    def _update_feature_ref(self) -> None:
+    def update_feature_ref(self) -> None:
         """Make the feature reference consistent with the feature mask."""
         self.feat_original_indices: np.ndarray[tuple[int], np.dtype[np.intp]] = np.flatnonzero(
             self.feature_mask
@@ -303,21 +333,21 @@ class CountMatrixView:
             CountMatrixView: A new view that subsets current view on feature indices
         """
         if len(indices) > 0:
-            assert self.feature_mask[
-                indices
-            ].all(), "Cannot select features that are not in the current view"
+            assert self.feature_mask[indices].all(), (
+                "Cannot select features that are not in the current view"
+            )
         view = self._copy()
         mask = np.bincount(indices, minlength=len(view.feature_mask)).astype(bool)
         mask[mask > 1] = 1
         view.feature_mask &= mask
-        view._update_feature_ref()
+        view.update_feature_ref()
         return view
 
     def select_features_by_genome(self, genome: str) -> CountMatrixView:
         """Select the subset of gene-expression features for genes in a specific genome."""
         indices = []
         for feature in self.matrix.feature_ref.feature_defs:
-            if feature.feature_type == rna_library.DEFAULT_LIBRARY_TYPE:
+            if feature.feature_type == rna_library.DEFAULT_LIBRARY_TYPE:  # noqa: SIM102
                 if feature.tags["genome"] == genome:
                     indices.append(feature.index)
         return self.select_features(indices)
@@ -337,26 +367,27 @@ class CountMatrixView:
             if feature.feature_type in feature_types:
                 include_feature = True
                 # Genome test only applies to GEX features
-                if feature.feature_type == rna_library.DEFAULT_LIBRARY_TYPE:
+                if feature.feature_type == rna_library.DEFAULT_LIBRARY_TYPE:  # noqa: SIM102
                     if feature.tags["genome"] != genome:
                         include_feature = False
                 if include_feature:
                     indices.append(feature.index)
         return self.select_features(indices)
 
-    def select_features_by_types(self, feature_types: Container[str]):
+    def select_features_by_types(self, feature_types: Container[str]):  # noqa: ANN201
         """Subset the features by type.
 
         Select the subset of gene-expression features for genes in a specific genome and matching
         one of the types listed in feature_types.
         """
-        indices: list[int] = []
-        for feature in self.matrix.feature_ref.feature_defs:
-            if feature.feature_type in feature_types:
-                indices.append(feature.index)
+        indices = [
+            feature.index
+            for feature in self.matrix.feature_ref.feature_defs
+            if feature.feature_type in feature_types
+        ]
         return self.select_features(indices)
 
-    def select_features_by_type(self, feature_type):
+    def select_features_by_type(self, feature_type):  # noqa: ANN001, ANN201
         """Select the subset of features with a particular feature type (e.g. "Gene Expression")."""
         return self.select_features(self.get_feature_indices_by_type(feature_type))
 
@@ -478,8 +509,10 @@ class CountMatrixView:
 
 
 class CountMatrix:
+    """A sparse feature-by-barcode count matrix with associated feature and barcode metadata."""
+
     # pylint: disable=too-many-public-methods
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
         feature_ref: FeatureReference,
         bcs: Collection[bytes] | Collection[str],
@@ -527,7 +560,12 @@ class CountMatrix:
         return CountMatrixView(self)
 
     @classmethod
-    def empty(cls, feature_ref: FeatureReference, bcs: Collection[bytes], dtype=DEFAULT_DATA_DTYPE):
+    def empty(  # noqa: ANN206
+        cls,
+        feature_ref: FeatureReference,
+        bcs: Collection[bytes],
+        dtype=DEFAULT_DATA_DTYPE,  # noqa: ANN001
+    ):
         """Create an empty matrix."""
         matrix = sp_sparse.lil_matrix((len(feature_ref.feature_defs), len(bcs)), dtype=dtype)
         return cls(feature_ref=feature_ref, bcs=bcs, matrix=matrix)
@@ -596,7 +634,7 @@ class CountMatrix:
 
         # Construct FeatureReference
         feature_defs = []
-        for gene_id, gene_name, genome in zip(gene_ids, gene_names, genomes):
+        for gene_id, gene_name, genome in zip(gene_ids, gene_names, genomes, strict=False):
             feature_defs.append(
                 FeatureDef(
                     index=len(feature_defs),
@@ -619,10 +657,15 @@ class CountMatrix:
         return CountMatrix(feature_ref, barcode_map.keys(), matrix)
 
     def feature_id_to_int(self, feature_id: bytes) -> int:
+        """Return the integer row index of the feature with the given ID."""
         if not isinstance(feature_id, bytes):
-            raise KeyError(f"feature_id {feature_id} must be bytes, but was {type(feature_id)}")
+            raise KeyError(  # noqa: TRY003
+                f"feature_id {feature_id} must be bytes, but was {type(feature_id)}"
+            )
         if feature_id not in self.feature_ids_map:
-            raise KeyError(f"Specified feature ID not found in matrix: {feature_id.decode()}")
+            raise KeyError(  # noqa: TRY003
+                f"Specified feature ID not found in matrix: {feature_id.decode()}"
+            )
         return self.feature_ids_map[feature_id]
 
     def feature_ids_to_ints(self, feature_ids: Iterable[bytes]) -> list[int]:
@@ -664,7 +707,7 @@ class CountMatrix:
     def ints_to_bcs(self, jj: Iterable[int]) -> list[bytes]:
         return [self.int_to_bc(j) for j in jj]
 
-    def add(self, feature_id: bytes, bc: bytes, value=1) -> None:
+    def add(self, feature_id: bytes, bc: bytes, value=1) -> None:  # noqa: ANN001
         """Add a count."""
         i, j = self.feature_id_to_int(feature_id), self.bc_to_int(bc)
         self.m[i, j] += value
@@ -687,22 +730,22 @@ class CountMatrix:
         if not self.m.has_sorted_indices:
             self.m.sort_indices()
 
-    def save_h5_file(
+    def save_h5_file(  # noqa: ANN201
         self,
         filename: str | bytes,
-        extra_attrs: None | (Mapping[str | bytes, str | bytes | Iterable[str | bytes]]) = None,
-        sw_version=None,
+        extra_attrs: Mapping[str | bytes, str | bytes | Iterable[str | bytes]] | None = None,
+        sw_version=None,  # noqa: ANN001
     ):
         """Save this matrix to an HDF5 file, optionally with SW version."""
-        with h5.File(ensure_binary(filename), "w") as f:
+        # Set track_order=True to enable support for large attributes, larger than 64 kiB.
+        # See https://docs.h5py.org/en/stable/high/attr.html#large-attributes
+        with h5.File(ensure_binary(filename), "w", track_order=True) as f:
             f.attrs[h5_constants.H5_FILETYPE_KEY] = MATRIX_H5_FILETYPE
             f.attrs[MATRIX_H5_VERSION_KEY] = MATRIX_H5_VERSION
             # set the software version key only if it is supplied
             _save_sw_version(f, sw_version)
             _save_extra_attrs(f, extra_attrs)
-
-            group = f.create_group(MATRIX)
-            self.save_h5_group(group)
+            self.save_h5_group(f.create_group(MATRIX))
 
     def save_h5_group(self, group: h5.Group) -> None:
         """Save this matrix to an HDF5 (h5py) group and converts the matrix to csc format if not already."""
@@ -718,15 +761,20 @@ class CountMatrix:
         )
 
         for attr, dtype in h5_constants.H5_MATRIX_ATTRS.items():
-            arr = np.array(getattr(self.m, attr), dtype=dtype)
-            group.create_dataset(
+            arr = np.asarray(getattr(self.m, attr))
+            dataset = group.create_dataset(
                 attr,
-                data=arr,
+                shape=arr.shape,
+                dtype=dtype,
                 chunks=(HDF5_CHUNK_SIZE,),
                 maxshape=(None,),
                 compression=HDF5_COMPRESSION,
                 shuffle=True,
             )
+            # Convert to the on-disk dtype in bounded blocks to avoid a full-size copy.
+            for start in range(0, len(arr), _WRITE_BLOCK_SIZE):
+                end = start + _WRITE_BLOCK_SIZE
+                dataset[start:end] = arr[start:end].astype(dtype, copy=False)
 
     @staticmethod
     def load_dims(group: h5.Group) -> tuple[int, int, int]:
@@ -736,7 +784,7 @@ class CountMatrix:
         return (int(rows), int(cols), entries)
 
     @staticmethod
-    def load_dims_from_h5(filename) -> tuple[int, int, int]:
+    def load_dims_from_h5(filename) -> tuple[int, int, int]:  # noqa: ANN001
         """Load the matrix shape from an HDF5 file."""
         return CountMatrix.load_dims_from_h5_file_handle(ensure_binary(filename))
 
@@ -755,7 +803,7 @@ class CountMatrix:
         return (num_gene_ids, len(barcodes), num_nonzero_entries)
 
     @staticmethod
-    def _load_dims_from_legacy_v1_h5(filename) -> tuple[int, int, int]:
+    def _load_dims_from_legacy_v1_h5(filename) -> tuple[int, int, int]:  # noqa: ANN001
         """Load the matrix shape from a legacy h5py.File (format version 1)."""
         with h5.File(ensure_binary(filename), "r") as f:
             return CountMatrix._load_dims_from_legacy_v1_h5_handle(f)
@@ -801,11 +849,32 @@ class CountMatrix:
         filename: str | bytes,
         scale: float = h5_constants.MATRIX_MEM_GB_MULTIPLIER,
         ceil: bool = True,
+        col_start: int | None = None,
+        col_end: int | None = None,
     ) -> float:
-        """Estimate memory usage from an HDF5 file."""
-        return CountMatrix.get_mem_gb_from_matrix_h5_file_handle(
-            ensure_binary(filename), scale, ceil
-        )
+        """Estimate memory usage from an HDF5 file.
+
+        Args:
+            filename: Path to the H5 file.
+            scale: Scaling multiplier for the estimate.
+            ceil: Whether to ceil the result.
+            col_start: First column (barcode) index of the subset (inclusive).
+            col_end: Last column (barcode) index of the subset (exclusive).
+
+        Returns:
+            Estimated memory in GB.
+        """
+        if (col_start is None) != (col_end is None):
+            raise ValueError(  # noqa: TRY003
+                "Both or neither of col_start/col_end must be provided."
+            )
+        bin_filename = ensure_binary(filename)
+        if col_start is not None:
+            with h5.File(bin_filename, "r") as f:
+                indptr = f[MATRIX][h5_constants.H5_MATRIX_INDPTR_ATTR][col_start : col_end + 1]
+                nnz = int(indptr[-1] - indptr[0])
+            return CountMatrix.get_mem_gb_from_matrix_dim(col_end - col_start, nnz, scale, ceil)
+        return CountMatrix.get_mem_gb_from_matrix_h5_file_handle(bin_filename, scale, ceil)
 
     @staticmethod
     def get_mem_gb_bcs_only_from_matrix_h5(
@@ -841,7 +910,7 @@ class CountMatrix:
                 return CountMatrix.load_dims(f[MATRIX])
 
     @staticmethod
-    def load_bcs_from_h5_file_handle(file_handle) -> list[bytes]:
+    def load_bcs_from_h5_file_handle(file_handle) -> list[bytes]:  # noqa: ANN001
         """Load just the barcode sequences from an HDF5 file hadle."""
         with h5.File(file_handle, "r") as f:
             h5_version = CountMatrix._get_format_version_from_handle(f)
@@ -851,19 +920,20 @@ class CountMatrix:
                 return CountMatrix.load_bcs_from_h5_group(f[MATRIX])
 
     @staticmethod
-    def _load_indptr_from_matrix_group(group: h5.Group) -> h5.Series:
+    def load_indptr_from_matrix_group(group: h5.Group) -> h5.Series:
         return group[h5_constants.H5_MATRIX_INDPTR_ATTR][:]
 
     @staticmethod
-    def load_indptr_from_file(filename):
+    def load_indptr_from_file(filename):  # noqa: ANN001, ANN205
+        """Load the CSC index pointer array from a matrix HDF5 file."""
         fn, version = CountMatrix._validate_h5_file(filename)
         if version < MATRIX_H5_VERSION:
-            raise ValueError(
+            raise ValueError(  # noqa: TRY003
                 f"Matrix HDF5 file format version ({version}) is an older version that is no longer supported."
             )
         with h5.File(fn, "r") as f:
             mat_group = f[MATRIX]
-            return CountMatrix._load_indptr_from_matrix_group(mat_group)
+            return CountMatrix.load_indptr_from_matrix_group(mat_group)
 
     @classmethod
     def load(cls, group: h5.Group) -> CountMatrix:
@@ -874,7 +944,7 @@ class CountMatrix:
         shape = group[h5_constants.H5_MATRIX_SHAPE_ATTR][:]
         data = group[h5_constants.H5_MATRIX_DATA_ATTR][:]
         indices = group[h5_constants.H5_MATRIX_INDICES_ATTR][:]
-        indptr = CountMatrix._load_indptr_from_matrix_group(group)
+        indptr = CountMatrix.load_indptr_from_matrix_group(group)
 
         # Check to make sure indptr increases monotonically (to catch overflow bugs)
         assert np.all(np.diff(indptr) >= 0)
@@ -901,7 +971,7 @@ class CountMatrix:
         bcs = cls.load_bcs_from_h5_group(group)
         n_rows, n_cols, _ = cls.load_dims(group)
         if start < 0 or end > n_cols or start > end:
-            raise ValueError(
+            raise ValueError(  # noqa: TRY003
                 f"The column range you've specified is invalid.  Start Column = {start}, End = {end}, Total Columns = {n_cols}"
             )
         indptr = group[h5_constants.H5_MATRIX_INDPTR_ATTR][start : (end + 1)]
@@ -916,6 +986,93 @@ class CountMatrix:
         matrix = sp_sparse.csc_matrix((data, indices, indptr), shape=shape)
         return cls(feature_ref=feature_ref, bcs=bcs[start:end], matrix=matrix)
 
+    @classmethod
+    def _probe_barcode_args(
+        cls,
+        filename: str | bytes | pathlib.PosixPath,
+        probe_bc_offset: int,
+        probe_bc_length: int,
+    ) -> str:
+        """Validate a probe window and version-2 matrix H5, and return its path.
+
+        Raises:
+            ValueError: The window is invalid, the file is a legacy v1 matrix,
+                or its barcodes are not fixed-width bytes.
+            TypeError: ``filename`` is an open file handle rather than a path.
+        """
+        if probe_bc_offset < 0 or probe_bc_length <= 0:
+            msg = (
+                "probe_bc_offset must be non-negative and probe_bc_length must be "
+                f"positive; got offset={probe_bc_offset}, length={probe_bc_length}."
+            )
+            raise ValueError(msg)
+        fn, version = cls._validate_h5_file(filename)
+        if version < MATRIX_H5_VERSION:
+            msg = "Loading probe-barcode columns from legacy H5 files is not supported."
+            raise ValueError(msg)
+        path = ensure_str(os.fspath(fn))
+        with h5.File(path, "r") as handle:
+            dtype = handle[MATRIX][h5_constants.H5_BCS_ATTR].dtype
+            if dtype.kind != "S":
+                msg = f"Matrix barcodes must be fixed-width bytes, not {dtype}."
+                raise ValueError(msg)
+        return path
+
+    @classmethod
+    def load_h5_file_for_probe_barcodes(
+        cls,
+        filename: str | bytes | pathlib.PosixPath,
+        probe_bc_seqs: Sequence[str],
+        probe_bc_offset: int,
+        probe_bc_length: int,
+    ) -> CountMatrix:
+        """Load the CSC columns whose barcode probe window is in ``probe_bc_seqs``.
+
+        A column is selected when ``barcode[probe_bc_offset:probe_bc_offset +
+        probe_bc_length]`` equals one of ``probe_bc_seqs``. Columns come back in
+        original order with ``indptr`` starting at 0. Rust reads metadata and
+        counts in bounded buffers and retains only the selected columns.
+
+        Probe sequences are ``str``, as in the MRO probe barcode definition.
+
+        Raises:
+            ValueError: The window, matrix version, or barcode dtype is invalid.
+            TypeError: A probe sequence is ``bytes``, ``probe_bc_seqs`` is a bare
+                string, or ``filename`` is an open file handle.
+        """
+        path = cls._probe_barcode_args(filename, probe_bc_offset, probe_bc_length)
+        bcs_flat, bc_width, indptr, indices, data = load_matrix_for_probe_barcodes(
+            path, probe_bc_seqs, probe_bc_offset, probe_bc_length
+        )
+        with h5.File(path, "r") as handle:
+            bcs_dtype = handle[MATRIX][h5_constants.H5_BCS_ATTR].dtype
+        bcs = bcs_flat.view(f"S{bc_width}").astype(bcs_dtype)
+        feature_ref = cls.load_feature_ref_from_h5_file(path)
+        shape = (feature_ref.get_num_features(), len(bcs))
+        matrix = sp_sparse.csc_matrix((data, indices, indptr), shape=shape)
+        return cls(feature_ref=feature_ref, bcs=bcs, matrix=matrix)
+
+    @classmethod
+    def nnz_by_probe_barcode_sets(
+        cls,
+        filename: str | bytes | pathlib.PosixPath,
+        probe_bc_offset: int,
+        probe_bc_length: int,
+        probe_bc_seq_sets: Sequence[Sequence[str]],
+    ) -> list[tuple[int, int]]:
+        """Return ``(n_barcodes, nnz)`` for each probe-sequence set, without reading counts.
+
+        Uses the same window match and ``str`` probe sequences as
+        ``load_h5_file_for_probe_barcodes``. Sets that share a sequence each count its columns.
+        """
+        path = cls._probe_barcode_args(filename, probe_bc_offset, probe_bc_length)
+        return nnz_by_probe_barcode_sets(
+            path,
+            probe_bc_offset,
+            probe_bc_length,
+            probe_bc_seq_sets,
+        )
+
     @staticmethod
     def load_bcs_from_h5_group(group: h5.Group) -> list[bytes]:
         """Load just the barcode sequences from an h5 group."""
@@ -924,7 +1081,7 @@ class CountMatrix:
         return []
 
     @staticmethod
-    def load_bcs_from_h5(filename) -> list[bytes]:
+    def load_bcs_from_h5(filename) -> list[bytes]:  # noqa: ANN001
         """Load just the barcode sequences from an HDF5 group."""
         filename = ensure_binary(filename)
         h5_version = CountMatrix.get_format_version_from_h5(filename)
@@ -935,13 +1092,29 @@ class CountMatrix:
                 return CountMatrix.load_bcs_from_h5_group(f[MATRIX])
 
     @staticmethod
-    def _load_bcs_from_legacy_v1_h5(filename) -> list[bytes]:
+    def load_bcs_array_from_h5(filename: str | bytes) -> np.ndarray:
+        """Load just the barcode sequences from a matrix HDF5 file as a fixed-width bytes array.
+
+        Unlike `load_bcs_from_h5`, this does not create a Python object per barcode.
+        """
+        filename = ensure_binary(filename)
+        if CountMatrix.get_format_version_from_h5(filename) == 1:
+            return np.array(CountMatrix._load_bcs_from_legacy_v1_h5(filename), dtype=bytes)
+        with h5.File(filename, "r") as f:
+            barcodes = f[MATRIX][h5_constants.H5_BCS_ATTR]
+            assert isinstance(barcodes, h5.Dataset)
+            if barcodes.shape is None:
+                return np.array([], dtype=bytes)
+            return barcodes[:]
+
+    @staticmethod
+    def _load_bcs_from_legacy_v1_h5(filename) -> list[bytes]:  # noqa: ANN001
         """Load just the barcode sequences from a legacy h5py.File (format version 1)."""
         with h5.File(ensure_binary(filename), "r") as f:
             return CountMatrix._load_bcs_from_legacy_v1_h5_file_handle(f)
 
     @staticmethod
-    def _load_bcs_from_legacy_v1_h5_file_handle(file_handle) -> list[bytes]:
+    def _load_bcs_from_legacy_v1_h5_file_handle(file_handle) -> list[bytes]:  # noqa: ANN001
         """Load just the barcode sequences from a legacy h5py.File (format version 1)."""
         genomes = file_handle.keys()
         barcodes: set[bytes] = set()
@@ -951,35 +1124,35 @@ class CountMatrix:
         return list(barcodes)
 
     @staticmethod
-    def load_bcs_from_h5_file(filename) -> list[bytes]:
+    def load_bcs_from_h5_file(filename) -> list[bytes]:  # noqa: ANN001
+        """Load the list of barcodes from a matrix HDF5 file."""
         with h5.File(ensure_binary(filename), "r") as f:
             if (
                 h5_constants.H5_FILETYPE_KEY not in f.attrs
                 or f.attrs[h5_constants.H5_FILETYPE_KEY] != MATRIX_H5_FILETYPE
             ):
-                raise ValueError("HDF5 file is not a valid matrix HDF5 file.")
+                raise ValueError("HDF5 file is not a valid matrix HDF5 file.")  # noqa: TRY003
 
-            if MATRIX_H5_VERSION_KEY in f.attrs:
-                version = f.attrs[MATRIX_H5_VERSION_KEY]
-            else:
-                version = 1
+            version = f.attrs.get(MATRIX_H5_VERSION_KEY, 1)
 
             if version > MATRIX_H5_VERSION:
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     f"Matrix HDF5 file format version ({version}) is a newer version that is not supported by this version of the software."
                 )
             if version < MATRIX_H5_VERSION:
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     f"Matrix HDF5 file format version ({version}) is an older version that is no longer supported."
                 )
 
-            if "matrix" not in f.keys():
-                raise ValueError('Could not find the "matrix" group inside the matrix HDF5 file.')
+            if "matrix" not in f:
+                raise ValueError(  # noqa: TRY003
+                    'Could not find the "matrix" group inside the matrix HDF5 file.'
+                )
 
             return CountMatrix.load_bcs_from_h5_group(f["matrix"])
 
     @staticmethod
-    def load_library_types_from_h5_file(filename) -> set[str]:
+    def load_library_types_from_h5_file(filename) -> set[str]:  # noqa: ANN001
         """Return a set of all library types defined in the Feature Reference."""
         with h5.File(ensure_binary(filename), "r") as f:
             version = CountMatrix._get_format_version_from_handle(f)
@@ -991,8 +1164,36 @@ class CountMatrix:
                 else:
                     return set()
             else:
-                feature_ref = CountMatrix.load_feature_ref_from_h5_group(f[MATRIX])
-                return {f.feature_type for f in feature_ref.feature_defs}
+                return CountMatrix._load_distinct_feature_strings(f[MATRIX], FEATURE_TYPE)
+
+    @staticmethod
+    def _load_distinct_feature_strings(group: h5.Group, key: str) -> set[str]:
+        """Return the distinct decoded values of one string dataset of the feature reference.
+
+        Reads only that dataset, so memory use is independent of the cost of building the full
+        FeatureReference.
+        """
+        dataset = group[h5_constants.H5_FEATURE_REF_ATTR][key]
+        if dataset.shape is None:
+            return set()
+        return {cr_h5.decode_ascii_xml(x) for x in np.unique(dataset[:])}
+
+    @staticmethod
+    def load_feature_type_counts_from_h5_file(filename: str | bytes) -> dict[str, int]:
+        """Return the number of features of each feature type in a matrix HDF5 file.
+
+        Reads only the feature_type dataset, so memory use is independent of the cost of
+        building the full FeatureReference.
+        """
+        with h5.File(ensure_binary(filename), "r") as f:
+            version = CountMatrix._get_format_version_from_handle(f)
+            if version < MATRIX_H5_VERSION:
+                raise OSError(  # noqa: TRY003
+                    "Direct Feature Ref reading not supported for older H5 files."
+                )
+            feature_types = f[MATRIX][h5_constants.H5_FEATURE_REF_ATTR][FEATURE_TYPE][:]
+        types, counts = np.unique(feature_types, return_counts=True)
+        return {ensure_str(t): int(c) for t, c in zip(types, counts, strict=True)}
 
     def get_library_types(self) -> set[str]:
         """Get the list of feature types."""
@@ -1005,36 +1206,38 @@ class CountMatrix:
         return FeatureReference.from_hdf5(feature_group)
 
     @staticmethod
-    def load_feature_ref_from_h5_file(filename) -> FeatureReference:
+    def load_feature_ref_from_h5_file(filename) -> FeatureReference:  # noqa: ANN001
         """Load just the FeatureRef from a matrix HDF5 file."""
         with h5.File(ensure_binary(filename), "r") as f:
             version = CountMatrix._get_format_version_from_handle(f)
             if version < MATRIX_H5_VERSION:
-                raise OSError("Direct Feature Ref reading not supported for older H5 files.")
+                raise OSError(  # noqa: TRY003
+                    "Direct Feature Ref reading not supported for older H5 files."
+                )
             else:
                 return CountMatrix.load_feature_ref_from_h5_group(f[MATRIX])
 
-    def tolil(self):
-        if type(self.m) is not sp_sparse.lil_matrix:
+    def tolil(self):  # noqa: ANN201
+        if not isinstance(self.m, sp_sparse.lil_matrix):
             self.m = self.m.tolil()
 
-    def tocoo(self):
-        if type(self.m) is not sp_sparse.coo_matrix:
+    def tocoo(self):  # noqa: ANN201
+        if not isinstance(self.m, sp_sparse.coo_matrix):
             self.m = self.m.tocoo()
 
-    def tocsc(self):
+    def tocsc(self):  # noqa: ANN201
         # Convert from lil to csc matrix for efficiency when analyzing data
-        if type(self.m) is not sp_sparse.csc_matrix:
+        if not isinstance(self.m, sp_sparse.csc_matrix):
             self.m = self.m.tocsc()
 
-    def tocsr(self):
+    def tocsr(self):  # noqa: ANN201
         """Convert to a csr matrix if not already.
 
         Returns:
             None, mutates in place
         """
         # Convert from lil to csc matrix for efficiency when analyzing data
-        if type(self.m) is not sp_sparse.csr_matrix:
+        if not isinstance(self.m, sp_sparse.csr_matrix):
             self.m = self.m.tocsr()
 
     def select_axes_above_threshold(
@@ -1066,6 +1269,7 @@ class CountMatrix:
 
         Args:
             axis (int): 0 for rows (features) and 1 for columns (barcodes).
+            threshold (int): minimum count a feature or barcode must exceed to be kept.
 
         Returns:
             (CountMatrix):
@@ -1082,7 +1286,7 @@ class CountMatrix:
             return self.select_barcodes(indices)
 
         else:
-            raise ValueError("axis out of range")
+            raise ValueError("axis out of range")  # noqa: TRY003
 
     def select_nonzero_axes(self) -> tuple[CountMatrix, np.ndarray, np.ndarray]:
         """Select axes with nonzero sums.
@@ -1114,7 +1318,7 @@ class CountMatrix:
             return self.select_barcodes(indices), indices
 
         else:
-            raise ValueError("axis out of range")
+            raise ValueError("axis out of range")  # noqa: TRY003
 
     def select_barcodes(self, indices: Sequence[int]) -> CountMatrix:
         """Select a subset of barcodes and return the resulting CountMatrix."""
@@ -1125,6 +1329,58 @@ class CountMatrix:
             bcs=[self.bcs[i] for i in indices],
             matrix=submat,
         )
+
+    def select_barcodes_in_place(self, indices: np.ndarray) -> CountMatrix:
+        """Select sorted, unique barcodes, reusing this matrix's data and index arrays.
+
+        The stored entries of the kept barcodes are moved toward the front of the
+        arrays in bounded blocks, so this matrix must not be used afterwards.
+        """
+        assert isinstance(self.m, sp_sparse.csc_matrix)
+        data, indices_arr, indptr = self.m.data, self.m.indices, self.m.indptr
+        bcs = [self.bcs[i] for i in indices]
+        if len(indices) == 0:
+            submat = sp_sparse.csc_matrix((self.m.shape[0], 0), dtype=data.dtype)
+            return CountMatrix(feature_ref=self.feature_ref, bcs=bcs, matrix=submat)
+        # Group consecutive kept barcodes into runs that are contiguous in the arrays.
+        run_breaks = np.flatnonzero(np.diff(indices) != 1) + 1
+        run_first = indices[np.concatenate(([0], run_breaks))]
+        run_last = indices[np.concatenate((run_breaks - 1, [len(indices) - 1]))]
+        write = 0
+        for start, end in zip(indptr[run_first], indptr[run_last + 1], strict=True):
+            if write != start:
+                for block_start in range(start, end, _MOVE_BLOCK_SIZE):
+                    block_end = min(block_start + _MOVE_BLOCK_SIZE, end)
+                    dest = slice(write + block_start - start, write + block_end - start)
+                    data[dest] = data[block_start:block_end]
+                    indices_arr[dest] = indices_arr[block_start:block_end]
+            write += end - start
+        new_indptr = np.zeros(len(indices) + 1, dtype=indptr.dtype)
+        np.cumsum(np.diff(indptr)[indices], out=new_indptr[1:])
+        submat = sp_sparse.csc_matrix(
+            (data[:write], indices_arr[:write], new_indptr),
+            shape=(self.m.shape[0], len(indices)),
+            copy=False,
+        )
+        return CountMatrix(feature_ref=self.feature_ref, bcs=bcs, matrix=submat)
+
+    def select_nonzero_barcodes_in_place(self) -> CountMatrix:
+        """Select the barcodes with a nonzero total count, reusing this matrix's storage.
+
+        Requires non-negative counts. This matrix must not be used afterwards.
+        """
+        assert isinstance(self.m, sp_sparse.csc_matrix)
+        assert self.m.data.min(initial=0) >= 0, "count matrix has negative counts"
+        # With non-negative counts a barcode has a nonzero total exactly when it
+        # has a positive entry; maximum.reduceat avoids widening the counts.
+        has_positive = np.zeros(self.m.shape[1], dtype=bool)
+        nonempty = np.flatnonzero(np.diff(self.m.indptr))
+        if len(nonempty) > 0:
+            has_positive[nonempty] = np.maximum.reduceat(self.m.data, self.m.indptr[nonempty]) > 0
+        indices = np.flatnonzero(has_positive)
+        if len(indices) == self.m.shape[1]:
+            return self
+        return self.select_barcodes_in_place(indices)
 
     def select_barcodes_by_seq(self, barcode_seqs: Sequence[bytes]) -> CountMatrix:
         indices = self.bcs_to_ints(barcode_seqs, False)
@@ -1148,6 +1404,14 @@ class CountMatrix:
     def select_features_by_ids(self, feature_ids: Iterable[bytes]) -> CountMatrix:
         return self.select_features(self.feature_ids_to_ints(feature_ids))
 
+    def _non_gex_feature_indices(self) -> Iterator[int]:
+        """Yield the indices of all features whose type is not gene expression."""
+        return (
+            feature.index
+            for feature in self.feature_ref.feature_defs
+            if feature.feature_type != rna_library.GENE_EXPRESSION_LIBRARY_TYPE
+        )
+
     def remove_genes_not_on_list(self, gene_indices_to_keep: Iterable[int]) -> CountMatrix:
         """Removes all features that are GEX and not on this list, keeping all others.
 
@@ -1160,11 +1424,7 @@ class CountMatrix:
             A copy of this matrix subset to the GEX feature indices requested and all other
             feature types.
         """
-        indices = list(gene_indices_to_keep)
-        for feature in self.feature_ref.feature_defs:
-            if feature.feature_type != rna_library.GENE_EXPRESSION_LIBRARY_TYPE:
-                indices.append(feature.index)
-        return self.select_features(indices)
+        return self.select_features((*gene_indices_to_keep, *self._non_gex_feature_indices()))
 
     def select_barcodes_and_genes_targeted(
         self,
@@ -1185,13 +1445,11 @@ class CountMatrix:
             `feature_defs` index order (this is what `remove_genes_not_on_list` produces).
         """
         # Build the full feature index list in the same order as remove_genes_not_on_list.
-        feature_indices = list(gene_indices_to_keep)
-        for feature in self.feature_ref.feature_defs:
-            if feature.feature_type != rna_library.GENE_EXPRESSION_LIBRARY_TYPE:
-                feature_indices.append(feature.index)
-        return self._select_bcs_and_features_csc(bc_indices, feature_indices)
+        return self._select_bcs_and_features_csc(
+            bc_indices, [*gene_indices_to_keep, *self._non_gex_feature_indices()]
+        )
 
-    def _select_bcs_and_features_csc(
+    def _select_bcs_and_features_csc(  # noqa: PLR0915
         self,
         bc_indices: Sequence[int] | np.ndarray,
         feature_indices: Sequence[int],
@@ -1249,7 +1507,7 @@ class CountMatrix:
                 np.concatenate(([0], np.clip(chunk_boundaries, 0, n_bcs_new), [n_bcs_new]))
             )
 
-            def _walk_chunk(c_lo: int, c_hi: int):
+            def _walk_chunk(c_lo: int, c_hi: int):  # noqa: ANN202
                 """Gather kept (col_id, new_feat_index, data) for chunk [c_lo, c_hi).
 
                 Returns (kept_col_ids, kept_feat_new, kept_data). All transients
@@ -1334,33 +1592,31 @@ class CountMatrix:
         """Select the subset of gene-expression features for genes in a specific genome."""
         indices = []
         for feature in self.feature_ref.feature_defs:
-            if feature.feature_type == rna_library.DEFAULT_LIBRARY_TYPE:
+            if feature.feature_type == rna_library.DEFAULT_LIBRARY_TYPE:  # noqa: SIM102
                 if feature.tags["genome"] == genome:
                     indices.append(feature.index)
         return self.select_features(indices)
 
     def select_features_by_types(self, feature_types: Container[str]) -> CountMatrix:
         """Select the subset of gene-expression features by genome and feature type."""
-        indices = []
-        for feature in self.feature_ref.feature_defs:
-            if feature.feature_type in feature_types:
-                indices.append(feature.index)
+        indices = [
+            feature.index
+            for feature in self.feature_ref.feature_defs
+            if feature.feature_type in feature_types
+        ]
         return self.select_features(indices)
 
     def select_features_by_type(self, feature_type: str) -> CountMatrix:
         """Select the subset of features with a particular feature type (e.g. "Gene Expression")."""
-        indices = []
-        for feature in self.feature_ref.feature_defs:
-            if feature.feature_type == feature_type:
-                indices.append(feature.index)
-        return self.select_features(indices)
+        return self.select_features_by_types({feature_type})
 
     def select_features_by_type_and_tag(self, feature_type: str, tag_type: str) -> CountMatrix:
         """Select the subset of features with a particular feature type (e.g. "Antibody Capture") and tag (e.g. "Hashtag")."""
-        indices = []
-        for feature in self.feature_ref.feature_defs:
-            if feature.feature_type == feature_type and tag_type in feature.tags:
-                indices.append(feature.index)
+        indices = [
+            feature.index
+            for feature in self.feature_ref.feature_defs
+            if feature.feature_type == feature_type and tag_type in feature.tags
+        ]
         return self.select_features(indices)
 
     def get_feature_ids_by_type(self, feature_type: str) -> list[bytes]:
@@ -1378,23 +1634,33 @@ class CountMatrix:
         """Get count of each feature by type."""
         return {ft: self.get_count_of_feature_type(ft) for ft in self.get_library_types()}
 
-    def get_genomes(self):
+    def get_genomes(self):  # noqa: ANN201
         """Get a list of the distinct genomes represented by gene expression features."""
         return self.feature_ref.get_genomes()
 
     @staticmethod
     def get_genomes_from_h5(filename: str | bytes) -> list[str]:
-        """Get a list of the distinct genomes from a matrix HDF5 file."""
+        """Get a sorted list of the distinct genomes from a matrix HDF5 file.
+
+        Excludes the empty-string genome of feature barcoding, matching
+        FeatureReference.get_genomes.
+        """
         filename = ensure_binary(filename)
         h5_version = CountMatrix.get_format_version_from_h5(filename)
         if h5_version == 1:
             return CountMatrix._get_genomes_from_legacy_v1_h5(filename)
         else:
             with h5.File(filename, "r") as f:
-                return CountMatrix.load_feature_ref_from_h5_group(f[MATRIX]).get_genomes()
+                all_tag_keys = CountMatrix._load_distinct_feature_strings(
+                    f[MATRIX], "_all_tag_keys"
+                )
+                if GENOME_FEATURE_TAG not in all_tag_keys:
+                    return []
+                genomes = CountMatrix._load_distinct_feature_strings(f[MATRIX], GENOME_FEATURE_TAG)
+                return sorted(genome for genome in genomes if genome)
 
     @staticmethod
-    def _get_genomes_from_legacy_v1_h5(filename):
+    def _get_genomes_from_legacy_v1_h5(filename):  # noqa: ANN001, ANN205
         """Get a list of the distinct genomes from a legacy h5py.File (format version 1)."""
         with h5.File(ensure_binary(filename), "r") as f:
             return list(f.keys())
@@ -1459,7 +1725,11 @@ class CountMatrix:
         return (mean_per_feature, var_per_feature)
 
     def get_subselected_counts(
-        self, list_feature_ids=None, list_barcodes=None, log_transform=False, library_type=None
+        self,
+        list_feature_ids=None,  # noqa: ANN001
+        list_barcodes=None,  # noqa: ANN001
+        log_transform=False,  # noqa: ANN001
+        library_type=None,  # noqa: ANN001
     ) -> np.ndarray[tuple[int], np.dtype[np.int_]]:
         """Get counts per barcode, sliced various ways.
 
@@ -1470,9 +1740,9 @@ class CountMatrix:
         subselect_matrix = self
 
         if library_type is not None:
-            assert (
-                library_type in rna_library.RECOGNIZED_FEATURE_TYPES
-            ), "library_type not recognized"
+            assert library_type in rna_library.RECOGNIZED_FEATURE_TYPES, (
+                "library_type not recognized"
+            )
             subselect_matrix = subselect_matrix.select_features_by_type(library_type)
 
         if list_feature_ids is not None:
@@ -1488,9 +1758,11 @@ class CountMatrix:
         return counts_feature
 
     def get_numbcs_per_feature(self) -> np.ndarray[tuple[int], np.dtype[np.int_]]:
+        """Return the number of barcodes with a nonzero count for each feature."""
         return sum_sparse_matrix(self.m > 0, axis=1)
 
     def get_top_bcs(self, cutoff: int) -> np.ndarray:
+        """Return the indices of the barcodes with the highest counts, up to cutoff."""
         reads_per_bc = self.get_counts_per_bc()
         index = max(0, min(reads_per_bc.size, cutoff) - 1)
         value = sorted(reads_per_bc, reverse=True)[index]
@@ -1500,12 +1772,13 @@ class CountMatrix:
         """Return the number of features with at least one nonzero entry across all barcodes."""
         return int(np.count_nonzero(self.get_numbcs_per_feature()))
 
-    def save_mex(
+    def save_mex(  # noqa: ANN201
         self,
         base_dir: str,
         save_features_func: Callable[[FeatureReference, str, bool], None],
         metadata: dict | None = None,
         compress: bool = True,
+        num_threads: int = 1,
     ):
         """Save in Matrix Market Exchange format.
 
@@ -1515,6 +1788,8 @@ class CountMatrix:
                                      a file describing the features.
           metadata (dict): Optional metadata to encode into the comments as JSON.
           compress: Whether to compress output files with gzip.
+          num_threads: Number of threads used to format and compress the matrix entries when
+                       writing an integer matrix with `compress`.
         """
         # Stream MEX triples directly from the CSC arrays. The previous implementation
         # called self.tocoo() which allocated a coo_matrix holding nnz-sized copies of
@@ -1540,7 +1815,9 @@ class CountMatrix:
             field = "real"
             fmt = b"%i %i %15g\n"
         else:
-            raise ValueError(f"Unsupported data type for the matrix: {self.m.dtype}")
+            raise ValueError(  # noqa: TRY003
+                f"Unsupported data type for the matrix: {self.m.dtype}"
+            )
 
         assert isinstance(self.m, sp_sparse.csc_matrix)
 
@@ -1554,28 +1831,43 @@ class CountMatrix:
 
         comment = b"metadata_json: " + tk_safe_json.safe_jsonify(metadata).encode()
 
-        with cr_io.open_maybe_gzip(out_matrix_fn, "wb") as stream:
-            # write initial header line
-            stream.write(f"%%MatrixMarket matrix {rep} {field} {symmetry}\n".encode())
+        header = b"".join(
+            [
+                f"%%MatrixMarket matrix {rep} {field} {symmetry}\n".encode(),
+                *(b"%" + line + b"\n" for line in comment.split(b"\n")),
+                b"%i %i %i\n" % (rows, cols, self.m.nnz),
+            ]
+        )
+        indptr = self.m.indptr.astype(np.int64, copy=False)
+        indices = self.m.indices
+        data = self.m.data
 
-            # write comments
-            for line in comment.split(b"\n"):
-                stream.write(b"%")
-                stream.write(line)
-                stream.write(b"\n")
-
-            # write shape spec
-            stream.write(b"%i %i %i\n" % (rows, cols, self.m.nnz))
-            # write row, col, val in 1-based indexing, iterating the CSC by column.
-            indptr = self.m.indptr
-            indices = self.m.indices
-            data = self.m.data
-            for col in range(cols):
-                col1 = col + 1
-                start = int(indptr[col])
-                end = int(indptr[col + 1])
-                for k in range(start, end):
-                    stream.write(fmt % (int(indices[k]) + 1, col1, data[k]))
+        if (
+            compress
+            and field == "integer"
+            and indices.dtype in (np.int32, np.int64)
+            and data.dtype in (np.uint32, np.int32, np.uint64, np.int64)
+            and all(array.flags.c_contiguous for array in (indptr, indices, data))
+        ):
+            write_mex_gz_triplets(
+                out_matrix_fn,
+                header,
+                indptr,
+                indices,
+                data,
+                level=2,
+                num_threads=num_threads,
+            )
+        else:
+            with cr_io.open_maybe_gzip(out_matrix_fn, "wb") as stream:
+                stream.write(header)
+                # write row, col, val in 1-based indexing, iterating the CSC by column.
+                for col in range(cols):
+                    col1 = col + 1
+                    start = int(indptr[col])
+                    end = int(indptr[col + 1])
+                    for k in range(start, end):
+                        stream.write(fmt % (int(indices[k]) + 1, col1, data[k]))
 
         # both GEX and ATAC provide an implementation of this in respective feature_ref.py
         save_features_func(self.feature_ref, base_dir, compress=compress)
@@ -1586,19 +1878,16 @@ class CountMatrix:
 
     @staticmethod
     def _get_format_version_from_handle(ofile: h5.File) -> int:
-        if MATRIX_H5_VERSION_KEY in ofile.attrs:
-            version = ofile.attrs[MATRIX_H5_VERSION_KEY]
-        else:
-            version = 1
+        version = ofile.attrs.get(MATRIX_H5_VERSION_KEY, 1)
         return version
 
     @staticmethod
-    def get_format_version_from_h5(filename: bytes | str):
+    def get_format_version_from_h5(filename: bytes | str):  # noqa: ANN205
         with h5.File(ensure_binary(filename), "r") as f:
             return CountMatrix._get_format_version_from_handle(f)
 
     @staticmethod
-    def _validate_h5_file(filename):
+    def _validate_h5_file(filename):  # noqa: ANN001, ANN205
         if isinstance(filename, IOBase | pathlib.PosixPath):
             fn = filename
         else:
@@ -1608,18 +1897,24 @@ class CountMatrix:
                 h5_constants.H5_FILETYPE_KEY not in f.attrs
                 or ensure_str(f.attrs[h5_constants.H5_FILETYPE_KEY]) != MATRIX_H5_FILETYPE
             ):
-                raise ValueError("HDF5 file is not a valid matrix HDF5 file.")
+                raise ValueError("HDF5 file is not a valid matrix HDF5 file.")  # noqa: TRY003
             version = CountMatrix._get_format_version_from_handle(f)
             if version > MATRIX_H5_VERSION:
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     f"Matrix HDF5 file format version ({version}) is a newer version that is not supported by this version of the software."
                 )
-            if version >= MATRIX_H5_VERSION and MATRIX not in f.keys():
-                raise ValueError('Could not find the "matrix" group inside the matrix HDF5 file.')
+            if version >= MATRIX_H5_VERSION and MATRIX not in f:
+                raise ValueError(  # noqa: TRY003
+                    'Could not find the "matrix" group inside the matrix HDF5 file.'
+                )
         return fn, version
 
     @staticmethod
-    def load_h5_file(filename, col_start: int | None = None, col_end: int | None = None):
+    def load_h5_file(  # noqa: ANN205
+        filename,  # noqa: ANN001
+        col_start: int | None = None,
+        col_end: int | None = None,
+    ):
         """Load a matrix H5 file, optionally subsetting down to a particular range of columns if requests.
 
         Args:
@@ -1636,25 +1931,40 @@ class CountMatrix:
         with h5.File(fn, "r") as f:
             if version < MATRIX_H5_VERSION:
                 if col_start is not None or col_end is not None:
-                    raise ValueError(
+                    raise ValueError(  # noqa: TRY003
                         "Subsetting columns when loading legacy H5 files is not supported."
                     )
                 # raise ValueError('Matrix HDF5 file format version (%d) is an older version that is no longer supported.' % version)
                 return CountMatrix.from_legacy_v1_h5(f)
             if col_start is not None or col_end is not None:
                 if col_start is None or col_end is None:
-                    raise ValueError("Both or neither argument col_start/col_end must be provided.")
+                    raise ValueError(  # noqa: TRY003
+                        "Both or neither argument col_start/col_end must be provided."
+                    )
                 return CountMatrix.load_columns_from_file(f[MATRIX], col_start, col_end)
             else:
                 return CountMatrix.load(f[MATRIX])
 
     @classmethod
-    def load_data_for_library_type_from_h5(cls, filename: str, library_type: str):
+    def load_data_for_library_type_from_h5(  # noqa: ANN206
+        cls, filename: str | bytes, library_type: str
+    ):
         """Load a matrix H5 file, subsetting to the features of the specified library type."""
+        filename = ensure_str(filename)
         indptr, indices, data = load_matrix_by_filtered_feature_type(filename, library_type)
-        feature_ref = cls.load_feature_ref_from_h5_file(filename).select_features_by_type(
-            library_type
+        full_feature_ref = cls.load_feature_ref_from_h5_file(filename)
+        feature_ref = full_feature_ref.select_features_by_type(library_type)
+        # The loader keeps row indices of the full matrix; renumber them to the selected features.
+        selected_rows = np.flatnonzero(
+            [fd.feature_type == library_type for fd in full_feature_ref.feature_defs]
         )
+        if len(selected_rows) < full_feature_ref.get_num_features():
+            new_row_index = np.zeros(full_feature_ref.get_num_features(), dtype=indices.dtype)
+            new_row_index[selected_rows] = np.arange(len(selected_rows), dtype=indices.dtype)
+            # Renumber in place, in bounded blocks, to avoid a second full-size index array.
+            for start in range(0, len(indices), _REMAP_BLOCK_SIZE):
+                block = indices[start : start + _REMAP_BLOCK_SIZE]
+                np.take(new_row_index, block, out=block)
         # Check to make sure indptr increases monotonically (to catch overflow bugs)
         assert np.all(np.diff(indptr) >= 0)
         rows, cols, _ = cls.load_dims_from_h5(filename)
@@ -1666,12 +1976,14 @@ class CountMatrix:
         return cls(feature_ref=feature_ref, bcs=bcs, matrix=matrix)
 
     @staticmethod
-    def count_cells_from_h5(filename):
+    def count_cells_from_h5(filename):  # noqa: ANN001, ANN205
+        """Return the number of barcodes stored in a matrix HDF5 file."""
         _, bcs, _ = CountMatrix.load_dims_from_h5(filename)
         return bcs
 
     @staticmethod
-    def load_chemistry_from_h5(filename):
+    def load_chemistry_from_h5(filename):  # noqa: ANN001, ANN205
+        """Return the chemistry description stored in a matrix HDF5 file."""
         with tables.open_file(ensure_str(filename), "r") as f:
             try:
                 chemistry = f.get_node_attr("/", h5_constants.H5_CHEMISTRY_DESC_KEY)
@@ -1692,17 +2004,17 @@ class CountMatrix:
         bcs = set()
         for x in bcs_per_genome.values():
             bcs |= x
-        bcs = list(sorted(bcs))
+        bcs = sorted(bcs)
         return self.select_barcodes_by_seq(bcs)
 
     @staticmethod
-    def h5_path(base_path):
+    def h5_path(base_path):  # noqa: ANN001, ANN205
         return os.path.join(base_path, "hdf5", "matrices.hdf5")
 
     def normalise_library_type_by_control_features(
         self,
         library_type: str,
-        scale_factor: int | float,
+        scale_factor: float,
         control_feature_names: list[str] | list[bytes],
     ) -> int:
         """Normalise the features of a library type by control features in the matrix.
@@ -1791,7 +2103,7 @@ class CountMatrix:
 
         # Update normalize tag in the feature ref of the matrix
         features_normalized_set = set(self.get_feature_ids_by_type(library_type))
-        features_label_dict = {x: "TRUE" for x in features_normalized_set}
+        features_label_dict = dict.fromkeys(features_normalized_set, "TRUE")
         if NORMALIZATION_TAG_IN_H5 not in self.feature_ref.all_tag_keys:
             self.feature_ref.add_tag(NORMALIZATION_TAG_IN_H5, features_label_dict, "FALSE")
         else:
@@ -1811,6 +2123,10 @@ class CountMatrix:
     def get_non_zero_entries_by_library_type_from_h5(filename: str, library_type: str) -> int:
         """Get the number of non-zero entries in a matrix h5 file for given library type features without loading the matrix into memory.
 
+        Reads only the feature_type dataset and streams the indices dataset in fixed-size
+        blocks, so memory use is bounded by the feature count and the block size rather than
+        by the number of non-zero entries or the cost of building the full FeatureReference.
+
         Args:
         filename: Path to the h5 file.
         library_type: Library type for which to count non-zero entries. E.g. "Gene Expression".
@@ -1819,14 +2135,19 @@ class CountMatrix:
         int: Number of non-zero entries for {library_type} features.
         """
         with h5.File(filename, "r") as h5_file:
-            feature_defs = CountMatrix.load_feature_ref_from_h5_group(h5_file[MATRIX]).feature_defs
-            library_type_indicators = np.fromiter(
-                (ftr_def.feature_type == library_type for ftr_def in feature_defs),
-                dtype=bool,
+            matrix_group = h5_file[MATRIX]
+            feature_types = matrix_group[h5_constants.H5_FEATURE_REF_ATTR][FEATURE_TYPE][:]
+            distinct_types, type_index = np.unique(feature_types, return_inverse=True)
+            is_library_type = np.array(
+                [cr_h5.decode_ascii_xml(x) == library_type for x in distinct_types], dtype=bool
+            )[type_index]
+            if not is_library_type.any():
+                return 0
+            indices = matrix_group[h5_constants.H5_MATRIX_INDICES_ATTR]
+            return sum(
+                int(np.count_nonzero(is_library_type[indices[start : start + _NNZ_BLOCK_SIZE]]))
+                for start in range(0, indices.shape[0], _NNZ_BLOCK_SIZE)
             )
-            indices = h5_file[MATRIX][h5_constants.H5_MATRIX_INDICES_ATTR]
-            num_non_zero_indices = int(sum(library_type_indicators[x] for x in indices[::]))
-        return num_non_zero_indices
 
 
 def merge_matrices(h5_filenames: list[str]) -> CountMatrix | None:
@@ -1842,8 +2163,11 @@ def merge_matrices(h5_filenames: list[str]) -> CountMatrix | None:
     return matrix
 
 
-def create_merged_matrix_from_col_concat(
-    in_h5_filenames, out_h5_filename, extra_attrs=None, sw_version=None
+def create_merged_matrix_from_col_concat(  # noqa: ANN201
+    in_h5_filenames,  # noqa: ANN001
+    out_h5_filename,  # noqa: ANN001
+    extra_attrs=None,  # noqa: ANN001
+    sw_version=None,  # noqa: ANN001
 ):
     """Merge several h5 files into one larger matrix file.
 
@@ -1865,12 +2189,12 @@ def create_merged_matrix_from_col_concat(
     # Dimensions are tuple of row/column/nnz
     dimensions = [CountMatrix.load_dims_from_h5(f) for f in in_h5_filenames]
     total_nnz = sum(x[2] for x in dimensions)
-    assert np.all(
-        x[0] == dimensions[0][0] for x in dimensions
-    ), "Not all row dimensions were the same"
-    assert np.all(
-        x[1] == dimensions[0][1] for x in dimensions
-    ), "Not all col dimensions were the same"
+    assert np.all(x[0] == dimensions[0][0] for x in dimensions), (
+        "Not all row dimensions were the same"
+    )
+    assert np.all(x[1] == dimensions[0][1] for x in dimensions), (
+        "Not all col dimensions were the same"
+    )
 
     # Load the indptrs and figure out which columns each file has
     fn_start_ends = []
@@ -1888,7 +2212,9 @@ def create_merged_matrix_from_col_concat(
     last_start = -1
     for _, start, end in fn_start_ends:
         if start < last_end or end <= last_end or start < last_start:
-            raise ValueError("H5 files to be concatenated were not unique sets of columns")
+            raise ValueError(  # noqa: TRY003
+                "H5 files to be concatenated were not unique sets of columns"
+            )
         last_end = end
         last_start = start
 
@@ -1902,13 +2228,11 @@ def create_merged_matrix_from_col_concat(
         if extra_attrs:
             _save_extra_attrs(outfile, extra_attrs)
         matrix: h5.Group = outfile[MATRIX]
-        # pylint: disable-next=no-member
-        ind_ptr = CountMatrix._load_indptr_from_matrix_group(matrix).astype(np.uint64)
+        ind_ptr = CountMatrix.load_indptr_from_matrix_group(matrix).astype(np.uint64)
         end = len(matrix[to_append[0]])
         # Resize everything to expected total size
         for dset_name in to_append:
             dset = matrix[dset_name]
-            # pylint: disable-next=no-member
             dset.resize((total_nnz,))
         # Now append new data to this
         for small_file, s_start, s_end in fn_start_ends[1:]:
@@ -1929,10 +2253,13 @@ def create_merged_matrix_from_col_concat(
         matrix[h5_constants.H5_MATRIX_INDPTR_ATTR][:] = ind_ptr
 
 
-def make_matrix_attrs_count(sample_id: str, gem_groups: list[int], chemistry: str) -> dict[
+def make_matrix_attrs_count(
+    sample_id: str, gem_groups: list[int], chemistry: str
+) -> dict[
     str,
     str | np.ndarray[tuple[int], np.dtype[np.int_] | np.dtype[np.bytes_]],
 ]:
+    """Build the HDF5 attribute dict for a count matrix (library ID, gem groups, chemistry)."""
     unique_gem_groups = sorted(set(gem_groups))
     matrix_attrs: dict[
         str, str | np.ndarray[tuple[int], np.dtype[np.int_] | np.dtype[np.bytes_]]
@@ -1950,7 +2277,7 @@ def make_matrix_attrs_count(sample_id: str, gem_groups: list[int], chemistry: st
     return matrix_attrs
 
 
-def load_matrix_h5_metadata(filename):
+def load_matrix_h5_metadata(filename):  # noqa: ANN001, ANN201
     """Get matrix metadata attributes from an HDF5 file."""
     # TODO: Consider moving these to the MATRIX key instead of the root group
     filename = ensure_binary(filename)
@@ -1975,10 +2302,12 @@ def load_matrix_h5_metadata(filename):
 
 
 # (needed for compatibility with v1 matrices)
-def _load_matrix_legacy_v1_h5_metadata(filename: str):
+def _load_matrix_legacy_v1_h5_metadata(filename: str):  # noqa: ANN202
     attrs = {}
     with tables.open_file(filename, "r") as f:
-        all_attrs = f.get_node("/")._v_attrs
+        # `_v_attrs` is PyTables' own public naming convention (leading
+        # underscore denotes "system", not private).
+        all_attrs = f.get_node("/")._v_attrs  # noqa: SLF001, pylint: disable=protected-access
         for key in h5_constants.H5_METADATA_ATTRS:
             if hasattr(all_attrs, key):
                 val = getattr(all_attrs, key)
@@ -1992,7 +2321,7 @@ def _load_matrix_legacy_v1_h5_metadata(filename: str):
     return attrs
 
 
-def load_matrix_h5_custom_attrs(filename):
+def load_matrix_h5_custom_attrs(filename):  # noqa: ANN001, ANN201
     """Get matrix metadata attributes from an HDF5 file."""
     filename = ensure_binary(filename)
     h5_version = CountMatrix.get_format_version_from_h5(filename)
@@ -2000,15 +2329,12 @@ def load_matrix_h5_custom_attrs(filename):
         # no support for custom attrs in older versions
         return {}
 
-    attrs = {}
     with h5.File(filename, "r") as f:
-        for key, val in f.attrs.items():
-            if key not in MATRIX_H5_BUILTIN_ATTRS:
-                attrs[key] = val
-        return attrs
+        return {key: val for key, val in f.attrs.items() if key not in MATRIX_H5_BUILTIN_ATTRS}
 
 
-def make_library_map_aggr(gem_group_index) -> dict[str, np.ndarray]:
+def make_library_map_aggr(gem_group_index) -> dict[str, np.ndarray]:  # noqa: ANN001
+    """Build the library-ID/original-gem-group mapping attrs for an aggregated matrix."""
     # store gem group mapping for use by Cell Loupe
     library_ids = []
     original_gem_groups = []
@@ -2023,20 +2349,21 @@ def make_library_map_aggr(gem_group_index) -> dict[str, np.ndarray]:
     return library_map
 
 
-def get_gem_group_index(matrix_h5: str):
+def get_gem_group_index(matrix_h5: str):  # noqa: ANN201
+    """Return the gem-group-number to (library_id, original_gem_group) mapping, or None."""
     with tables.open_file(matrix_h5, mode="r") as f:
         try:
             library_ids = f.get_node_attr("/", h5_constants.H5_LIBRARY_ID_MAPPING_KEY)
             original_gem_groups = f.get_node_attr("/", h5_constants.H5_ORIG_GEM_GROUP_MAPPING_KEY)
         except AttributeError:
             return None
-    library_map = {}
-    for ng, (lid, og) in enumerate(zip(library_ids, original_gem_groups), start=1):
-        library_map[ng] = (lid, og)
-    return library_map
+    return {
+        ng: (lid, og)
+        for ng, (lid, og) in enumerate(zip(library_ids, original_gem_groups, strict=False), start=1)
+    }
 
 
-def inplace_csc_column_normalize_l2(X):
+def inplace_csc_column_normalize_l2(X):  # noqa: ANN001, ANN201
     """Perform in-place column L2-normalization of input matrix X.
 
     >>> import numpy as np

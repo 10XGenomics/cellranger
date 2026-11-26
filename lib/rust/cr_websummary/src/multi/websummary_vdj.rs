@@ -1,4 +1,3 @@
-#![expect(missing_docs)]
 use super::websummary::MetricsTraitWrapper;
 use crate::alert::AlertLevel;
 use crate::{
@@ -10,13 +9,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::Value;
 use websummary_derive::Alert;
 
+const FLEX_VDJ_BETA_MESSAGE: &str = "Flex V(D)J is currently in beta development. Cell calling, V(D)J metrics, and clonotypes may change as protocols are optimized. Please interpret these results with caution and contact your 10x Genomics representative for any questions.";
+
+/// VDJ parameters table for web summary.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Default)]
 #[serde(into = "GenericTable")]
 pub struct VdjParametersTable {
+    /// The chemistry name.
     pub chemistry: String,
+    /// The VDJ reference name.
     pub vdj_reference: Option<String>,
+    /// The VDJ reference path.
     pub vdj_reference_path: Option<String>,
+    /// Whether gamma delta analysis was used.
     pub gamma_delta: bool,
+    /// Whether denovo analysis was used.
     pub denovo: bool,
 }
 
@@ -68,6 +75,14 @@ impl Alert for VdjParametersTable {
             message: r"Multiplexing performance cannot be guaranteed".into(),
             });
         }
+        if ctx.is_rtl {
+            alerts.push(AlertSpec {
+                level: AlertLevel::Info,
+                title: "Flex V(D)J is in beta".to_string(),
+                formatted_value: String::default(),
+                message: FLEX_VDJ_BETA_MESSAGE.to_string(),
+            });
+        }
         if self.denovo {
             alerts.push(AlertSpec {
                 level: AlertLevel::Warn,
@@ -81,38 +96,81 @@ impl Alert for VdjParametersTable {
     }
 }
 
+/// VDJ diagnostics.
 #[derive(Serialize, Clone, Default)]
 pub struct VdjDiagnostics {
+    /// Filter metrics.
     pub filter_metrics: Option<Value>,
 }
 
+/// Clonotype information for web summary.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ClonotypeInfo {
+    /// The clonotype table.
     pub table: GenericTable,
+    /// The clonotype plot.
     pub plot: PlotlyChart,
+    /// The help text.
     pub help: TitleWithHelp,
 }
 
 impl Alert for ClonotypeInfo {}
 
+/// Sample VDJ web summary.
 #[derive(Serialize, Clone, Alert)]
 pub struct SampleVdjWebSummary {
+    /// Clonotype information.
     pub clonotype_info: Option<ClonotypeInfo>,
+    /// Barcode rank plot.
     pub barcode_rank_plot: Option<ChartWithHelp>,
+    /// Metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
 }
 
 impl SampleVdjWebSummary {
+    /// Remove large data for size reduction.
     pub fn remove_large_data(&mut self) {
         self.clonotype_info = None;
     }
 }
 
+/// Library VDJ web summary.
 #[derive(Serialize, Clone, Alert)]
 pub struct LibraryVdjWebSummary {
+    /// The parameters table.
     pub parameters_table: VdjParametersTable,
-    pub barcode_rank_plot: Option<ChartWithHelp>, // None if there are 0 cells
+    /// Barcode rank plot. None if there are 0 cells.
+    pub barcode_rank_plot: Option<ChartWithHelp>,
+    /// Metrics.
     #[serde(skip)]
     pub metrics: MetricsTraitWrapper,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flex_vdj_alerts(is_rtl: bool) -> Vec<AlertSpec> {
+        let ctx = AlertContext {
+            is_rtl,
+            ..Default::default()
+        };
+        VdjParametersTable::default()
+            .alerts(&ctx)
+            .into_iter()
+            .filter(|a| a.message == FLEX_VDJ_BETA_MESSAGE)
+            .collect()
+    }
+
+    #[test]
+    fn flex_vdj_beta_alert_only_for_flex() {
+        assert_eq!(flex_vdj_alerts(true).len(), 1);
+        assert!(flex_vdj_alerts(false).is_empty());
+    }
+
+    #[test]
+    fn flex_vdj_beta_alert_is_info_level() {
+        assert!(matches!(flex_vdj_alerts(true)[0].level, AlertLevel::Info));
+    }
 }

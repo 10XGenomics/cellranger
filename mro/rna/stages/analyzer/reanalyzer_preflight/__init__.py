@@ -1,7 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10x Genomics, Inc. All rights reserved.
 #
+
+"""Validate that the filtered matrix input to reanalyze is readable and compatible with this version."""
 
 import os
 
@@ -20,7 +20,7 @@ stage REANALYZER_PREFLIGHT(
 """
 
 
-def main(args, outs):
+def main(args, _outs):  # noqa: ANN001, ANN201
     if not (args.filtered_matrices_h5 and os.path.exists(args.filtered_matrices_h5)):
         martian.exit(f"Filtered matrices do not exist: {args.filtered_matrices_h5}")
 

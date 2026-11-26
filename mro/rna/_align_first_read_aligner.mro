@@ -1,0 +1,133 @@
+#
+# Copyright (c) 2026 10X Genomics, Inc. All rights reserved.
+#
+
+@include "_cr_lib_stages.mro"
+
+pipeline _ALIGN_FIRST_READ_ALIGNER(
+    in  CountInputs        count_inputs,
+    in  AlignerSettings    aligner_settings,
+    in  map<ChemistryDef>  chemistry_defs,
+    in  map<string>        config_inferred_platforms,
+    in  bool               is_pd,
+    in  bool               is_spatial,
+    in  json               chunks,
+    in  csv                target_features,
+    in  FeatureConfig      feature_config,
+    in  V1PatternFixParams v1_pattern_fix_params,
+    out ReadAlignerOutputs read_aligner_outputs,
+)
+{
+    call ALIGN_FIRST_PROCESS_READS(
+        chemistry_defs  = self.chemistry_defs,
+        read_chunks     = self.chunks,
+        target_features = self.target_features,
+        feature_config  = self.feature_config,
+        skip_read_id    = self.count_inputs.no_bam,
+        *               = self.count_inputs,
+    )
+
+    call MAKE_CORRECTION_MAP(
+        barcode_segment_counts = ALIGN_FIRST_PROCESS_READS.barcode_segment_counts,
+        chemistry_defs         = self.chemistry_defs,
+    )
+
+    call RESCUE_SHUNTED_READS(
+        ambiguous_reads          = ALIGN_FIRST_PROCESS_READS.ambiguous_reads,
+        corrected_barcode_counts = ALIGN_FIRST_PROCESS_READS.corrected_barcode_counts,
+        barcode_segment_counts   = ALIGN_FIRST_PROCESS_READS.barcode_segment_counts,
+        correction_map           = MAKE_CORRECTION_MAP.correction_map,
+        valid_read_metrics       = ALIGN_FIRST_PROCESS_READS.bc_correct_summary,
+        chemistry_defs           = self.chemistry_defs,
+        read_chunks              = self.chunks,
+        feature_counts           = ALIGN_FIRST_PROCESS_READS.feature_counts,
+        feature_reference_binary = ALIGN_FIRST_PROCESS_READS.feature_reference_binary,
+        reference_info           = self.count_inputs.reference_info,
+        target_set               = self.count_inputs.target_set,
+        no_bam                   = self.count_inputs.no_bam,
+        alignments               = ALIGN_FIRST_PROCESS_READS.alignments,
+    )
+
+    call COUNT_UMIS_BY_BARCODE(
+        chemistry_defs            = self.chemistry_defs,
+        config_inferred_platforms = self.config_inferred_platforms,
+        read_chunks               = self.chunks,
+        reference_info            = self.count_inputs.reference_info,
+        target_set                = self.count_inputs.target_set,
+        aligned_reads             = ALIGN_FIRST_PROCESS_READS.aligned_reads,
+        rescued_reads             = RESCUE_SHUNTED_READS.rescued_reads,
+        afpr_discarded_reads      = ALIGN_FIRST_PROCESS_READS.discarded_reads,
+        rescue_discarded_reads    = RESCUE_SHUNTED_READS.discarded_reads,
+        invalid_barcode_metrics   = RESCUE_SHUNTED_READS.invalid_barcode_metrics,
+        feature_reference_binary  = ALIGN_FIRST_PROCESS_READS.feature_reference_binary,
+        corrected_barcode_counts  = RESCUE_SHUNTED_READS.corrected_barcode_counts,
+        filter_umis               = true,
+        min_crispr_reads_per_umi  = self.count_inputs.min_crispr_reads_per_umi,
+    )
+
+    call MERGE_METRICS(
+        summaries = [
+            ALIGN_FIRST_PROCESS_READS.summary,
+            RESCUE_SHUNTED_READS.summary,
+            COUNT_UMIS_BY_BARCODE.summary,
+        ],
+    )
+
+    # Compatibility stub: consumes is_pd, is_spatial, v1_pattern_fix_params,
+    # and aligner_settings which are accepted for API parity with _READ_ALIGNER
+    # but not used in the align-first path.  This call is disabled whenever
+    # no_minimap is true (always true for RTL/Flex probe assays).  All
+    # ALIGN_AND_COUNT inputs that are not available in this pipeline are passed
+    # as null; the stage never executes so these values are never read.
+    call ALIGN_AND_COUNT(
+        is_pd                     = self.is_pd,
+        is_spatial                = self.is_spatial,
+        v1_pattern_fix_params     = self.v1_pattern_fix_params,
+        aligner_settings          = self.aligner_settings,
+        read_chunks               = self.chunks,
+        reference_path            = self.count_inputs.reference_info.transcriptome_info.reference_path,
+        read_shards               = null,
+        feature_counts            = null,
+        feature_reference_binary  = null,
+        target_set                = null,
+        minimap_index             = null,
+        tx_bed                    = null,
+        chemistry_defs            = null,
+        config_inferred_platforms = null,
+        include_exons             = null,
+        include_introns           = null,
+        no_bam                    = null,
+        transcriptome_min_score   = null,
+        trim_polya_min_score      = null,
+        trim_tso_min_score        = null,
+        star_parameters           = null,
+        corrected_barcode_counts  = null,
+        invalid_barcode_counts    = null,
+        barcode_subset            = null,
+        min_crispr_reads_per_umi  = self.count_inputs.min_crispr_reads_per_umi,
+    ) using (
+        disabled = self.aligner_settings.no_minimap,
+    )
+
+    return (
+        read_aligner_outputs = {
+            alignments:               RESCUE_SHUNTED_READS.alignments,
+            annotation_files:         null,
+            bam_header:               null,
+            barcode_summary:          COUNT_UMIS_BY_BARCODE.barcode_summary,
+            bc_umi_info:              COUNT_UMIS_BY_BARCODE.bc_umi_info,
+            corrected_barcode_counts: RESCUE_SHUNTED_READS.corrected_barcode_counts,
+            counts_bc_order:          COUNT_UMIS_BY_BARCODE.counts_bc_order,
+            feature_reference_binary: ALIGN_FIRST_PROCESS_READS.feature_reference_binary,
+            make_shard_bc_counts:     null,
+            no_tx_alignments:         true,
+            per_barcode_metrics:      COUNT_UMIS_BY_BARCODE.per_barcode_metrics,
+            per_read_gap_align:       [],
+            pos_sorted:               [],
+            probe_barcode_counts:     COUNT_UMIS_BY_BARCODE.probe_barcode_counts,
+            read_subsample:           [],
+            sequencing_metrics:       ALIGN_FIRST_PROCESS_READS.sequencing_metrics,
+            summary:                  MERGE_METRICS.summary,
+        },
+    )
+}

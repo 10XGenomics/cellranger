@@ -1,6 +1,5 @@
 //! Martian stage WRITE_MULTI_WEB_SUMMARY
 //! Write HTML files for websummaries.
-#![deny(missing_docs)]
 
 use super::parse_multi_config::CellCalling;
 use crate::cell_annotation_ws_parameters::{
@@ -16,27 +15,26 @@ use crate::stages::parse_multi_config::{CommonInputs, CountInputs};
 use crate::stages::pick_beam_analyzer::BeamAnalyzerOutputs;
 use crate::{HtmlFile, PerLibrarySequencingMetrics, SequencingMetricsFormat};
 use anyhow::{Context, Result, anyhow, bail};
-use barcode::whitelist::{RTLMultiplexingBarcodeType, categorize_rtl_multiplexing_barcode_id};
-use cr_types::chemistry::{ChemistryDefs, ChemistryDefsExt, ChemistryName};
-use cr_types::reference::feature_reference::{FeatureConfig, SpecificityControls};
-use cr_types::reference::reference_info::MULTI_GENOME_SEPARATOR;
-use cr_types::websummary::{AlertConfig, ExtractMode, MetricEtlConfig};
+use barcode::{RTLMultiplexingBarcodeType, categorize_rtl_multiplexing_barcode_id};
 use cr_types::{
-    AlignerParam, BarcodeMultiplexingType, CellLevel, CrMultiGraph, Fingerprint, GenomeName,
-    LibraryType, ReadLevel, Sample, SampleAssignment, SequencingPlatform, TargetingMethod,
+    AlertConfig, AlignerParam, BarcodeMultiplexingType, COMMAND_LINE_ENV_DEFAULT_VALUE,
+    COMMAND_LINE_ENV_VARIABLE_NAME, CellLevel, ChemistryDefs, ChemistryDefsExt, ChemistryName,
+    CrMultiGraph, ExtractMode, FeatureConfig, Fingerprint, GenomeName, LibraryType,
+    MULTI_GENOME_SEPARATOR, MetricEtlConfig, ReadLevel, Sample, SampleAssignment,
+    SequencingPlatform, SpecificityControls, TargetingMethod,
 };
-use cr_websummary::multi::antigen::clonotype_specificity_heatmap;
-use cr_websummary::multi::metrics::{
+use cr_websummary::antigen::clonotype_specificity_heatmap;
+use cr_websummary::metrics::{
     ActiveConditions, CountAndPercentTransformer, MetricTier, MetricsProcessor, load_metrics_etl,
     load_metrics_etl_special,
 };
-use cr_websummary::multi::plots::{
+use cr_websummary::plots::{
     PlotType, format_barcode_rank_plot, format_barnyard_biplot, format_histogram,
     format_jibes_biplots, format_tags_on_umap_plot, format_umi_on_umap_plot,
     library_median_genes_plot_from_metrics, library_sequencing_saturation_plot_from_metrics,
     sample_median_genes_plot_from_metrics,
 };
-use cr_websummary::multi::websummary::{
+use cr_websummary::websummary::{
     CELL_ANNOTATION_ADVERTISEMENT_STRING, CountParametersTable, ExperimentalDesign,
     JsonMetricSummary, LibraryAntibodyOrAntigenWebSummary, LibraryCmoWebSummary,
     LibraryCrisprWebSummary, LibraryCustomFeatureWebSummary, LibraryGexWebSummary,
@@ -57,7 +55,7 @@ use martian_filetypes::FileTypeRead;
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::tabular_file::CsvFile;
 use metric::{TxHashMap, join_metric_name};
-use multi::config::{
+use multi::{
     MultiConfigCsv, MultiConfigCsvFile, PROBE_BARCODE_ID_GROUPING, ProbeBarcodeIterationMode,
 };
 use ordered_float::NotNan;
@@ -87,7 +85,7 @@ pub struct JibesBiplotHistogramData {
     pub resources: MultiSharedResource,
 }
 
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity)]
 #[derive(Clone, Deserialize, MartianStruct)]
 pub struct StageInputs {
     pub per_sample_metrics: TxHashMap<SampleAssignment, Option<JsonFile<TxHashMap<String, Value>>>>,
@@ -227,7 +225,7 @@ impl LibWsBuilder {
         self.multi_config
             .feature
             .as_ref()
-            .and_then(|x| x.reference_path.as_ref().map(|r| r.display().to_string()))
+            .and_then(|x| x.reference_path.as_ref().map(ToString::to_string))
     }
 
     /// Return the cmo-set input by the user
@@ -235,7 +233,7 @@ impl LibWsBuilder {
         self.multi_config
             .gene_expression
             .as_ref()
-            .and_then(|x| x.cmo_set.as_ref().map(|r| r.display().to_string()))
+            .and_then(|x| x.cmo_set.as_ref().map(ToString::to_string))
     }
 
     /// Build the library websummary.
@@ -424,14 +422,14 @@ impl LibWsBuilder {
             String::new()
         };
 
-        let reference_path = count_inputs
-            .reference_info
-            .as_ref()
-            .and_then(|x| x.get_reference_path());
         Ok(CountParametersTable {
             chemistry: self.chemistry_description_with_manual(library_type),
             introns_included: count_inputs.include_introns,
-            reference_path: reference_path.map(|x| x.display().to_string()),
+            reference_path: self
+                .multi_config
+                .gene_expression
+                .as_ref()
+                .and_then(|x| x.user_provided_reference_path().map(ToString::to_string)),
             transcriptome,
             feature_ref_path: self.get_feature_ref(),
             cmo_set_path: self.get_cmo_set(),
@@ -732,7 +730,6 @@ impl LibWsBuilder {
             has_gdna,
             include_introns: self.alert_context.include_introns,
             has_vdj_reference: false,
-            has_q30_scores: true, // overridden locally when we extract sequencing_metrics per library
         }
     }
 
@@ -1218,33 +1215,42 @@ impl LibWsBuilder {
         let Some(all_seq_metrics) = contents.sequencing_metrics.remove(&library_type) else {
             panic!("sequencing metrics for {library_type} not found")
         };
-        // Look up the sequencing platform for this library type from the multi config.
+        // Look up the sequencing platform for this library type from the multi config. A library
+        // of this type is guaranteed to exist: the `sequencing_metrics` lookup above already
+        // panics otherwise.
         let platform = self
             .multi_config
-            .libraries
-            .libs
-            .iter()
-            .find(|lib| lib.feature_type == library_type)
-            .map(|lib| lib.platform);
-        let active_conditions = ActiveConditions {
-            has_q30_scores: platform != Some(SequencingPlatform::Sbx),
-            ..*active_conditions
-        };
+            .library_platform(library_type)
+            .expect("sequencing metrics were found for this library type, so a library must exist");
+        let inferred_platform = self
+            .lib_metrics
+            .get(&join_metric_name(library_type, "inferred_platform"))
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<SequencingPlatform>().ok());
+        let has_q30_scores = SequencingPlatform::display_q30_scores(platform, inferred_platform);
         for mut seq_metrics in all_seq_metrics {
-            seq_metrics.sequencing_platform = platform
-                .filter(|p| *p != SequencingPlatform::Illumina)
-                .map(|p| p.to_string());
+            seq_metrics.sequencing_platform =
+                (platform != SequencingPlatform::Illumina).then(|| platform.to_string());
+            if !has_q30_scores {
+                // Q30 thresholds aren't valid for this platform (see `display_q30_scores`);
+                seq_metrics.q30_barcode = None;
+                seq_metrics.q30_gem_barcode = None;
+                seq_metrics.q30_probe_barcode = None;
+                seq_metrics.q30_umi = None;
+                seq_metrics.q30_read1 = None;
+                seq_metrics.q30_read2 = None;
+            }
             metrics.extend(self.special_metrics_proc.process_group(
                 "sequencing_metrics",
                 section,
-                &active_conditions,
+                active_conditions,
                 &self.alert_context,
                 &seq_metrics,
             )?);
             metrics.extend(self.special_metrics_proc.process_group(
                 "sequencing_metrics_q30",
                 section,
-                &active_conditions,
+                active_conditions,
                 &self.alert_context,
                 &seq_metrics,
             )?);
@@ -1464,6 +1470,7 @@ impl SampleWsBuilder<'_> {
                 data: sample_ws,
             }],
             experimental_design: ExperimentalDesign {
+                command_line: command_line_from_env(),
                 csv: self.csv_str.to_string(),
                 multiplexing_method: self.multiplexing_method,
                 is_rtl: self.lib_ws_builder.is_rtl,
@@ -1756,7 +1763,7 @@ impl SampleWsBuilder<'_> {
         )?;
 
         if let Some(antigen_vdj_metrics) = self.antigen_vdj_metrics.as_ref() {
-            #[allow(non_snake_case)]
+            #[expect(non_snake_case)]
             #[derive(JsonReport)]
             struct Metrics<'a> {
                 feature_type: &'a str,
@@ -1997,13 +2004,7 @@ fn get_metric(metrics: &TxHashMap<String, Value>, key: &str) -> Result<Option<Nu
     match metrics.get(key) {
         Some(val) => match val {
             Value::Number(n) => Ok(Some(n.clone())),
-            Value::String(s) => {
-                if s.to_lowercase() == "nan" {
-                    Ok(None)
-                } else {
-                    bail!("JSON metric {key} had unexpected type {val:?}");
-                }
-            }
+            Value::String(s) if s.to_lowercase() == "nan" => Ok(None),
             _ => {
                 bail!("JSON metric {key} had unexpected type {val:?}");
             }
@@ -2440,11 +2441,9 @@ impl MartianStage for WriteMultiWebSummary {
                         files.get(&sample).and_then(|x| {
                             x.as_ref().map(|x| {
                                 x.cell_type_websummary_bundles
-                                    .iter()
-                                    .filter_map(|(_, y)| {
-                                        y.as_ref().map(|y| Some(y.read()).transpose())
-                                    })
-                                    .collect::<Result<Vec<_>>>()
+                                    .values()
+                                    .filter_map(|y| y.as_ref().map(|y| Some(y.read()).transpose()))
+                                    .try_collect()
                             })
                         })
                     })
@@ -2720,9 +2719,30 @@ fn is_barnyard(count_inputs: Option<&CountInputs>) -> bool {
     })
 }
 
+/// The command line this pipeline was invoked with, or an empty string if the
+/// wrapper did not record one.
+fn command_line_from_env() -> String {
+    command_line_or_empty(std::env::var(COMMAND_LINE_ENV_VARIABLE_NAME).ok())
+}
+
+fn command_line_or_empty(raw: Option<String>) -> String {
+    raw.filter(|x| x != COMMAND_LINE_ENV_DEFAULT_VALUE)
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod test {
-    use crate::stages::write_multi_web_summary::sanitize_json_str;
+    use crate::stages::write_multi_web_summary::{command_line_or_empty, sanitize_json_str};
+
+    #[test]
+    fn test_command_line_or_empty() {
+        assert_eq!(command_line_or_empty(None), "");
+        assert_eq!(command_line_or_empty(Some("NA".to_string())), "");
+        assert_eq!(
+            command_line_or_empty(Some("cellranger count --id=x".to_string())),
+            "cellranger count --id=x"
+        );
+    }
 
     #[test]
     fn test_sanitize_json_str() {

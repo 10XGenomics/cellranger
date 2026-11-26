@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2016 10X Genomics, Inc. All rights reserved.
 #
+"""Run bcl2fastq against a generated sample sheet to demultiplex a sequencing run."""
 
 from __future__ import annotations
 
@@ -18,47 +17,52 @@ import tenkit.log_subprocess as tk_proc
 
 __MRO__ = """
 stage BCL2FASTQ_WITH_SAMPLESHEET(
-    in  path     run_path,
-    in  path     output_path,
-    in  path     interop_output_path,
-    in  csv      samplesheet_path,
-    in  string   bases_mask,
-    in  string   bcl2fastq1_args,
-    in  string   bcl2fastq2_args,
-    in  string   bc_read_type,
-    in  string   si_read_type,
-    in  int      max_bcl2fastq_threads,
-    in  bool     dual_indexed_flowcell,
-    in  bool     filter_single_index,
-    out path     fastq_path,
-    out path     interop_path,
-    out bool     rc_i2_read,
-    out map      file_read_types_map,
-    out string   bcl2fastq_version,
-    out string   bcl2fastq_args,
-    src py       "stages/make_fastqs/bcl2fastq_with_samplesheet"
-)
-split using (
+    in  path   run_path,
+    in  path   output_path,
+    in  path   interop_output_path,
+    in  csv    samplesheet_path,
+    in  string bases_mask,
+    in  string bc_read_type,
+    in  string si_read_type,
+    in  string bcl2fastq1_args,
+    in  string bcl2fastq2_args,
+    in  int    max_bcl2fastq_threads,
+    in  bool   dual_indexed_flowcell,
+    in  bool   filter_single_index,
+    out path   fastq_path,
+    out path   interop_path,
+    out bool   rc_i2_read,
+    out map    file_read_types_map,
+    out string bcl2fastq_version,
+    out string bcl2fastq_args,
+    src py     "stages/make_fastqs/bcl2fastq_with_samplesheet",
+) split (
+) using (
+    volatile = strict,
 )
 """
 
 
-def split(args):
+def split(args):  # noqa: ANN001, ANN201
     # Illumina bcl2fastq2 guide recommends 32GB RAM
     return {"chunks": [{"__threads": args.max_bcl2fastq_threads, "__mem_gb": 32}]}
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     run_bcl2fastq(args, outs)
 
 
-def remove_deprecated_args(argstr, major_ver: tk_bcl.Bcl2FastqVersion, full_ver: bytes):
+def remove_deprecated_args(  # noqa: ANN201
+    argstr,  # noqa: ANN001
+    major_ver: tk_bcl.Bcl2FastqVersion,
+    full_ver: bytes,
+):
     """Given the argstr to pass into bcl2fastq, parse out.
 
     any deprecated arguments and return the tokenized list.
     """
     arglist = shlex.split(argstr.strip())
-    if major_ver == tk_bcl.Bcl2FastqVersion.V2:
+    if major_ver == tk_bcl.Bcl2FastqVersion.V2:  # noqa: SIM102
         # TENKIT-58 -d/--demultiplex-threads no longer supported
         # bcl2fastq 2.19 says that --ignore-missing-controls is also deprecated
         if full_ver >= b"2.19":
@@ -77,7 +81,7 @@ def remove_deprecated_args(argstr, major_ver: tk_bcl.Bcl2FastqVersion, full_ver:
     return arglist
 
 
-def join(args, outs, chunk_args, chunk_outs):
+def join(args, outs, _chunk_args, chunk_outs):  # noqa: ANN001, ANN201
     chunk = chunk_outs[0]
 
     # if --output-dir and --interop-dir not overridden, move
@@ -98,7 +102,8 @@ def join(args, outs, chunk_args, chunk_outs):
     outs.bcl2fastq_args = chunk.bcl2fastq_args
 
 
-def run_bcl2fastq(args, outs):
+def run_bcl2fastq(args, outs):  # noqa: ANN001, ANN201
+    """Invoke bcl2fastq to demultiplex a run into FASTQs."""
     if args.output_path:
         outs.fastq_path = args.output_path
 
@@ -143,7 +148,7 @@ def run_bcl2fastq(args, outs):
     # Will call martian.exit() with an error message if there isn't
     # a compatible version available
     hostname = socket.gethostname()
-    (major_ver, full_ver) = rta_info.check_bcl2fastq(hostname)
+    major_ver, full_ver = rta_info.check_bcl2fastq(hostname)
     outs.bcl2fastq_version = full_ver
 
     martian.log_info(f"Using bcl2fastq version: {ensure_str(full_ver)}")

@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
 #
+"""Constants for HDF5 matrix I/O and memory-usage estimation."""
 
 MATRIX_MEM_GB_MULTIPLIER = 2.6  # Increased from 2.0 to enable high-diversity samples
 VIS_HD_MATRIX_MEM_GB_MULTIPLIER = 1.0

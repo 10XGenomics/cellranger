@@ -1,15 +1,15 @@
-#![expect(missing_docs)]
+//! Martian stage MAKE_FILTER_SWITCH
+
 use anyhow::Result;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use serde::{Deserialize, Serialize};
-use vdj_filter_barcodes::filter_log::FilterSwitch;
+use vdj_filter_barcodes::FilterSwitch;
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
 pub struct StageInputs {
     pub disable_count: Option<bool>,
     pub is_antibody_only: Option<bool>,
-    pub is_non_targeted_gex: Option<bool>,
     pub multiplet_filter: Option<bool>,
     pub shared_contig_filter: Option<bool>,
     pub umi_baseline_filter: Option<bool>,
@@ -20,9 +20,10 @@ pub struct StageOutputs {
     pub filter_switch: FilterSwitch,
 }
 
+/// Martian stage MAKE_FILTER_SWITCH
 pub struct MakeFilterSwitch;
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for MakeFilterSwitch {
     type StageInputs = StageInputs;
     type StageOutputs = StageOutputs;
@@ -30,14 +31,13 @@ impl MartianMain for MakeFilterSwitch {
         let StageInputs {
             disable_count,
             is_antibody_only,
-            is_non_targeted_gex,
             multiplet_filter,
             shared_contig_filter,
             umi_baseline_filter,
         } = args;
 
-        let mut filter_switch = match (disable_count, is_antibody_only, is_non_targeted_gex) {
-            (Some(false), Some(false), Some(true)) => FilterSwitch {
+        let mut filter_switch = match (disable_count, is_antibody_only) {
+            (Some(false), Some(false)) => FilterSwitch {
                 asm_shared_contig: false,
                 enclone_shared_contig: false,
                 enclone_umi: false,

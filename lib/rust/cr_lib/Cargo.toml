@@ -1,10 +1,11 @@
 [[bin]]
 name = 'cr_lib'
+path = 'src/bin/cr_lib.rs'
 test = false
 
 [dependencies]
 assert_approx_eq = '1'
-base64 = '0.22'
+memory-stats = '1'
 num = '0.4'
 pariter = '0.6'
 
@@ -16,6 +17,9 @@ path = '../barcode'
 
 [dependencies.barcode_extensions]
 path = '../barcode_extensions'
+
+[dependencies.base64]
+workspace = true
 
 [dependencies.bazel_utils]
 path = '../bazel_utils'
@@ -34,6 +38,9 @@ path = '../cr_types'
 
 [dependencies.cr_websummary]
 path = '../cr_websummary'
+
+[dependencies.crossbeam-channel]
+workspace = true
 
 [dependencies.csv]
 workspace = true
@@ -59,14 +66,14 @@ workspace = true
 [dependencies.hostname]
 workspace = true
 
+[dependencies.io]
+path = '../io'
+
 [dependencies.itertools]
 workspace = true
 
 [dependencies.json_report_derive]
 path = '../json_report_derive'
-
-[dependencies.lazy_static]
-workspace = true
 
 [dependencies.log]
 workspace = true
@@ -85,9 +92,6 @@ path = '../metric'
 
 [dependencies.metric_derive]
 path = '../metric_derive'
-
-[dependencies.minimap2]
-workspace = true
 
 [dependencies.multi]
 path = '../multi'
@@ -108,6 +112,9 @@ path = '../par_proc'
 workspace = true
 
 [dependencies.parquet_derive]
+workspace = true
+
+[dependencies.rammap]
 workspace = true
 
 [dependencies.rand]
@@ -168,6 +175,9 @@ path = '../tx_annotation'
 [dependencies.umi]
 path = '../umi'
 
+[dependencies.universal_io]
+path = '../universal_io'
+
 [dependencies.vartrix]
 path = '../vartrix'
 
@@ -194,6 +204,7 @@ workspace = true
 
 [package]
 authors = ['10x Genomics']
+autobins = false
 default-run = 'cr_lib'
 edition = '2024'
 name = 'cr_lib'

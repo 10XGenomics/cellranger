@@ -1,13 +1,15 @@
-//! HandleNoClonotyping stage code
-#![expect(missing_docs)]
+//! Martian stage HANDLE_NO_CLONOTYPING
 
-use anyhow::{Context, Result};
+use anyhow::Result;
+use io::hard_link_file;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
+use martian_filetypes::{LazyFileTypeIO, LazyWrite};
 use serde::{Deserialize, Serialize};
-use vdj_ann::annotate::ContigAnnotation;
+use vdj_ann::ContigAnnotation;
 
+/// The source of contig annotations, which varies by pipeline and mode
 #[derive(Debug, Clone, Deserialize, MartianStruct)]
 pub struct ContigAnnotationSource {
     merged_liblevel: Option<JsonFile<Vec<ContigAnnotation>>>,
@@ -40,6 +42,8 @@ impl ContigAnnotationSource {
 pub struct HandleNoClonotypingStageInputs {
     contigs: ContigAnnotationSource,
     disable_clonotyping: bool,
+    /// Restrict VDJ cell calls to Gene Expression cell calls when clonotyping is disabled.
+    restrict_to_gex_cells: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
@@ -47,27 +51,47 @@ pub struct HandleNoClonotypingStageOutputs {
     final_contig_annotations: JsonFile<Vec<ContigAnnotation>>,
 }
 
-// This is our stage struct
+/// Return whether the contig is annotated as a cell, restricted to Gene Expression cells
+/// when `restrict_to_gex_cells` is set. A contig without a Gene Expression cell call is
+/// not restricted.
+fn is_cell_after_restriction(ann: &ContigAnnotation, restrict_to_gex_cells: bool) -> bool {
+    if restrict_to_gex_cells {
+        ann.is_cell && ann.is_gex_cell.unwrap_or(true)
+    } else {
+        ann.is_cell
+    }
+}
+
+/// Martian stage HANDLE_NO_CLONOTYPING
 pub struct HandleNoClonotyping;
 
-#[make_mro(stage_name = HANDLE_NO_CLONOTYPING)]
+#[make_mro(stage_name = HANDLE_NO_CLONOTYPING, volatile = strict)]
 impl MartianMain for HandleNoClonotyping {
     type StageInputs = HandleNoClonotypingStageInputs;
     type StageOutputs = HandleNoClonotypingStageOutputs;
     fn main(&self, args: Self::StageInputs, rover: MartianRover) -> Result<Self::StageOutputs> {
         let src = args.contigs.get_annotation(args.disable_clonotyping);
 
-        let dest: JsonFile<_> = rover.make_path("all_contig_annotations.json");
-        std::fs::copy(&src, &dest).with_context(|| {
-            format!(
-                "Error: unable to copy {} to {}",
-                &src.as_ref().display(),
-                &dest.as_ref().display()
-            )
-        })?;
+        let final_contig_annotations: JsonFile<Vec<ContigAnnotation>> =
+            rover.make_path("final_contig_annotations");
+        // Clonotyping applies the Gene Expression cell restriction itself.
+        let restrict_to_gex_cells = args.disable_clonotyping && args.restrict_to_gex_cells;
+        if restrict_to_gex_cells {
+            let mut writer = final_contig_annotations.lazy_writer()?;
+            for ann in src.lazy_reader()? {
+                let ann: ContigAnnotation = ann?;
+                writer.write_item(&ContigAnnotation {
+                    is_cell: is_cell_after_restriction(&ann, restrict_to_gex_cells),
+                    ..ann
+                })?;
+            }
+            writer.finish()?;
+        } else {
+            hard_link_file(&src, &final_contig_annotations)?;
+        }
 
         Ok(HandleNoClonotypingStageOutputs {
-            final_contig_annotations: dest,
+            final_contig_annotations,
         })
     }
 }

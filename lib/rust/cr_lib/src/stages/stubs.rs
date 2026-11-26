@@ -1,4 +1,3 @@
-#![deny(missing_docs)]
 use anyhow::Result;
 use barcode::Barcode;
 use martian_derive::MartianStruct;

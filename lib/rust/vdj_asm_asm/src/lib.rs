@@ -1,22 +1,42 @@
 //! vdj_asm_asm
 #![deny(missing_docs)]
-pub mod airrfilter;
-pub mod asm_call_cells;
-pub mod asm_metrics;
-mod assembly;
-pub use assembly::{Assembly, BarcodeDataBriefFile};
 mod adapter;
-pub mod assembly_types;
+mod airrfilter;
+mod asm_call_cells;
+mod asm_metrics;
+mod assembly;
+mod assembly_types;
 mod contig_aligner;
-pub mod filter_exact_clonotypes;
-pub mod filter_sample_specific;
-pub mod make_exact_clonotypes;
-pub mod make_filter_switch;
-pub mod merge_per_sample_annotations;
-pub mod subset_assembly_outs;
+mod filter_exact_clonotypes;
+mod filter_sample_specific;
+mod make_exact_clonotypes;
+mod make_filter_switch;
+mod merge_per_sample_annotations;
+mod split_contig_bam;
+mod subset_assembly_outs;
 mod translator;
-pub mod write_ann_csv;
-pub mod write_contig_outs;
+mod write_ann_csv;
+mod write_contig_outs;
+
+pub use self::airrfilter::AirrFilter;
+pub use self::asm_call_cells::{AsmCallCells, AsmCallCellsStageInputs};
+pub use self::asm_metrics::{AsmMetrics, AsmMetricsStageInputs};
+pub use self::assembly::{Assembly, BarcodeDataBriefFile};
+pub use self::assembly_types::{
+    AssemblyStageInputs, BamBaiFile, BamFile, ContigSummaryRow, FastaFile, FastqFile, UmiSummaryRow,
+};
+pub use self::filter_exact_clonotypes::{FilterExactClonotypes, FilterExactClonotypesStageInputs};
+pub use self::filter_sample_specific::{FilterSampleSpecific, FilterSampleSpecificStageInputs};
+pub use self::make_exact_clonotypes::{MakeExactClonotypes, MakeExactClonotypesStageInputs};
+pub use self::make_filter_switch::MakeFilterSwitch;
+pub use self::merge_per_sample_annotations::MergePerSampleAnnotations;
+pub use self::split_contig_bam::{SplitContigBam, SplitContigBamStageInputs};
+pub use self::subset_assembly_outs::{SubsetAssemblyOuts, SubsetAssemblyOutsStageInputs};
+pub use self::write_ann_csv::{ContigAnnotationCsvRow, WriteAnnCsv, WriteAnnCsvStageInputs};
+pub use self::write_contig_outs::{
+    BedFile, WriteContigOuts, WriteContigOutsStageInputs, extract_chain_category_from_contig,
+    extract_chain_type_from_contig,
+};
 
 // initialize insta test harness
 #[cfg(test)]

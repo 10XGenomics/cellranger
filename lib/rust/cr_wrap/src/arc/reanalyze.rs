@@ -1,18 +1,18 @@
 //! Args for the reanalyze sub-command
-#![expect(missing_docs)]
 
 use crate::arc::aggr::AggrDefs;
 use crate::arc::types::{ForceCellsArgs, MAX_CLUSTERS_RANGE, MinCounts, validate_distance};
 use crate::mrp_args::MrpArgs;
 use crate::utils::{CliPath, validate_id};
-use anyhow::{Context, Result, bail};
-use clap::{self, Parser};
+use anyhow::{Context, Result, bail, ensure};
+use clap::Parser;
 use csv::StringRecord;
 use ordered_float::NotNan;
-use serde::{self, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
 
+/// Reanalyze parameters.
 #[derive(Parser, Debug, Clone)]
 pub struct ReanalyzeArgs {
     /// A unique run id and output folder name [a-zA-Z0-9_-]+ of maximum length
@@ -99,24 +99,24 @@ pub struct ReanalyzeArgs {
     #[clap(long)]
     pub dry: bool,
 
+    /// Martian parameters.
     #[clap(flatten)]
     pub mrp: MrpArgs,
 }
 
 impl ReanalyzeArgs {
+    /// Create the Martian MRO parameters.
     pub fn to_mro_args(&self) -> Result<ReanalyzeMro> {
         // Validate input parameters.
-        if self.peaks.is_none()
-            && self.barcodes.is_none()
-            && self.parameters.is_none()
-            && self.force_cells.min_atac_count.is_none()
-            && self.force_cells.min_gex_count.is_none()
-        {
-            bail!(
-                "One of these arguments must be specified: --peaks, or --params, or --barcodes, or
-                both --min-atac-count and --min-gex-count."
-            );
-        }
+        ensure!(
+            self.peaks.is_some()
+                || self.barcodes.is_some()
+                || self.parameters.is_some()
+                || self.force_cells.min_atac_count.is_some()
+                || self.force_cells.min_gex_count.is_some(),
+            "One of these arguments must be specified: --peaks, or --params, or --barcodes, \
+             or both --min-atac-count and --min-gex-count."
+        );
 
         if let Some(csv_path) = &self.aggregation_csv {
             AggrDefs::from_csv(csv_path).map(|_| ())?;
@@ -124,14 +124,12 @@ impl ReanalyzeArgs {
 
         // Index path and check exists
         let index = CliPath::from(self.atac_fragments.as_ref().with_extension("gz.tbi"));
-        if !index.as_ref().is_file() {
-            bail!(
-                "Expected fragments index file at path {:?}, but it does not exist or is not readable.
-                    Make sure the argument to --fragments has extension .tsv.gz and that the index
-                    file with extension .tsv.gz is present in the same dir.",
-                index.as_ref()
-            );
-        }
+        ensure!(
+            index.is_file(),
+            "Expected fragments index file at path {index:?}, but it does not exist or is not \
+             readable. Make sure the argument to --fragments has extension .tsv.gz and that the \
+             index file with extension .tsv.gz is present in the same dir.",
+        );
         let params = self
             .parameters
             .as_ref()
@@ -164,9 +162,10 @@ pub struct NumPcs(pub usize);
 impl NumPcs {
     pub fn validate(&self) -> Result<()> {
         let k = self.0;
-        if !(2..=100).contains(&k) {
-            bail!("invalid value = {k}: value must satisfy 2 <= value <= 100");
-        }
+        ensure!(
+            (2..=100).contains(&k),
+            "invalid value = {k}: value must satisfy 2 <= value <= 100"
+        );
         Ok(())
     }
 }
@@ -219,12 +218,10 @@ impl ReanalyzeParams {
         let mut values = StringRecord::new();
         for res in reader.records() {
             let record = res.context("Error processing --params")?;
-            if record.len() != 2 {
-                bail!(
-                    "Row {record:?} of the parameters CSV has > 2 elements. \
-                     Each row must be of the form 'parameter,value'"
-                );
-            }
+            ensure!(
+                record.len() == 2,
+                "Each row of the parameters CSV must have the form 'parameter,value': {record:?}"
+            );
             header.push_field(&record[0]);
             values.push_field(&record[1]);
         }
@@ -232,9 +229,7 @@ impl ReanalyzeParams {
             .deserialize(Some(&header))
             .context("Error processing --params")?;
         parameters.validate().context("Error processing --params")?;
-        if parameters.is_none() {
-            bail!("Supplied parameters file is empty");
-        }
+        ensure!(!parameters.is_none(), "Supplied parameters file is empty");
         Ok(parameters)
     }
 

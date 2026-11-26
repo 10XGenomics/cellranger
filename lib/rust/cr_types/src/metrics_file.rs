@@ -1,20 +1,25 @@
 //! Martian filetype for representing metrics JSON files.
 //! Use this type for any metrics JSON file whose contents is not represented
 //! by a static type.
-#![expect(missing_docs)]
+
 use anyhow::{Context, Result};
 use martian::MartianRover;
-use martian_derive::martian_filetype;
 use martian_filetypes::FileTypeRead;
 use martian_filetypes::json_file::JsonFile;
 use metric::{JsonReport, JsonReporter, TxHashMap};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufWriter;
 
-martian_filetype! { MetricsFile, "json" }
+#[expect(missing_docs)]
+mod filetypes {
+    use martian_derive::martian_filetype;
+    use serde::{Deserialize, Serialize};
+    martian_filetype! { MetricsFile, "json" }
+}
+pub use filetypes::MetricsFile;
 
 impl MetricsFile {
     /// Write the provided serializable object into this JSON file.

@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved
 #
 """Assigns tags to cells."""
@@ -33,52 +31,40 @@ stage CALL_TAGS_MARGINAL(
     out csv    marginal_tag_frequencies,
     out json   tag_contaminant_info,
     src py     "stages/feature/call_tags_marginal",
-) split (
 ) using (
+    mem_gb   = 6,
     volatile = strict,
 )
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """CALL_TAGS_MARGINAL stage inputs."""
 
     filtered_barcodes: mro_filetypes.csv
     filtered_feature_counts_matrix: mro_filetypes.h5
     throughput: str
-    multiplexing_method: None | str
-    library_type: None | str
+    multiplexing_method: str | None
+    library_type: str | None
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """CALL_TAGS_MARGINAL stage outputs."""
 
-    marginal_tag_calls_per_cell: None | mro_filetypes.csv
-    marginal_tag_frequencies: None | mro_filetypes.csv
-    tag_contaminant_info: None | mro_filetypes.json
-
-
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
-    """CALL_TAGS_MARGINAL chunk inputs."""
-
-
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
-    """CALL_TAGS_MARGINAL chunk outputs."""
+    marginal_tag_calls_per_cell: mro_filetypes.csv | None
+    marginal_tag_frequencies: mro_filetypes.csv | None
+    tag_contaminant_info: mro_filetypes.json | None
 
 
 np.random.seed(0)
 MIN_MEM_GB = 6
 
 
-def set_empty(outs: StageOutputs):
+def set_empty(outs: StageOutputs) -> None:
     """Exit with empty functional outs."""
     outs.marginal_tag_calls_per_cell = None
     outs.tag_contaminant_info = None
     outs.marginal_tag_frequencies = None
-
-
-def split(args: StageInputs):
-    return {"chunks": [], "join": {"__mem_gb": 16}}
 
 
 def _get_input_files(args: StageInputs) -> list[str]:
@@ -88,12 +74,7 @@ def _get_input_files(args: StageInputs) -> list[str]:
     ]
 
 
-def join(
-    args: StageInputs,
-    outs: StageOutputs,
-    _chunk_defs: list[ChunkInputs],
-    _chunk_outs: list[ChunkOutputs],
-):
+def main(args: StageInputs, outs: StageOutputs) -> None:
     input_files = _get_input_files(args)
     all_inputs_present = feature_utils.all_files_present(input_files)
     no_cells_found = len(feature_utils.get_gex_cell_list(args.filtered_barcodes)) == 0
@@ -112,24 +93,26 @@ def join(
 
     # exactly one of library_type or multiplexing_method is required to be set
     assert (args.library_type is None) ^ (args.multiplexing_method is None)
-    if args.multiplexing_method is not None:
-        multiplexing_method = rna_library.BarcodeMultiplexingType(args.multiplexing_method)
-        assert multiplexing_method.is_cell_multiplexed(), "Unsupported multiplexing method!"
-        library_type = multiplexing_method.multiplexing_library_type()
-        if multiplexing_method.type == rna_library.CellLevel.Hashtag:
-            filtered_tag_counts_matrix = (
-                filtered_feature_counts_matrix.select_features_by_type_and_tag(
-                    library_type, feature_ref.HASHTAG_TAG
-                )
-            )
-        else:
-            filtered_tag_counts_matrix = filtered_feature_counts_matrix.select_features_by_type(
-                library_type
-            )
-    else:
-        filtered_tag_counts_matrix = filtered_feature_counts_matrix.select_features_by_type(
-            args.library_type
+    multiplexing_method = (
+        rna_library.BarcodeMultiplexingType(args.multiplexing_method)
+        if args.multiplexing_method is not None
+        else None
+    )
+    if multiplexing_method:
+        assert multiplexing_method.is_cell_multiplexed()
+    library_type = (
+        multiplexing_method.multiplexing_library_type()
+        if multiplexing_method is not None
+        else args.library_type
+    )
+    assert library_type is not None
+    filtered_tag_counts_matrix = (
+        filtered_feature_counts_matrix.select_features_by_type_and_tag(
+            library_type, feature_ref.HASHTAG_TAG
         )
+        if multiplexing_method and multiplexing_method.type == rna_library.CellLevel.Hashtag
+        else filtered_feature_counts_matrix.select_features_by_type(library_type)
+    )
 
     if feature_utils.check_if_none_or_empty(filtered_tag_counts_matrix):
         set_empty(outs)

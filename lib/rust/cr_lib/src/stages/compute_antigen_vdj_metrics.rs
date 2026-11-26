@@ -1,5 +1,4 @@
 //! Martian stage COMPUTE_ANTIGEN_VDJ_METRICS
-#![deny(missing_docs)]
 
 use crate::BarcodeMetricsShardFile;
 use crate::align_metrics::{BarcodeKind, BarcodeMetrics, LibFeatThenBarcodeOrder, VisitorMetrics};
@@ -62,7 +61,7 @@ impl RawMetrics {
 /// Martian stage COMPUTE_ANTIGEN_VDJ_METRICS
 pub struct ComputeAntigenVdjMetrics;
 
-#[make_mro(mem_gb = 4, volatile = strict)]
+#[make_mro(volatile = strict)]
 impl MartianMain for ComputeAntigenVdjMetrics {
     type StageInputs = ComputeAntigenVdjMetricsStageInputs;
     type StageOutputs = ComputeAntigenVdjMetricsStageOutputs;

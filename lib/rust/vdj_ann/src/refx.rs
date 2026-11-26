@@ -1,14 +1,9 @@
-// Copyright (c) 2018 10X Genomics, Inc. All rights reserved.
-#![expect(missing_docs)]
-
-// This file contains code to make reference data.
-//
-// ◼ Experiment with building a reference from scratch.  This would be a better
-// ◼ solution than ad hoc editing of a flawed reference.
-//
-// ◼ Document reference sequence requirements so that a customer who wishes to
-// ◼ create a reference for a new species will know the conventions used by the
-// ◼ code.
+//! Make reference data.
+//! Experiment with building a reference from scratch. This would be a better
+//! solution than ad hoc editing of a flawed reference.
+//! Document reference sequence requirements so that a customer who wishes to
+//! create a reference for a new species will know the conventions used by the
+//! code.
 
 use anyhow::{Context, Result, ensure};
 use debruijn::dna_string::DnaString;
@@ -20,27 +15,39 @@ use std::path::Path;
 use string_utils::TextUtils;
 use vector_utils::erase_if;
 
-// RefData: this is a packaging of reference data appropriate for VDJ analysis.
-
+/// Reference data appropriate for VDJ analysis.
 #[derive(Default)]
 pub struct RefData {
+    /// Reference sequences.
     pub refs: Vec<DnaString>,
+    /// Reference headers.
     pub rheaders: Vec<String>,
+    /// Original reference headers.
     pub rheaders_orig: Vec<String>,
+    /// K-mer lookup table.
     pub rkmers_plus: Vec<(Kmer12, i32, i32)>,
-    // which V segments have matched UTRs in the reference:
+    /// Which V segments have matched UTRs in the reference.
     pub has_utr: HashMap<String, bool>,
+    /// Reference names.
     pub name: Vec<String>,
-    pub segtype: Vec<u8>,        // U, V, D, J or C
-    pub rtype: Vec<i32>,         // index in "IGH","IGK","IGL","TRA","TRB","TRD","TRG" or -1
-    pub igjs: Vec<usize>,        // index of all IGJ segments
-    pub cs: Vec<usize>,          // index of all C segments
-    pub ds: Vec<usize>,          // index of all D segments
-    pub id: Vec<i32>,            // the number after ">" on the header line
-    pub transcript: Vec<String>, // transcript name from header line
+    /// Segment types: U, V, D, J or C.
+    pub segtype: Vec<u8>,
+    /// Index in "IGH","IGK","IGL","TRA","TRB","TRD","TRG" or -1.
+    pub rtype: Vec<i32>,
+    /// Index of all IGJ segments.
+    pub igjs: Vec<usize>,
+    /// Index of all C segments.
+    pub cs: Vec<usize>,
+    /// Index of all D segments.
+    pub ds: Vec<usize>,
+    /// The number after ">" on the header line.
+    pub id: Vec<i32>,
+    /// Transcript name from header line.
+    pub transcript: Vec<String>,
 }
 
 impl RefData {
+    /// Create a new empty RefData.
     pub fn new() -> RefData {
         RefData {
             refs: Vec::<DnaString>::new(),
@@ -61,23 +68,33 @@ impl RefData {
     pub(super) fn is_u(&self, i: usize) -> bool {
         self.segtype[i] == b'U'
     }
+
+    /// Check if the reference at index i is a V segment.
     pub fn is_v(&self, i: usize) -> bool {
         self.segtype[i] == b'V'
     }
+
+    /// Check if the reference at index i is a D segment.
     pub fn is_d(&self, i: usize) -> bool {
         self.segtype[i] == b'D'
     }
+
+    /// Check if the reference at index i is a J segment.
     pub fn is_j(&self, i: usize) -> bool {
         self.segtype[i] == b'J'
     }
+
+    /// Check if the reference at index i is a C segment.
     pub fn is_c(&self, i: usize) -> bool {
         self.segtype[i] == b'C'
     }
 
+    /// Load RefData from a FASTA file.
     pub fn from_fasta(path: &Path) -> Result<Self> {
         Self::from_fasta_impl(path, None)
     }
 
+    /// Load RefData from a FASTA file with a filter on IDs.
     pub fn from_fasta_with_filter(path: &Path, ids_to_use: &HashSet<i32>) -> Result<Self> {
         Self::from_fasta_impl(path, Some(ids_to_use))
     }
@@ -106,6 +123,7 @@ impl RefData {
 // ids_to_use_opt: Optional hashSet of ids. If specified only reference
 // entries with id in the HashSet is used to construct RefData
 
+/// Build VDJ reference data from FASTA content.
 pub fn make_vdj_ref_data_core(
     refdata: &mut RefData,
     ref_fasta: &str,

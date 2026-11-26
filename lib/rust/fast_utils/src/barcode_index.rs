@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use itertools::Itertools;
 use metric::TxHashMap;
 use pyanyhow::Result;
@@ -7,7 +5,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 use serde::{Deserialize, Serialize};
 
-#[pyclass(module = "cellranger.fast_utils")]
+#[pyclass(from_py_object, module = "cellranger.fast_utils")]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MatrixBarcodeIndex(TxHashMap<String, usize>);
 

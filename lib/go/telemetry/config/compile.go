@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,9 @@ type CompiledConfig struct {
 type MetricGroup struct {
 	MetricGroupConfig
 	Metrics SortedMetricMap
+
+	// Names of the objects that nested metrics are written into.
+	objects map[string]bool
 }
 
 func (g *MetricGroup) Hash() [sha256.Size]byte {
@@ -39,6 +43,7 @@ func (g *MetricGroup) Hash() [sha256.Size]byte {
 // A compiled metric.
 type Metric struct {
 	Name   string
+	Object string `json:",omitempty"`
 	Source ValueExtractor
 	Bucket Bucketizer
 	get    func() any
@@ -64,6 +69,7 @@ func (m *Metric) WithGlob(globs map[string]string) *Metric {
 	} else {
 		return &Metric{
 			Name:   m.Name,
+			Object: m.Object,
 			Source: ve,
 			Bucket: m.Bucket,
 		}
@@ -96,21 +102,33 @@ func (m *Metric) Get() any {
 	return m.get()
 }
 
-// Fill writes this metric's value(s) into props under the given name.
+// Fill writes this metric's value(s) into props under the metric's name,
+// nested inside the object named by Object if there is one.
 // If Source is multi-valued, the result is expected to be a
 // map[string]any and each entry is written as name+"_"+suffix.
 // Otherwise the single value is written under name directly.
-func (m *Metric) Fill(name string, props SortedAnyMap) {
+// A nested metric creates its object even when its value is nil, so that
+// a packet's shape does not depend on which values were found.
+func (m *Metric) Fill(props SortedAnyMap) {
+	dest := props
+	if m.Object != "" {
+		obj, ok := props[m.Object].(SortedAnyMap)
+		if !ok {
+			obj = make(SortedAnyMap)
+			props[m.Object] = obj
+		}
+		dest = obj
+	}
 	v := m.Get()
 	if m.Source.IsMultiValue() {
 		if multi, ok := v.(map[string]any); ok {
 			for suffix, val := range multi {
-				props[name+"_"+suffix] = val
+				dest[m.Name+"_"+suffix] = val
 			}
 			return
 		}
 	}
-	props[name] = v
+	dest[m.Name] = v
 }
 
 var (
@@ -257,16 +275,74 @@ func (mg *MetricGroupConfig) compile(name string) (*MetricGroup, error) {
 			))
 		}
 	}
+	errs = append(errs, g.validateCaptures(name)...)
 	return &g, errors.Join(errs...)
 }
 
+// validateCaptures checks that captures read from plain globs with a valid
+// single-group regexp, and that templated globs only use declared captures.
+func (g *MetricGroup) validateCaptures(name string) []error {
+	var errs []error
+	for n, c := range g.Captures {
+		src, ok := g.Globs[c.Glob]
+		re, err := regexp.Compile(c.Regexp)
+		switch {
+		case !ok:
+			errs = append(errs, fmt.Errorf(
+				"%w %s: capture %s: unknown glob %q",
+				GroupConfigurationError, name, n, c.Glob))
+		case strings.Contains(src, "${"):
+			errs = append(errs, fmt.Errorf(
+				"%w %s: capture %s: glob %q is templated",
+				GroupConfigurationError, name, n, c.Glob))
+		case err != nil:
+			errs = append(errs, fmt.Errorf(
+				"%w %s: capture %s: %w",
+				GroupConfigurationError, name, n, err))
+		case re.NumSubexp() != 1:
+			errs = append(errs, fmt.Errorf(
+				"%w %s: capture %s: regexp must have exactly one group",
+				GroupConfigurationError, name, n))
+		}
+	}
+	for n, glob := range g.Globs {
+		for _, m := range globRefRegex.FindAllStringSubmatch(glob, -1) {
+			if _, ok := g.Captures[m[1]]; !ok {
+				errs = append(errs, fmt.Errorf(
+					"%w %s: glob %s: unknown capture %q",
+					GroupConfigurationError, name, n, m[1]))
+			}
+		}
+	}
+	return errs
+}
+
+var globRefRegex = regexp.MustCompile(`\$\{([^}]+)\}`)
+
 func (mg *MetricGroup) addMetric(gn string, m *Metric) error {
 	var errs []error
-	if !mg.Metrics.Add(m) {
+	if mg.Metrics[m.Key()] != nil {
 		return fmt.Errorf(
 			"%w: multiple metrics named %q in group %s",
 			MetricConfigurationError,
-			m.Name, gn)
+			m.Key(), gn)
+	}
+	if m.Object != "" && mg.Metrics[m.Object] != nil {
+		return fmt.Errorf(
+			"%w: object %q of metric %s collides with a metric of the same name in group %s",
+			MetricConfigurationError, m.Object, m.Name, gn)
+	}
+	if m.Object == "" && mg.objects[m.Name] {
+		return fmt.Errorf(
+			"%w: metric %q collides with an object of the same name in group %s",
+			MetricConfigurationError, m.Name, gn)
+	}
+	mg.Metrics.Add(m)
+	if m.Object != "" {
+		if mg.objects == nil {
+			mg.objects = make(map[string]bool)
+		}
+		mg.objects[m.Object] = true
 	}
 	if m.Source.RequiresPipeline() {
 		if m.Source.RequiresSuccess() && mg.When != WhenSuccess {
@@ -384,8 +460,13 @@ func (mc *MetricConfig) compile(presets map[string]Bucketizer) (*Metric, error) 
 		return nil, fmt.Errorf("%w %s: %w",
 			MetricConfigurationError, mc.Name, err)
 	}
+	if strings.Contains(mc.Object, "/") || strings.Contains(mc.Name, "/") {
+		return nil, fmt.Errorf("%w %s: name and object %q must not contain '/'",
+			MetricConfigurationError, mc.Name, mc.Object)
+	}
 	m := Metric{
 		Name:   mc.Name,
+		Object: mc.Object,
 		Source: v,
 	}
 	if mc.Preset != "" {

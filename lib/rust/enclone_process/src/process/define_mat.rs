@@ -1,5 +1,4 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 use crate::core::defs::{CloneInfo, EncloneControl, ExactClonotype, PotentialJoin};
 use crate::core::join_one::join_one;
@@ -7,7 +6,7 @@ use equiv::EquivRel;
 use qd::Double;
 use std::cmp::max;
 use std::collections::HashMap;
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 use vector_utils::{bin_position, next_diff1_3, next_diff12_3, unique_sort};
 
 // Define an equivalence relation on the chains, introducing connections defined by the
@@ -78,7 +77,7 @@ pub(crate) fn setup_define_mat(
 
 // This generates a cols x nexacts matrices for a given clonotype, where cols is defined by the
 // algorithm, and is the number of columns (chains) in the clonotype table.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn define_mat(
     to_bc: &HashMap<(usize, usize), Vec<String>>,
     sr: &[Vec<Double>],

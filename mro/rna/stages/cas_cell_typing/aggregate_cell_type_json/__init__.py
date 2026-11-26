@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2023 10X Genomics, Inc. All rights reserved.
 #
 
@@ -45,7 +43,7 @@ def read_past_opening_bracket(f: TextIO) -> None:
     while True:
         char = f.read(1)
         if not char:
-            raise ValueError("Unexpected end of file while searching for '['")
+            raise ValueError("Unexpected end of file while searching for '['")  # noqa: TRY003
         # Ignore whitespace
         if char.isspace():
             continue
@@ -53,7 +51,7 @@ def read_past_opening_bracket(f: TextIO) -> None:
         if char == "[":
             return
         else:
-            raise ValueError(
+            raise ValueError(  # noqa: TRY003
                 f"File does not start with a JSON array. Found '{char}' instead of '['."
             )
 
@@ -81,7 +79,7 @@ def stream_copy_until_closing_bracket(in_f: TextIO, out_f: TextIO, chunk_size: i
                 # Write everything *before* the last bracket
                 out_f.write(buffer[:last_bracket_pos])
             else:
-                raise ValueError("File does not end with a closing bracket ']'.")
+                raise ValueError("File does not end with a closing bracket ']'.")  # noqa: TRY003
             break  # End of the stream
         else:
             # If not the last chunk, write the entire current buffer to the output file.
@@ -89,7 +87,7 @@ def stream_copy_until_closing_bracket(in_f: TextIO, out_f: TextIO, chunk_size: i
             buffer = next_chunk
 
 
-def aggregate_json_gz_files(files_to_process, out_file_path):
+def aggregate_json_gz_files(files_to_process, out_file_path):  # noqa: ANN001, ANN201
     """Aggregate JSON GZ files."""
     # Open the output file in text mode ('wt')
     with gzip.open(out_file_path, "wt", encoding="utf-8") as out_file:
@@ -121,7 +119,7 @@ def aggregate_json_gz_files(files_to_process, out_file_path):
         out_file.write("]")
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.cell_types_all_methods:
         martian.clear(outs)
         return

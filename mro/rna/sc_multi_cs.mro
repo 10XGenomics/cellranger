@@ -15,6 +15,7 @@ struct CountInputsMinimal(
     int                r1_length,
     int                r2_length,
     bool               is_not_multiplexed,
+    bool               align_first,
     bool               no_bam,
     bool               filter_probes,
     bool               enable_tsne,
@@ -27,14 +28,12 @@ struct CountInputsMinimal(
     bool               tenx_cmos,
     float              min_assignment_confidence,
     int                min_crispr_umi_threshold,
-    string             tenx_cloud_token_path,
+    int                min_crispr_reads_per_umi,
+    path               tenx_cloud_token_path,
     string             cell_annotation_model,
     bool               skip_cell_annotation,
     string             star_parameters,
     int                umi_min_read_length,
-    string             aligner,
-    string             minimap_preset,
-    bool               no_minimap,
 )
 
 pipeline FULL_VDJ_INPUTS(
@@ -100,6 +99,7 @@ pipeline FULL_VDJ_INPUTS(
 pipeline FULL_COUNT_INPUTS(
     in  CountInputsMinimal cs_inputs,
     in  string[]           allowed_chems,
+    out bool               align_first,
     out csv                target_set,
     out string             target_set_name,
     out SampleDef[]        sample_def,
@@ -125,8 +125,6 @@ pipeline FULL_COUNT_INPUTS(
     out bool               include_introns,
     out bool               skip_cell_annotation,
     out string             targeting_method,
-    out string             aligner,
-    out string             minimap_preset,
     out GeneticDemuxParams genetic_demux_params,
     out bool               check_library_compatibility,
     out string[]           count_allowed_chems,
@@ -135,11 +133,11 @@ pipeline FULL_COUNT_INPUTS(
     out bool               tenx_cmos,
     out float              min_assignment_confidence,
     out int                min_crispr_umi_threshold,
+    out int                min_crispr_reads_per_umi,
     out csv[]              annotations,
     out string             cell_annotation_model,
-    out string             tenx_cloud_token_path,
+    out path               tenx_cloud_token_path,
     out bool               enable_tsne,
-    out bool               no_minimap,
     out string             star_parameters,
     out int                umi_min_read_length,
 )
@@ -195,12 +193,12 @@ pipeline FULL_COUNT_INPUTS(
 pipeline SC_MULTI_CS(
     in  bool                     no_preflight,
     in  FileOrBytes              config,
+    in  StaticPipelineConfig     static_config,
     in  string                   sample_desc,
     in  string                   sample_id,
     out bam                      unassigned_alignments            "Alignments from unassigned barcodes",
     out bam.bai                  unassigned_alignments_bai_index  "BAI Index for alignments from unassigned barcodes"  "unassigned_alignments.bam.bai",
     out bam.csi                  unassigned_alignments_csi_index  "CSI Index for alignments from unassigned barcodes"  "unassigned_alignments.bam.csi",
-    out cloupe                   raw_cloupe                       "Raw Loupe Browser file containing all molecules in the experiment",
     out csv                      aggregate_barcodes               "Antibody and Antigen aggregate barcodes",
     out csv                      barcode_sample_assignments       "Barcode sample assignment passed in the Multi configuration",
     out csv                      config                           "Multi config CSV",
@@ -233,11 +231,12 @@ pipeline SC_MULTI_CS(
     )
 
     call PARSE_MULTI_CONFIG(
-        sample_id   = self.sample_id,
-        sample_desc = self.sample_desc,
-        config      = self.config,
-        params      = null,
-        is_pd       = false,
+        sample_id     = self.sample_id,
+        sample_desc   = self.sample_desc,
+        config        = self.config,
+        params        = null,
+        is_pd         = false,
+        static_config = self.static_config,
     )
 
     call FULL_COUNT_INPUTS(
@@ -276,6 +275,7 @@ pipeline SC_MULTI_CS(
             "MFRP-Ab-R2pos50",
             "MFRP-R1-48-uncollapsed",
             "Flex-v2-R1",
+            "Flex-v2-R1:71",
             "Flex-v2-RNA-R2",
             "Flex-v2-Ab-R2:45",
             "Flex-v2-Ab-R2:64",
@@ -284,7 +284,7 @@ pipeline SC_MULTI_CS(
             "ARC-v1",
         ],
     ) using (
-        disabled = PARSE_MULTI_CONFIG.basic_config.disable_count,
+        disabled = self.static_config.disable_count,
     )
 
     call CELL_ANNOTATION_PREFLIGHT(
@@ -297,6 +297,8 @@ pipeline SC_MULTI_CS(
         cas_track_name              = null,
         cr_annotate_filtered_matrix = null,
         cr_annotate_sample_cloupe   = null,
+    ) using (
+        disabled = self.static_config.disable_cell_annotation,
     )
 
     map call FULL_VDJ_INPUTS(
@@ -306,10 +308,12 @@ pipeline SC_MULTI_CS(
     call SC_MULTI_CORE(
         common_input              = PARSE_MULTI_CONFIG.common_input,
         count_input               = FULL_COUNT_INPUTS,
+        aligner                   = null,
         count_cell_calling_config = PARSE_MULTI_CONFIG.count_cell_calling_config,
         vdj_inputs                = FULL_VDJ_INPUTS,
         vdj_gen_inputs            = PARSE_MULTI_CONFIG.vdj_gen_inputs,
         basic_config              = PARSE_MULTI_CONFIG.basic_config,
+        static_config             = self.static_config,
         multi_config              = PARSE_MULTI_CONFIG.config_file,
         is_pd                     = false,
         count_allowed_chems       = FULL_COUNT_INPUTS.count_allowed_chems,
@@ -317,6 +321,8 @@ pipeline SC_MULTI_CS(
         vdj_allowed_chems         = [
             "SCVDJ_auto",
             "custom",
+            "Flex-v2-R1:71",
+            "Flex-v2-singleplex",
             "SCVDJ",
             "SCVDJ-R2",
             "SCVDJ-v3",
@@ -334,38 +340,31 @@ pipeline SC_MULTI_CS(
         cell_types_all_methods = SC_MULTI_CORE.cell_types,
     )
 
-    call SANITIZE_MAP_CALLS(
-        multi_graph                  = SC_MULTI_CORE.multi_graph,
-        in_crispr_analysis           = SC_MULTI_CORE.sample_analyzer.crispr_analyzer.crispr_analysis,
-        in_rna_analysis              = SC_MULTI_CORE.sample_analyzer.common_analyzer.analysis_csv,
-        in_cloupe_file               = SC_MULTI_CORE.sample_reporter.cloupe,
-        in_metrics_summary           = SC_MULTI_CORE.sample_reporter.metrics_summary,
-        in_sample_projection_plots   = null,
-        in_sample_barcode_rank_plots = null,
-        in_sample_treemap_plots      = null,
-        in_vdj_t_analyzer            = SC_MULTI_CORE.multi_gw.vdj_t.per_sample,
-        in_vdj_t_gd_analyzer         = SC_MULTI_CORE.multi_gw.vdj_t_gd.per_sample,
-        in_vdj_b_analyzer            = SC_MULTI_CORE.multi_gw.vdj_b.per_sample,
+    call SANITIZE_VDJ_ANALYZER(
+        multi_graph       = SC_MULTI_CORE.multi_graph,
+        vdj_t_analyzer    = SC_MULTI_CORE.multi_gw.vdj_t.per_sample,
+        vdj_t_gd_analyzer = SC_MULTI_CORE.multi_gw.vdj_t_gd.per_sample,
+        vdj_b_analyzer    = SC_MULTI_CORE.multi_gw.vdj_b.per_sample,
     )
 
-    map call BUILD_VDJ_OUTPUTS_CS as PER_SAMPLE_VDJ_OUTS_CS(
+    map call _BUILD_VDJ_OUTPUTS_CS as PER_SAMPLE_VDJ_OUTS_CS(
         vdj_t_assembler    = null,
-        vdj_t_analyzer     = split SANITIZE_MAP_CALLS.vdj_t_analyzer,
+        vdj_t_analyzer     = split SANITIZE_VDJ_ANALYZER.vdj_t_analyzer,
         vdj_t_gd_assembler = null,
-        vdj_t_gd_analyzer  = split SANITIZE_MAP_CALLS.vdj_t_gd_analyzer,
+        vdj_t_gd_analyzer  = split SANITIZE_VDJ_ANALYZER.vdj_t_gd_analyzer,
         vdj_b_assembler    = null,
-        vdj_b_analyzer     = split SANITIZE_MAP_CALLS.vdj_b_analyzer,
+        vdj_b_analyzer     = split SANITIZE_VDJ_ANALYZER.vdj_b_analyzer,
     ) using (
         disabled = PARSE_MULTI_CONFIG.basic_config.disable_vdj,
     )
 
     call PICK_BEAM_ANALYZER(
-        vdj_t    = SANITIZE_MAP_CALLS.vdj_t_analyzer.beam_analyzer,
-        vdj_t_gd = SANITIZE_MAP_CALLS.vdj_t_gd_analyzer.beam_analyzer,
-        vdj_b    = SANITIZE_MAP_CALLS.vdj_b_analyzer.beam_analyzer,
+        vdj_t    = SANITIZE_VDJ_ANALYZER.vdj_t_analyzer.beam_analyzer,
+        vdj_t_gd = SANITIZE_VDJ_ANALYZER.vdj_t_gd_analyzer.beam_analyzer,
+        vdj_b    = SANITIZE_VDJ_ANALYZER.vdj_b_analyzer.beam_analyzer,
     )
 
-    call BUILD_VDJ_OUTPUTS_CS as LIB_VDJ_OUTS_CS(
+    call _BUILD_VDJ_OUTPUTS_CS as LIB_VDJ_OUTS_CS(
         vdj_t_assembler    = SC_MULTI_CORE.multi_gw.vdj_t.assembler_outs,
         vdj_t_analyzer     = SC_MULTI_CORE.multi_gw.vdj_t.lib_level,
         vdj_t_gd_assembler = SC_MULTI_CORE.multi_gw.vdj_t_gd.assembler_outs,
@@ -373,22 +372,21 @@ pipeline SC_MULTI_CS(
         vdj_b_assembler    = SC_MULTI_CORE.multi_gw.vdj_b.assembler_outs,
         vdj_b_analyzer     = SC_MULTI_CORE.multi_gw.vdj_b.lib_level,
     ) using (
-        disabled = PARSE_MULTI_CONFIG.basic_config.disable_vdj,
+        disabled = self.static_config.disable_vdj,
     )
 
     map call BUILD_SAMPLE_OUTS(
-        sample_slfe_outs             = split SC_MULTI_CORE.sample_outs,
-        crispr_analysis              = split SANITIZE_MAP_CALLS.crispr_analysis,
-        rna_analysis                 = split SANITIZE_MAP_CALLS.rna_analysis,
-        cloupe                       = split SANITIZE_MAP_CALLS.cloupe_file,
-        web_summary                  = split SC_MULTI_CORE.multi_web_summaries,
-        metrics_summary_csv          = split SC_MULTI_CORE.multi_metrics_csvs,
-        vdj_b_outs                   = split PER_SAMPLE_VDJ_OUTS_CS.vdj_b_outs_cs,
-        vdj_t_outs                   = split PER_SAMPLE_VDJ_OUTS_CS.vdj_t_outs_cs,
-        vdj_t_gd_outs                = split PER_SAMPLE_VDJ_OUTS_CS.vdj_t_gd_outs_cs,
-        output_per_sample_raw_matrix = SC_MULTI_CORE.multi_gw.count.basic_counter_outs.assign_tags.output_per_sample_raw_matrix,
-        beam_analyzer                = split PICK_BEAM_ANALYZER.output,
-        cell_types                   = split SC_MULTI_CORE.cell_types,
+        sample_slfe_outs    = split SC_MULTI_CORE.sample_outs,
+        crispr_analysis     = split SC_MULTI_CORE.sample_analyzer.crispr_analyzer.crispr_analysis,
+        rna_analysis        = split SC_MULTI_CORE.sample_analyzer.common_analyzer.analysis_csv,
+        cloupe              = split SC_MULTI_CORE.sample_reporter.cloupe,
+        web_summary         = split SC_MULTI_CORE.multi_web_summaries,
+        metrics_summary_csv = split SC_MULTI_CORE.multi_metrics_csvs,
+        vdj_b_outs          = split PER_SAMPLE_VDJ_OUTS_CS.vdj_b_outs_cs,
+        vdj_t_outs          = split PER_SAMPLE_VDJ_OUTS_CS.vdj_t_outs_cs,
+        vdj_t_gd_outs       = split PER_SAMPLE_VDJ_OUTS_CS.vdj_t_gd_outs_cs,
+        beam_analyzer       = split PICK_BEAM_ANALYZER.output,
+        cell_types          = split SC_MULTI_CORE.cell_types,
     )
 
     call GET_AGGREGATE_BARCODES_OUT(
@@ -402,7 +400,7 @@ pipeline SC_MULTI_CS(
         barcode_sample_assignments    = PARSE_MULTI_CONFIG.barcode_sample_assignments,
         config                        = PARSE_MULTI_CONFIG.config_file,
         feature_reference_csv         = SC_MULTI_CORE.multi_reporter.count_summary.feature_reference,
-        filtered_feature_bc_matrix_h5 = SC_MULTI_CORE.multi_gw.count.basic_counter_outs.filtered_gene_bc_matrices_h5,
+        filtered_feature_bc_matrix_h5 = SC_MULTI_CORE.filtered_matrix_h5,
         filtered_feature_bc_matrix_mex = SC_MULTI_CORE.multi_gw.count.basic_counter_outs.filtered_gene_bc_matrices_mex,
         multiplexing_analysis         = SC_MULTI_CORE.multi_gw.count.basic_counter_outs.assign_tags,
         per_sample_outs               = BUILD_SAMPLE_OUTS.sample_outs,
@@ -410,8 +408,7 @@ pipeline SC_MULTI_CS(
         qc_library_metrics            = SC_MULTI_CORE.qc_library_metrics,
         qc_sample_metrics             = SC_MULTI_CORE.qc_sample_metrics,
         qc_report                     = SC_MULTI_CORE.qc_report,
-        raw_cloupe                    = SC_MULTI_CORE.multi_reporter.cloupe,
-        raw_feature_bc_matrix_h5      = SC_MULTI_CORE.multi_gw.count.basic_counter_outs.raw_gene_bc_matrices_h5,
+        raw_feature_bc_matrix_h5      = SC_MULTI_CORE.raw_matrix_h5,
         raw_feature_bc_matrix_mex     = SC_MULTI_CORE.multi_gw.count.basic_counter_outs.raw_gene_bc_matrices_mex,
         raw_molecule_info_h5          = SC_MULTI_CORE.multi_gw.count.basic_counter_outs.molecule_info,
         raw_probe_bc_matrix           = SC_MULTI_CORE.multi_gw.count.basic_counter_outs.raw_probe_bc_matrix,

@@ -1,9 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 #
 """Constants used for the targeting pipeline."""
-
 
 from __future__ import annotations
 
@@ -61,19 +58,19 @@ class TargetingMethod(NamedTuple):
     file_version: str
 
     @staticmethod
-    def get_file_name(method):
+    def get_file_name(method):  # noqa: ANN001, ANN205
         return TARGETING_METHOD_FILE_NAMES.get(
             method, f"{TARGETING_METHOD_TL_FILE_NAME} or {TARGETING_METHOD_HC_FILE_NAME}"
         )
 
     @staticmethod
-    def get_file_format(method):
+    def get_file_format(method):  # noqa: ANN001, ANN205
         return TARGETING_METHOD_FILE_FORMATS.get(
             method, f"{TARGETING_METHOD_TL_FILE_FORMAT} or {TARGETING_METHOD_HC_FILE_FORMAT}"
         )
 
     @classmethod
-    def get_targeting_method_from_metadata(cls, metadata):
+    def get_targeting_method_from_metadata(cls, metadata):  # noqa: ANN001, ANN206
         """Factory takes a metadata dictionary and returns either a completed structure or None.
 
         if neither file format key is available.

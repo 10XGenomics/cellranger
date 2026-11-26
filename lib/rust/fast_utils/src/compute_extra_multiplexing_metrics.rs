@@ -1,13 +1,12 @@
-#![deny(missing_docs)]
 use barcode::BcSeq;
-use cr_h5::molecule_info::{
+use cr_h5::{
     BarcodeIdxType, FullUmiCount, GemGroupType, LibraryIdxType, MoleculeInfoIterator,
     MoleculeInfoReader,
 };
-use cr_types::reference::feature_reference::{FeatureDef, FeatureType, HASHTAG};
-use cr_types::rna_read::LibraryInfo;
-use cr_types::types::FeatureBarcodeType;
-use cr_types::{BarcodeMultiplexingType, CellLevel, LibraryType};
+use cr_types::{
+    BarcodeMultiplexingType, CellLevel, FeatureBarcodeType, FeatureDef, FeatureType, HASHTAG,
+    LibraryType, RnaLibraryInfo,
+};
 use itertools::Itertools;
 use pyo3::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -119,7 +118,7 @@ fn make_barcode_to_index_map(mol_h5_fname: &Path) -> anyhow::Result<HashMap<BcSe
 }
 
 // Method counts the total number of reads for each feature
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity)]
 #[pyfunction]
 pub(super) fn tag_read_counts(
     _py: Python<'_>,
@@ -161,7 +160,7 @@ pub(super) fn tag_read_counts(
         };
 
     // Load up cell associated barcodes for multiplexing libraries
-    let library_info: Vec<LibraryInfo> = MoleculeInfoReader::read_library_info(cur_path)
+    let library_info: Vec<RnaLibraryInfo> = MoleculeInfoReader::read_library_info(cur_path)
         .unwrap()
         .into_iter()
         .map(TryInto::try_into)

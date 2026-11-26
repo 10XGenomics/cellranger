@@ -1,7 +1,6 @@
-#![expect(missing_docs)]
 use crate::IntoExitCode;
 use anyhow::{Context, Result, bail, ensure};
-use clap::{self, Parser};
+use clap::Parser;
 use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use std::fmt::{Debug, Display, Formatter};
@@ -36,7 +35,7 @@ pub fn print_error_chain(err: &anyhow::Error) {
 /// Use this type for input paths that should
 /// be canonicalized to a fully qualified path
 /// before being passed to the MRO.
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(transparent)]
 pub struct CliPath {
     path: PathBuf,
@@ -60,9 +59,20 @@ impl FromStr for CliPath {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<CliPath> {
-        match Path::new(s).canonicalize() {
-            Ok(p) => Ok(CliPath::from(p)),
-            Err(e) => bail!(io_error_to_string(&e)),
+        let path = PathBuf::from(s);
+        match universal_io::UniversalPath::from(path.clone()).location() {
+            // A remote path (e.g. `s3://...`) has no local filesystem entry
+            // to canonicalize against or check existence of --
+            // `Path::canonicalize` would always fail it with a confusing
+            // local-filesystem error, so it is passed through as-is.
+            // Whichever consumer this value reaches is responsible for its
+            // own existence/validity checks, exactly as for a canonicalized
+            // local path.
+            universal_io::Location::Remote(_) => Ok(CliPath::from(path)),
+            universal_io::Location::Local(_) => match path.canonicalize() {
+                Ok(p) => Ok(CliPath::from(p)),
+                Err(e) => bail!(io_error_to_string(&e)),
+            },
         }
     }
 }
@@ -107,12 +117,13 @@ impl Deref for CliPath {
     trailing_var_arg = true
 )]
 pub struct AllArgs {
+    /// Arguments passed through to the subcommand
     pub input: Vec<String>,
 }
 
 /// Run an arbitrary command from the PATH
 /// Pass the arguments after the subcommand to a subprocess `cmd`.
-pub fn external_subcommand(cmd: &str, args: &AllArgs) -> Result<ExitCode> {
+pub(crate) fn external_subcommand(cmd: &str, args: &AllArgs) -> Result<ExitCode> {
     let mut command = Command::new(cmd);
 
     for r in &args.input {
@@ -201,5 +212,20 @@ mod tests {
                 "{s} should be an invalid genome name"
             );
         }
+    }
+
+    #[test]
+    fn cli_path_passes_a_remote_path_through_uncanonicalized() {
+        let path: CliPath = "s3://bucket/dir/reads".parse().unwrap();
+        assert_eq!(path.to_string(), "s3://bucket/dir/reads");
+    }
+
+    #[test]
+    fn cli_path_still_canonicalizes_and_requires_existence_locally() {
+        assert!("/no/such/local/path".parse::<CliPath>().is_err());
+        let dir = tempfile::TempDir::new().unwrap();
+        let expected = dir.path().canonicalize().unwrap();
+        let path: CliPath = dir.path().to_str().unwrap().parse().unwrap();
+        assert_eq!(path.to_string(), expected.display().to_string());
     }
 }

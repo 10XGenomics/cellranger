@@ -5,6 +5,7 @@
 
 Contains utilites that operate on CIGAR strings
 """
+
 from __future__ import annotations
 
 import re
@@ -29,7 +30,7 @@ def get_cigar_tuples(cigar_string: bytes) -> Iterator[tuple[int, bytes]]:
     cigar_string = ensure_binary(cigar_string)
     cigar_numbers = re.split(b"[A-Za-z]+", cigar_string)[:-1]
     cigar_letters = re.split(b"[0-9]+", cigar_string)[1:]
-    return zip((int(number) for number in cigar_numbers), cigar_letters)
+    return zip((int(number) for number in cigar_numbers), cigar_letters, strict=False)
 
 
 def get_max_word_length(alignment: PyAlignRes) -> int:

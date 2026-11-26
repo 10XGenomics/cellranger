@@ -1,14 +1,10 @@
-// TODO: fix these.
-#![expect(missing_docs)]
-#![allow(clippy::needless_range_loop)]
-
-use lz4;
 use rust_htslib::bam::Record;
 use rust_htslib::bam::record::Aux;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use string_utils::TextUtils;
 
+/// Write a read as a SAM record with 10x barcode/UMI tags to `writer`
 pub fn write_sam_record_simple(
     x: &Record,
     u: &str, // corrected umi
@@ -87,8 +83,8 @@ pub fn write_sam_record_simple(
     let as_tag = extract_aux_i32(x, "AS");
 
     let mut quals = x.qual().to_vec();
-    for i in 0..quals.len() {
-        quals[i] += 33;
+    for q in &mut quals {
+        *q += 33;
     }
 
     let cigar = x.cigar();
@@ -126,7 +122,7 @@ pub fn write_sam_record_simple(
             pos,
             x.mapq(),
             cigar,
-            &mtid,
+            mtid,
             mpos,
             x.insert_size(),
             String::from_utf8(x.seq().as_bytes()).unwrap(),

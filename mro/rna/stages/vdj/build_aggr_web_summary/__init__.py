@@ -21,28 +21,28 @@ stage BUILD_AGGR_WEB_SUMMARY(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """BUILD_AGGR_WEB_SUMMARY stage inputs."""
 
     content: mro_filetypes.json
     diversity_chart: mro_filetypes.json
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """BUILD_AGGR_WEB_SUMMARY stage outputs."""
 
     web_summary_data: mro_filetypes.json
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """BUILD_AGGR_WEB_SUMMARY chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """BUILD_AGGR_WEB_SUMMARY chunk outputs."""
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
     with open(args.content) as f:
         summary = json.load(f)
 

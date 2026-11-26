@@ -6,7 +6,6 @@ a lock in some situations. We first found it in bwa and fixed it by linking to
 jmalloc. But now it is turning up in pandas in numexpr eval.
 """
 
-
 # import only what we need, both for efficiency and to keep pylint relatively
 # happy.
 from pandas import DataFrame, set_option  # noqa: F401

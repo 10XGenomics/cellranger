@@ -1,5 +1,4 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 use super::defs::{CloneInfo, EncloneControl, ExactClonotype, PotentialJoin};
 use debruijn::Mer;
@@ -9,7 +8,7 @@ use qd::{Double, dd};
 use std::cmp::min;
 use std::collections::HashMap;
 use string_utils::TextUtils;
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 // use stirling_numbers::p_at_most_m_distinct_in_sample_of_x_from_n;
 use vector_utils::{meet, unique_sort};
 
@@ -43,7 +42,7 @@ pub(crate) fn p_at_most_m_distinct_in_sample_of_x_from_n_double(
 }
 
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn join_one<'a>(
     k1: usize,
     k2: usize,
@@ -461,11 +460,11 @@ pub(crate) fn join_one<'a>(
         let (j1, j2) = (info[k1].exact_cols[m], info[k2].exact_cols[m]);
         let (x1, x2) = (&ex1.share[j1], &ex2.share[j2]);
         if x1.left {
-            if x1.cdr1_start.is_some() && x2.cdr1_start.is_some() {
+            if let Some(fr1_stop1) = x1.cdr1_start
+                && let Some(fr1_stop2) = x2.cdr1_start
+            {
                 let fr1_start1 = x1.fr1_start;
-                let fr1_stop1 = x1.cdr1_start.unwrap();
                 let fr1_start2 = x2.fr1_start;
-                let fr1_stop2 = x2.cdr1_start.unwrap();
                 let len = fr1_stop1 - fr1_start1;
                 if fr1_stop2 - fr1_start2 == len {
                     let mut diffs = 0;
@@ -478,15 +477,11 @@ pub(crate) fn join_one<'a>(
                     fwr1_diffs = diffs;
                 }
             }
-            if x1.cdr1_start.is_some()
-                && x1.fr2_start.is_some()
-                && x2.cdr1_start.is_some()
-                && x2.fr2_start.is_some()
+            if let Some(cdr1_start1) = x1.cdr1_start
+                && let Some(cdr1_stop1) = x1.fr2_start
+                && let Some(cdr1_start2) = x2.cdr1_start
+                && let Some(cdr1_stop2) = x2.fr2_start
             {
-                let cdr1_start1 = x1.cdr1_start.unwrap();
-                let cdr1_stop1 = x1.fr2_start.unwrap();
-                let cdr1_start2 = x2.cdr1_start.unwrap();
-                let cdr1_stop2 = x2.fr2_start.unwrap();
                 // there are some problematic annotations for which this is not upheld
                 if cdr1_start1 <= cdr1_stop1 && cdr1_start2 <= cdr1_stop2 {
                     let len = cdr1_stop1 - cdr1_start1;
@@ -504,15 +499,11 @@ pub(crate) fn join_one<'a>(
                     }
                 }
             }
-            if x1.cdr2_start.is_some()
-                && x1.fr3_start.is_some()
-                && x2.cdr2_start.is_some()
-                && x2.fr3_start.is_some()
+            if let Some(cdr2_start1) = x1.cdr2_start
+                && let Some(cdr2_stop1) = x1.fr3_start
+                && let Some(cdr2_start2) = x2.cdr2_start
+                && let Some(cdr2_stop2) = x2.fr3_start
             {
-                let cdr2_start1 = x1.cdr2_start.unwrap();
-                let cdr2_stop1 = x1.fr3_start.unwrap();
-                let cdr2_start2 = x2.cdr2_start.unwrap();
-                let cdr2_stop2 = x2.fr3_start.unwrap();
                 // this was violated once when using IMGT reference
                 if cdr2_start1 <= cdr2_stop1 && cdr2_start2 <= cdr2_stop2 {
                     let len = cdr2_stop1 - cdr2_start1;

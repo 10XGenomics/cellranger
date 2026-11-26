@@ -1,11 +1,9 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2024 10X Genomics, Inc. All rights reserved.
 #
 
 """Append celltypes to an existing cloupe file."""
 
-
+import shutil
 import subprocess
 from dataclasses import dataclass
 
@@ -45,8 +43,11 @@ class CellAnnotationLoupeInputs:
         return self.cloupe_cas_types is not None
 
 
-def add_track_to_cloupe(
-    sample_cloupe, cloupe_cas_types, cell_annotation_sample_cloupe_path, cas_track_name
+def add_track_to_cloupe(  # noqa: ANN201
+    sample_cloupe,  # noqa: ANN001
+    cloupe_cas_types,  # noqa: ANN001
+    cell_annotation_sample_cloupe_path,  # noqa: ANN001
+    cas_track_name,  # noqa: ANN001
 ):
     """Add track to cloupe files."""
     call = [
@@ -70,7 +71,7 @@ def add_track_to_cloupe(
         martian.throw(f"Could not generate .cloupe file: \n{err.output}")
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     cell_annotation_loupe_inputs = None
     if args.cell_annotation_loupe_inputs:
         cell_annotation_loupe_inputs = [
@@ -101,15 +102,13 @@ def main(args, outs):
             cas_track_name,
         )
     elif cell_annotation_loupe_inputs:
+        # The working file is rewritten after every model, so it must be an
+        # independent copy: a hard link would let those writes modify the input cloupe.
         temp_cloupe_path = martian.make_path("temp.cloupe").decode()
-        cr_io.hardlink_with_fallback(args.sample_cloupe, temp_cloupe_path)
+        shutil.copyfile(args.sample_cloupe, temp_cloupe_path)
         for index, cell_annotation_loupe_input in enumerate(cell_annotation_loupe_inputs):
             if cell_annotation_loupe_input.cloupe_cas_types:
-                model_name = (
-                    cell_annotation_loupe_input.model_name
-                    if cell_annotation_loupe_input.model_name
-                    else f"Unnamed mode {index}"
-                )
+                model_name = cell_annotation_loupe_input.model_name or f"Unnamed mode {index}"
                 if args.cas_track_name:
                     track_name_to_use = args.cas_track_name
                 elif cell_annotation_loupe_input.cell_annotation_cloupe_name:
@@ -123,4 +122,4 @@ def main(args, outs):
                     outs.cell_annotation_sample_cloupe,
                     cas_track_name,
                 )
-                cr_io.hardlink_with_fallback(outs.cell_annotation_sample_cloupe, temp_cloupe_path)
+                shutil.copyfile(outs.cell_annotation_sample_cloupe, temp_cloupe_path)

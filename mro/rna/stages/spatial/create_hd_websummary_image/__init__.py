@@ -26,7 +26,7 @@ stage CREATE_HD_WEBSUMMARY_IMAGE(
 """
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if args.dark_images == DARK_IMAGES_CHANNELS:
         tissue_hires_image = cv2.imread(args.tissue_hires_image, cv2.IMREAD_GRAYSCALE)
         tissue_hires_image = normalized_image_from_counts(
@@ -44,7 +44,7 @@ def main(args, outs):
         with Image.open(args.tissue_hires_image) as img:
             hires_to_ws_scale = shrink_to_max((img.height, img.width), HD_WS_MAX_DIM)
             if hires_to_ws_scale < 1.0:
-                img = img.resize(
+                img = img.resize(  # noqa: PLW2901
                     (int(img.width * hires_to_ws_scale), int(img.height * hires_to_ws_scale)),
                     Image.Resampling.LANCZOS,
                 )

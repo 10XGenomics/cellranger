@@ -1,7 +1,6 @@
 # Copyright (c) 2019 10x Genomics, Inc. All rights reserved.
-# Keeping the annotation import for now until PEP 563 is mandatory in a future Python version
-# Check: https://peps.python.org/pep-0563/
-# Check: https://github.com/astral-sh/ruff/issues/7214
+"""Compute and summarize per-perturbation differential expression efficiency for CRISPR screens."""
+
 from __future__ import annotations
 
 import csv
@@ -37,6 +36,11 @@ pd.set_option("compute.use_numexpr", False)
 
 NUM_THREADS = 4
 
+# Approximate peak bytes per (gene x perturbation) that a MEASURE_PERTURBATIONS chunk holds for its
+# batched sSeq DE: the loaded statistics, their gathered copy and the Rust GroupStats copy (3 x 24 B),
+# the per-perturbation DE result arrays (~80 B) and the three-column output array (24 B).
+DE_BYTES_PER_GENE_PER_PERTURBATION = 176
+
 
 @dataclass
 class TargetInfo:
@@ -53,6 +57,8 @@ class ProtospacerCall:
 
 @dataclass
 class PerturbationResult:
+    """Per-perturbation differential expression and UMI count summary statistics."""
+
     perturbation_name: str
     target_or_gene_name: str
     log2_fc: float
@@ -133,6 +139,12 @@ def read_perturbation_stats(path: str) -> PerturbationStats:
     )
 
 
+def read_perturbation_stats_n_genes(path: str) -> int:
+    """Number of genes (the per-group statistics width) in a sufficient-statistics H5."""
+    with h5.File(path, "r") as f:
+        return int(f["stats"].attrs["n_genes"])
+
+
 def read_bootstrap_count_total(path: str) -> np.ndarray:
     """Per-cell count_total (sum over all GEX genes) stored alongside a SPLIT bootstrap matrix.
 
@@ -157,7 +169,9 @@ PERT_EFFI_SUMM_COLS_BY_FEAT = (
     "Mean UMI Count Among Cells with Non-Targeting Guides",
 )
 PERT_EFFI_SUMM_COLS_BY_TRGT = (
-    PERT_EFFI_SUMM_COLS_BY_FEAT[:1] + ("Target Gene",) + PERT_EFFI_SUMM_COLS_BY_FEAT[2:]
+    *PERT_EFFI_SUMM_COLS_BY_FEAT[:1],
+    "Target Gene",
+    *PERT_EFFI_SUMM_COLS_BY_FEAT[2:],
 )
 NUM_BOOTSTRAPS = 500  # number of bootstrap draws to do for calculating
 # empirical confidence intervals for perturbation efficiencies
@@ -188,7 +202,7 @@ TOP_GENES_SUMMARY_MAP = OrderedDict(
 
 def read_and_validate_feature_ref(
     feature_reference: FeatureReference,
-) -> None | dict[str, TargetInfo]:
+) -> dict[str, TargetInfo] | None:
     """Returns a dict of target_id to TargetInfo."""
     # This method used to take the feature_reference CSV as input
     if TARGET_GENE_ID not in feature_reference.all_tag_keys:
@@ -197,9 +211,9 @@ def read_and_validate_feature_ref(
             + "is a requirement for measuring perturbation efficiencies"
         )
         return None
-    assert (
-        len(feature_reference.feature_defs) > 0
-    ), "This feature_reference does not have any feature defs"
+    assert len(feature_reference.feature_defs) > 0, (
+        "This feature_reference does not have any feature defs"
+    )
     # Not all features in the feature def will have a `target_gene_id`, only those relevant to CRISPR
     # will, subselect on those.  Also check if this feature reference has both "target_gene_id" and "target_gene_name",
     # if only the former, use it as an alias for the later
@@ -236,6 +250,7 @@ def save_perturbation_efficiency_summary(
     fold_change_per_perturbation: dict[tuple[str, int], dict[str, PerturbationResult]],
     by_feature: bool,
 ) -> None:
+    """Write per-perturbation fold-change and UMI count results to a CSV, sorted by log2 fold change."""
     with open(outpath, "w", newline="") as outfile:
         writer = csv.writer(outfile, dialect="unix", quoting=csv.QUOTE_MINIMAL)
         writer.writerow(PERT_EFFI_SUMM_COLS_BY_FEAT if by_feature else PERT_EFFI_SUMM_COLS_BY_TRGT)
@@ -264,6 +279,7 @@ def save_perturbation_efficiency_summary(
 def sanitize_perturbation_results(
     res_table: pd.DataFrame,
 ) -> pd.DataFrame:
+    """Filter differential expression results by minimum counts and sort by effect size."""
     # at least 1 count amongst all the control cells
     res_table = res_table[res_table["sum_b"] > 0]
     # at least the minimum number of counts in either category (perturbation or control)
@@ -337,10 +353,7 @@ def _get_bc_targets_dict(
                     gene_id = NON_TARGETING
                 else:
                     gene_ids = sorted(set(gene_ids).difference(FILTER_LIST))
-                    if gene_ids:
-                        gene_id = "|".join(gene_ids)
-                    else:
-                        gene_id = "Ignore"
+                    gene_id = "|".join(gene_ids) if gene_ids else "Ignore"
 
             bc_targets_dict[cell_barcode] = ProtospacerCall(
                 feature_call=feature_call,
@@ -349,7 +362,7 @@ def _get_bc_targets_dict(
     return bc_targets_dict
 
 
-def _should_filter(
+def _should_filter(  # noqa: ANN202
     perturbation_name: str,
     target_id_name_map: dict[str, str],
 ):
@@ -368,22 +381,34 @@ def _get_target_id_from_name(
     return (p_names, [target_id_name_map[p_name] for p_name in p_names])
 
 
-def get_target(perturbation: str, target_info: dict[str, TargetInfo]) -> str:
-    """Return the target gene names of the specified pipe-separated perturbation.
+def get_target_key(perturbation: str, target_info: dict[str, TargetInfo]) -> str:
+    """Return the by-target perturbation key of a pipe-separated protospacer combination.
 
-    Deduplicate by gene ID and return the gene names.
-    Match the behaviour of `_get_ps_clusters_by_target`.
+    The key is the sorted, pipe-joined set of target gene IDs with FILTER_LIST entries removed,
+    matching the cluster identity built by `_get_bc_targets_dict`. Gene IDs, unlike gene names, are
+    unique, so two genes sharing a name remain distinct perturbations. Use
+    `perturbation_display_name` to turn a key into gene names for output.
     """
-    gene_id_names = sorted(
-        set((target_info[x].gene_id, target_info[x].gene_name) for x in perturbation.split("|"))
-    )
-    if all(gene_id == NON_TARGETING for gene_id, _ in gene_id_names):
+    gene_ids = sorted({target_info[x].gene_id for x in perturbation.split("|")})
+    if all(gene_id == NON_TARGETING for gene_id in gene_ids):
         return NON_TARGETING
 
-    target = "|".join(
-        gene_name for gene_id, gene_name in gene_id_names if gene_id not in FILTER_LIST
-    )
-    return target if target else "Ignore"
+    return "|".join(gene_id for gene_id in gene_ids if gene_id not in FILTER_LIST) or "Ignore"
+
+
+def _gene_id_to_name(target_info: dict[str, TargetInfo]) -> dict[str, str]:
+    return {info.gene_id: info.gene_name for info in target_info.values()}
+
+
+def perturbation_display_name(key: str, gene_id_to_name: dict[str, str], by_feature: bool) -> str:
+    """Return the user-facing name of a perturbation key.
+
+    By-feature keys are already protospacer IDs. By-target keys are gene IDs, which are shown as
+    gene names; distinct genes sharing a name therefore yield identical display names.
+    """
+    if by_feature:
+        return key
+    return "|".join(gene_id_to_name.get(gid, gid) for gid in key.split("|"))
 
 
 def get_perturbations(
@@ -391,25 +416,30 @@ def get_perturbations(
     target_info: dict[str, TargetInfo],
     by_feature: bool,
 ) -> list[str]:
-    """Return a sorted list of perturbations from the protospacer calls per cell file.
+    """Return the perturbation keys with enough cells, sorted by display name then key.
 
-    Translate protospacer IDs to target gene names when by_feature is false.
+    The keys are protospacer combinations when by_feature is true and target gene ID keys
+    (see `get_target_key`) otherwise.
     """
     with open(protospacer_calls_per_cell) as f:
         feature_calls = (x["feature_call"] for x in csv.DictReader(f))
         perturbation_counts = (
             Counter(feature_calls)
             if by_feature
-            else Counter(get_target(x, target_info) for x in feature_calls)
+            else Counter(get_target_key(x, target_info) for x in feature_calls)
         )
-        return sorted(
+    gene_id_to_name = _gene_id_to_name(target_info)
+    return sorted(
+        (
             perturbation
             for perturbation, cells in perturbation_counts.items()
             if cells >= MIN_NUMBER_CELLS_PER_PERTURBATION
-        )
+        ),
+        key=lambda key: (perturbation_display_name(key, gene_id_to_name, by_feature), key),
+    )
 
 
-def get_perturbation_efficiency(
+def get_perturbation_efficiency(  # noqa: PLR0913, PLR0917, pylint: disable=too-many-locals
     which_perturbations: set[str],
     target_info: dict[str, TargetInfo],
     protospacers_per_cell_path: str,
@@ -440,7 +470,7 @@ def get_perturbation_efficiency(
     bootstrap cell order is preserved, both the DE and the CIs match the matrix path.
 
     Args:
-        which_perturbations: perturbation names this chunk handles.
+        which_perturbations: perturbation keys this chunk handles (gene IDs when by-target).
         target_info: dict of target_id to TargetInfo.
         protospacers_per_cell_path: path to the protospacer calls per cell CSV file.
         combined_bcs: barcodes of the bootstrap matrix cells (control then perturbed, storage order).
@@ -456,23 +486,24 @@ def get_perturbation_efficiency(
         results_all_perturbations (DifferentialExpression): All DE results
         fold_change_per_perturbation (dict[tuple[str, int], dict[str, FoldChange]]): ((perturbation_name, perturbation_idx), dict[target/feature name, FoldChange])
     """
-    (target_calls, perturbation_keys) = _get_ps_clusters(
+    target_calls, perturbation_keys = _get_ps_clusters(
         target_info,
         protospacers_per_cell_path,
         [bc.decode() for bc in combined_bcs],
         by_feature,
     )
 
-    target_to_gene_id = {
-        target.target_id if by_feature else target.gene_name: target.gene_id
-        for target in target_info.values()
-    }
+    # Map each perturbation key component to its gene ID: by-feature components are protospacer
+    # IDs, by-target components already are gene IDs.
+    if by_feature:
+        target_to_gene_id = {target.target_id: target.gene_id for target in target_info.values()}
+    else:
+        target_to_gene_id = {target.gene_id: target.gene_id for target in target_info.values()}
+        target_to_gene_id.update({name: name for name in (*FILTER_LIST, "Ignore")})
+    gene_id_to_name = _gene_id_to_name(target_info)
     perturbation_names: list[str] = []
 
     n_genes = len(gex_feature_ref.feature_defs)
-    # Create a numpy array with 3*k columns, where k is the number of perturbations
-    # each group of 3 columns is mean, log2, pvalue for cluster i
-    all_de_results = np.zeros((n_genes, 3 * len(which_perturbations)))
 
     nt_indices = [x for x in perturbation_keys if perturbation_keys[x] == NON_TARGETING]
 
@@ -516,9 +547,12 @@ def get_perturbation_efficiency(
     if not valid_perturbations:
         return (
             perturbation_names,
-            DifferentialExpression(all_de_results[:, 0:0]),
+            DifferentialExpression(np.zeros((n_genes, 0))),
             fold_change_per_perturbation,
         )
+
+    # 3 columns (mean, log2, pvalue) per valid perturbation, one group per cluster.
+    all_de_results = np.zeros((n_genes, 3 * len(valid_perturbations)))
 
     sys.stdout.flush()
 
@@ -548,7 +582,7 @@ def get_perturbation_efficiency(
     )
 
     for cluster_counter, ((cluster, perturbation_name, group_a), de_dict) in enumerate(
-        zip(valid_perturbations, batched_results), start=1
+        zip(valid_perturbations, batched_results, strict=False), start=1
     ):
         lga = len(group_a)
         de_arrays = _PerturbationDEArrays(
@@ -569,8 +603,12 @@ def get_perturbation_efficiency(
         # storage order, and combined_col_sums[group_x] is each cell's all-GEX count_total in the
         # same order as the matrix path, so the bootstrap draws are byte-identical.
         size_factors = combined_col_sums / de_dict["median_ab"]
-        fold_change_per_perturbation[perturbation_name, cluster] = _get_log2_fold_change(
+        display_name = perturbation_display_name(perturbation_name, gene_id_to_name, by_feature)
+        fold_change_per_perturbation[display_name, cluster] = _get_log2_fold_change(
             perturbation_name,
+            display_name,
+            gene_id_to_name,
+            by_feature,
             lga,
             control_num_cells,
             target_to_gene_id,
@@ -581,9 +619,8 @@ def get_perturbation_efficiency(
             gene_id_to_row,
             de_arrays,
         )
-        perturbation_names.append(perturbation_name)
+        perturbation_names.append(display_name)
 
-    all_de_results = all_de_results[:, 0 : 3 * len(perturbation_names)]
     results_all_perturbations = DifferentialExpression(all_de_results)
 
     return (
@@ -593,8 +630,11 @@ def get_perturbation_efficiency(
     )
 
 
-def _get_log2_fold_change(
+def _get_log2_fold_change(  # noqa: PLR0913, PLR0917 # pylint: disable=too-many-locals
+    perturbation_key: str,
     perturbation_name: str,
+    gene_id_to_name: dict[str, str],
+    by_feature: bool,
     num_cells: int,
     control_num_cells: int,
     target_to_gene_id: dict[str, str],
@@ -605,14 +645,14 @@ def _get_log2_fold_change(
     gene_id_to_row: dict[str, int],
     de_arrays: _PerturbationDEArrays,
 ) -> dict[str, PerturbationResult]:
-    (this_names, this_ids) = _get_target_id_from_name(
-        perturbation_name,
+    this_names, this_ids = _get_target_id_from_name(
+        perturbation_key,
         target_to_gene_id,
     )
 
     perturbation_results: dict[str, PerturbationResult] = {}
 
-    for name, target in zip(this_names, this_ids):
+    for name, target in zip(this_names, this_ids, strict=False):
         if target in FILTER_LIST:
             continue
         # Direct gene_id -> row lookup into the Rust DE result arrays replaces the previous
@@ -631,7 +671,7 @@ def _get_log2_fold_change(
         )
         perturbation_results[name] = PerturbationResult(
             perturbation_name=perturbation_name,
-            target_or_gene_name=name,
+            target_or_gene_name=perturbation_display_name(name, gene_id_to_name, by_feature),
             log2_fc=de_arrays.log2_fold_change[row],
             p_val=de_arrays.p_values[row],
             lower_bound=lower_bound,
@@ -645,7 +685,7 @@ def _get_log2_fold_change(
     return perturbation_results
 
 
-def _get_fold_change_cis(
+def _get_fold_change_cis(  # pylint: disable=too-many-locals
     bootstrap_matrix: CountMatrix,
     target: str,
     cond_a: np_1d_array_intp,
@@ -752,29 +792,20 @@ def _get_ps_clusters(
     if by_feature:
         return _get_ps_clusters_by_feature(bc_targets_dict, barcodes)
     else:
-        return _get_ps_clusters_by_target(target_info, bc_targets_dict, barcodes)
+        return _get_ps_clusters_by_target(bc_targets_dict, barcodes)
 
 
 def _get_ps_clusters_by_target(
-    target_info: dict[str, TargetInfo],
     bc_targets_dict: dict[str, ProtospacerCall],
     barcodes: list[str],
 ) -> tuple[np_1d_array_int64, dict[int, str]]:
-    gene_id_to_gene_name = {v.gene_id: v.gene_name for v in target_info.values()}
-
-    def get_target_name(gene_id: str) -> str:
-        sep = "|"
-        if sep not in gene_id:
-            return gene_id_to_gene_name.get(gene_id, gene_id)
-        return "|".join([gene_id_to_gene_name.get(gid, gid) for gid in gene_id.split(sep)])
-
     gene_ids = [bc_targets_dict[bc].gene_id for bc in barcodes]
     unique_gene_ids = sorted(set(gene_ids))
 
     gene_id_to_idx = {gene_id: idx for (idx, gene_id) in enumerate(unique_gene_ids, start=1)}
     target_calls = np.asarray([gene_id_to_idx[x] for x in gene_ids], dtype=np.int64)
 
-    perturbation_keys = {idx: get_target_name(gid) for (gid, idx) in gene_id_to_idx.items()}
+    perturbation_keys = {idx: gene_id for (gene_id, idx) in gene_id_to_idx.items()}
 
     return (target_calls, perturbation_keys)
 

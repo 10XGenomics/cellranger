@@ -1,7 +1,6 @@
 //! cr_aggr::websummary
-#![deny(missing_docs)]
 
-use cr_vdj::clonotype_table::VdjAggrClonotypeTable;
+use cr_vdj::VdjAggrClonotypeTable;
 use cr_websummary::{
     CardWithTable, GenericTable, HeroMetric, NamedTable, PrettyMetric, TableRow, TermDesc,
     Threshold, TitleWithHelp, TitleWithTermDesc, WsSample,
@@ -57,7 +56,7 @@ pub struct VdjAggrWsSummaryTab {
     pub vdj_annotation: annotation_card::VdjAggrAnnotationTable,
     pub vdj_aggr_cells: cells_card::VdjAggrCellsTable,
     pub vdj_shared_cdr3: cdr3_table::VdjAggrSharedCdr3,
-    pub vdj_clonotype_hist: cr_vdj::clonotype_hist::ClonotypeHist,
+    pub vdj_clonotype_hist: cr_vdj::ClonotypeHist,
 }
 
 #[cfg(test)]
@@ -241,16 +240,16 @@ mod tests {
 
     #[test]
     fn test_pretty_metric() {
-        assert_eq!(PrettyMetric::integer(100).0, "100");
-        assert_eq!(PrettyMetric::integer(1000).0, "1,000");
-        assert_eq!(PrettyMetric::percent(0.10).0, "10.0%");
-        assert_eq!(PrettyMetric::percent(0.114567).0, "11.5%");
-        assert_eq!(PrettyMetric::decimal(0.114567).0, "0.11");
-        assert_eq!(PrettyMetric::decimal(11.4567).0, "11.46");
-        assert_eq!(PrettyMetric::decimal(10011.4567).0, "10,011.46");
-        assert_eq!(PrettyMetric::decimal(2.99).0, "2.99");
-        assert_eq!(PrettyMetric::decimal(2.999).0, "3.00");
-        assert_eq!(PrettyMetric::decimal(-2123.999).0, "-2,124.00");
+        assert_eq!(&PrettyMetric::integer(100), "100");
+        assert_eq!(&PrettyMetric::integer(1000), "1,000");
+        assert_eq!(&PrettyMetric::percent(0.10), "10.0%");
+        assert_eq!(&PrettyMetric::percent(0.114567), "11.5%");
+        assert_eq!(&PrettyMetric::decimal(0.114567), "0.11");
+        assert_eq!(&PrettyMetric::decimal(11.4567), "11.46");
+        assert_eq!(&PrettyMetric::decimal(10011.4567), "10,011.46");
+        assert_eq!(&PrettyMetric::decimal(2.99), "2.99");
+        assert_eq!(&PrettyMetric::decimal(2.999), "3.00");
+        assert_eq!(&PrettyMetric::decimal(-2123.999), "-2,124.00");
     }
 
     #[test]

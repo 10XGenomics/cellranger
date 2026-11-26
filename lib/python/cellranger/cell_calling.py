@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2024 10X Genomics, Inc. All rights reserved.
 #
 
@@ -7,6 +5,8 @@
 
 from __future__ import annotations
 
+import resource
+import time
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -32,6 +32,35 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from cellranger.matrix import CountMatrixView
+
+
+class PhaseTimer:
+    """Time a phase of cell calling from its creation.
+
+    `log` prints the wall time of the phase and the process max RSS so far, which is not a phase
+    peak.
+    """
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.start_ns = time.monotonic_ns()
+
+    def elapsed_seconds(self) -> float:
+        """Return the wall time since the creation of this timer."""
+        return (time.monotonic_ns() - self.start_ns) / 1e9
+
+    def log(self) -> None:
+        """Print the wall time since the creation of this timer."""
+        seconds = self.elapsed_seconds()
+        # ru_maxrss is in KiB on Linux.
+        max_rss_gib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
+        print(f"[phase] {self.name}: {seconds:.1f} s, process max RSS so far {max_rss_gib:.1f} GiB")
+
+
+def phase_timer(name: str) -> PhaseTimer:
+    """Return a started timer of the phase `name`."""
+    return PhaseTimer(name)
+
 
 # Minimum number of UMIs for a barcode to be called as a cell
 MIN_GLOBAL_UMIS = 0
@@ -94,6 +123,8 @@ def estimate_profile_sgt(
 
 
 class NonAmbientBarcodeResult(NamedTuple):
+    """Per-barcode results of testing candidate barcodes against the ambient RNA profile."""
+
     eval_bcs: np.ndarray[tuple[int], np.dtype[np.intp]]  # Candidate barcode indices (n)
     log_likelihood: np.ndarray[tuple[int], np.dtype[np.float64]]  # Ambient log likelihoods (n)
     pvalues: np.ndarray[tuple[int], np.dtype[np.float64]]  # pvalues (n)
@@ -124,7 +155,7 @@ def get_empty_drops_range(chemistry_description: str, num_probe_bcs: int | None)
         chemistry_description == chem[CHEMISTRY_DESCRIPTION_FIELD]
         for chem in HT_CHEMISTRIES + SC3P_V4_CHEMISTRIES + SC5P_V3_CHEMISTRIES
     ):
-        if num_probe_bcs is None:
+        if num_probe_bcs is None:  # noqa: SIM108
             n_partitions = 160000
         else:
             # OCM
@@ -141,10 +172,11 @@ def get_empty_drops_range(chemistry_description: str, num_probe_bcs: int | None)
     return (n_partitions // 2, n_partitions)
 
 
+# pylint: disable-next=too-many-locals
 def find_nonambient_barcodes(
     matrix: CountMatrixView,
     orig_cell_bcs: Iterable[str],
-    chemistry_description,
+    chemistry_description,  # noqa: ANN001
     num_probe_bcs: int | None,
     *,
     emptydrops_minimum_umis: int = MIN_UMIS,
@@ -176,12 +208,15 @@ def find_nonambient_barcodes(
     )
 
     # Estimate an ambient RNA profile
+    timer = phase_timer("emptydrops counts per barcode and empty barcodes")
     umis_per_bc = matrix.get_counts_per_bc()
     empty_bcs, ambient_bcs = _compute_ambient_and_empty_bcs(
         chemistry_description, num_probe_bcs, umis_per_bc
     )
+    timer.log()
 
     if len(ambient_bcs) > 0:
+        timer = phase_timer("emptydrops ambient profile")
         try:
             eval_features: np.ndarray[tuple[int], np.dtype[np.intp]] = np.flatnonzero(
                 np.asarray(matrix.sum(1))
@@ -195,12 +230,14 @@ def find_nonambient_barcodes(
         except SimpleGoodTuringError as e:
             print(str(e))
             return None
+        timer.log()
     else:
         eval_features = np.zeros(0, dtype=np.int64)
         ambient_profile_p = np.zeros(0)
 
     # Choose candidate cell barcodes
     orig_cell_bcs_set = set(orig_cell_bcs)
+    timer = phase_timer("emptydrops initial cell indices")
     orig_cells: np.ndarray[tuple[int], np.dtype[np.intp]] = np.flatnonzero(
         np.fromiter(
             (bc in orig_cell_bcs_set for bc in matrix.get_barcodes()),
@@ -208,11 +245,13 @@ def find_nonambient_barcodes(
             dtype=bool,
         )
     )
+    timer.log()
 
     # No good incoming cell calls
     if orig_cells.sum() == 0:
         return None
 
+    timer = phase_timer("emptydrops candidate barcodes")
     eval_bcs = _compute_eval_bcs(
         matrix,
         orig_cells,
@@ -220,6 +259,7 @@ def find_nonambient_barcodes(
         umis_per_bc,
         emptydrops_minimum_umis,
     )
+    timer.log()
     if len(eval_bcs) == 0:
         return None
 
@@ -233,6 +273,7 @@ def find_nonambient_barcodes(
     if len(ambient_profile_p) == 0:
         return None
 
+    timer = phase_timer("emptydrops p-values")
     obs_loglk, pvalues, pvalues_adj, max_adj_pvalue = _compute_pvalues(
         matrix=matrix,
         eval_features=eval_features,
@@ -242,6 +283,7 @@ def find_nonambient_barcodes(
         chemistry_description=chemistry_description,
         num_sims=num_sims,
     )
+    timer.log()
     is_nonambient = pvalues_adj <= max_adj_pvalue
 
     print(f"Non-ambient bcs identified by empty drops: {sum(is_nonambient)}")

@@ -1,14 +1,13 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 use crate::core::defs::{CloneInfo, EncloneControl, ExactClonotype, PotentialJoin};
 use crate::core::join_one::join_one;
 use equiv::EquivRel;
 use qd::Double;
 use std::collections::HashMap;
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn join_core(
     i: usize,
     j: usize,

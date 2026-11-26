@@ -1,7 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
+"""Stage SUMMARIZE_REPORTS: build the count websummary from accumulated metrics."""
+
 from __future__ import annotations
 
 import json
@@ -63,7 +63,7 @@ stage SUMMARIZE_REPORTS(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """SUMMARIZE_REPORTS stage inputs."""
 
     chemistry_defs: dict[str, mro_structs.ChemistryDef]
@@ -71,43 +71,43 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     sample_id: str
     sample_desc: str
     reference_info: mro_structs.ReferenceInfo
-    analysis: None | mro_filetypes.path
+    analysis: mro_filetypes.path | None
     barcode_summary_h5: mro_filetypes.h5
     filtered_gene_bc_matrices_h5: mro_filetypes.h5
     filtered_barcodes: mro_filetypes.csv
-    target_panel_summary: None | mro_filetypes.tps_json
-    antibody_histograms: None | mro_filetypes.json
-    antibody_treemap: None | mro_filetypes.json
-    antigen_histograms: None | mro_filetypes.json
-    antigen_treemap: None | mro_filetypes.json
-    feature_reference: None | mro_filetypes.csv
-    target_set_name: None | str
-    per_feature_metrics_csv: None | mro_filetypes.csv
+    target_panel_summary: mro_filetypes.tps_json | None
+    antibody_histograms: mro_filetypes.json | None
+    antibody_treemap: mro_filetypes.json | None
+    antigen_histograms: mro_filetypes.json | None
+    antigen_treemap: mro_filetypes.json | None
+    feature_reference: mro_filetypes.csv | None
+    target_set_name: str | None
+    per_feature_metrics_csv: mro_filetypes.csv | None
     include_introns: bool
-    cell_type_websummary_bundle_value: None | list[None | mro_filetypes.json]
+    cell_type_websummary_bundle_value: list[mro_filetypes.json | None] | None
     cloud_cell_annotation_viable_but_not_requested: bool
     skip_cell_annotation: bool
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """SUMMARIZE_REPORTS stage outputs."""
 
     metrics_summary_json: mro_filetypes.json
     metrics_summary_csv: mro_filetypes.csv
     web_summary: mro_filetypes.html
-    feature_reference: None | mro_filetypes.csv
+    feature_reference: mro_filetypes.csv | None
     ws_data: mro_filetypes.json
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """SUMMARIZE_REPORTS chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """SUMMARIZE_REPORTS chunk outputs."""
 
 
-def split(args: StageInputs):
+def split(args: StageInputs):  # noqa: ANN201
     _num_features, num_barcodes, nnz = CountMatrix.load_dims_from_h5(
         args.filtered_gene_bc_matrices_h5
     )
@@ -116,7 +116,7 @@ def split(args: StageInputs):
     return {"chunks": [], "join": {"__mem_gb": mem_gib}}
 
 
-def join(
+def join(  # noqa: ANN201
     args: StageInputs,
     outs: StageOutputs,
     _chunk_defs: list[ChunkInputs],
@@ -181,6 +181,7 @@ def join(
         sample_data_paths,
         PIPELINE_COUNT,
         cell_type_websummary_bundle_value=bundle_values,
+        sample_data=sample_data,
     )
 
     if args.feature_reference is not None:

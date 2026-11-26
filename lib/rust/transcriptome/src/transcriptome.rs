@@ -1,31 +1,37 @@
-#![expect(missing_docs)]
 use crate::Gene;
 use crate::parse_gtf::{parse_gtf_line, validate_gtf_line};
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 use bio::io::fasta::IndexedReader;
 use bio_types::strand::ReqStrand;
-use flate2::read::MultiGzDecoder;
+use io::open_maybe_compressed;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::File;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Seek};
+use std::io::{BufRead, Read, Seek};
 use std::path::Path;
 
+/// A gene index.
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Ord, PartialOrd, Copy)]
 pub struct GeneIdx(pub u32);
 
+/// A transcript index.
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Ord, PartialOrd, Copy)]
 pub struct TranscriptIdx(pub u32);
 
+/// A gene in the transcriptome.
 #[derive(Eq, PartialEq, Debug, Clone, Hash)]
 pub struct TranscriptomeGene {
+    /// The gene index.
     pub idx: GeneIdx,
+    /// The gene ID.
     pub id: String,
+    /// The gene name.
     pub name: String,
+    /// Additional properties from the GTF file.
     pub properties: Vec<(String, String)>,
 }
 
 impl TranscriptomeGene {
+    /// Convert to a Gene.
     pub fn to_gene(&self) -> Gene {
         Gene {
             id: self.id.clone(),
@@ -34,19 +40,29 @@ impl TranscriptomeGene {
     }
 }
 
+/// A transcript in the transcriptome.
 #[derive(Debug)]
 pub struct Transcript {
+    /// The transcript index.
     pub idx: TranscriptIdx,
+    /// The gene index for this transcript.
     pub gene_idx: GeneIdx,
+    /// The transcript ID.
     pub id: String,
+    /// The chromosome name.
     pub chrom: String,
+    /// The strand.
     pub strand: ReqStrand,
+    /// The exons.
     pub exons: Vec<Exon>,
+    /// Additional properties from the GTF file.
     pub properties: Vec<(String, String)>,
+    /// The CDS regions.
     pub cds: Vec<Cds>,
 }
 
 impl Transcript {
+    /// Get the sequence of this transcript from a FASTA reader.
     pub fn get_sequence<R: Read + Seek>(
         &self,
         fasta_reader: &mut IndexedReader<R>,
@@ -59,10 +75,12 @@ impl Transcript {
         )
     }
 
+    /// Get the total length of this transcript.
     pub fn len(&self) -> u64 {
         self.exons.iter().map(Exon::len).sum()
     }
 
+    /// Get the GC content of this transcript.
     pub fn gc_content<R: Read + Seek>(&self, fasta_reader: &mut IndexedReader<R>) -> Result<f64> {
         let buf = self.get_sequence(fasta_reader)?;
         if buf.is_empty() {
@@ -77,10 +95,12 @@ impl Transcript {
         }
     }
 
+    /// Return true if this transcript has no exons.
     pub fn is_empty(&self) -> bool {
         !self.exons.iter().any(|e| !e.is_empty())
     }
 
+    /// Get the start position of this transcript.
     pub fn start(&self) -> u64 {
         if self.exons.is_empty() {
             return 0;
@@ -88,6 +108,7 @@ impl Transcript {
         self.exons[0].start
     }
 
+    /// Get the end position of this transcript.
     pub fn end(&self) -> u64 {
         if self.exons.is_empty() {
             return 0;
@@ -95,16 +116,7 @@ impl Transcript {
         self.exons[self.exons.len() - 1].end
     }
 
-    pub fn gene_name(&self) -> String {
-        self.properties
-            .iter()
-            .find(|(name, _)| name == "gene_name")
-            .map_or_else(
-                || panic!("gene_name not found in properties"),
-                |(_, id)| id.clone(),
-            )
-    }
-
+    /// Get the transcript type.
     pub fn transcript_type(&self) -> String {
         self.properties
             .iter()
@@ -113,21 +125,29 @@ impl Transcript {
             .unwrap_or_default()
     }
 
+    /// Get the thick start position (CDS start or transcript start).
     pub fn thick_start(&self) -> u64 {
         self.cds.first().map_or_else(|| self.start(), |c| c.start)
     }
 
+    /// Get the thick end position (CDS end or transcript end).
     pub fn thick_end(&self) -> u64 {
         self.cds.last().map_or_else(|| self.end(), |c| c.end)
     }
 }
 
+/// The transcriptome.
 pub struct Transcriptome {
+    /// The genes.
     pub genes: Vec<TranscriptomeGene>,
+    /// Map from gene ID to index.
     pub gene_id_to_idx: HashMap<String, GeneIdx>,
+    /// The transcripts.
     pub transcripts: Vec<Transcript>,
+    /// Map from transcript ID to index.
     pub transcript_id_to_idx: HashMap<String, TranscriptIdx>,
-    pub gene_to_transcripts: BTreeMap<GeneIdx, Vec<TranscriptIdx>>, // map from gene_id to list of transcript_ids
+    /// Map from gene index to list of transcript indices.
+    pub gene_to_transcripts: BTreeMap<GeneIdx, Vec<TranscriptIdx>>,
 }
 
 impl Transcriptome {
@@ -138,16 +158,18 @@ impl Transcriptome {
 
     /// Read a possibly-compressed GTF file.
     pub fn from_gtf_path(path: &Path) -> Result<Transcriptome> {
-        match File::open(path) {
-            Ok(file) => Transcriptome::from_reader(BufReader::new(file)),
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                Transcriptome::from_reader(BufReader::new(MultiGzDecoder::new(
-                    File::open(path.with_extension("gtf.gz"))
-                        .with_context(|| path.display().to_string())?,
-                )))
-            }
-            Err(err) => Err(err).with_context(|| path.display().to_string()),
-        }
+        let maybe_compressed_path = if path.exists() {
+            path.to_path_buf()
+        } else if let Some(compressed_path) = ["gtf.gz", "gtf.zst"]
+            .iter()
+            .map(|x| path.with_extension(x))
+            .find(|x| x.exists())
+        {
+            compressed_path
+        } else {
+            path.to_path_buf()
+        };
+        Transcriptome::from_reader(open_maybe_compressed(&maybe_compressed_path)?)
     }
 
     /// Read a possibly-compressed GTF file from a path to a reference transcriptome.
@@ -164,49 +186,64 @@ impl Transcriptome {
                 if tx.exons.is_empty() {
                     Some(format!(
                         "Transcript ID: {}, Gene Name: {}\n",
-                        tx.id, &self.genes[tx.gene_idx.0 as usize].name
+                        tx.id, self.genes[tx.gene_idx.0 as usize].name
                     ))
                 } else {
                     None
                 }
             })
             .collect();
-        if empty_transcripts.is_empty() {
-            Ok(())
-        } else {
-            anyhow::bail!(
-                "Transcripts with no exons were detected in the GTF.\n\
-                 Please ensure there is at least one `exon` entry for each `transcript` in the GTF.\n\
-                 The following transcripts are lacking an exon entry:\n{empty_transcripts}",
-            );
-        }
+        ensure!(
+            empty_transcripts.is_empty(),
+            "Transcripts with no exons were detected in the GTF.\n\
+             Please ensure there is at least one `exon` entry for each `transcript` in the GTF.\n\
+             The following transcripts are lacking an exon entry:\n{empty_transcripts}",
+        );
+        Ok(())
     }
 
+    /// Convert the transcriptome to BED12 format.
+    ///
+    /// Each record is named `transcript_id|transcript_type|gene_name`, using the gene's resolved
+    /// name, which is its `gene_id` when the GTF has no `gene_name`. Transcripts without exons are
+    /// omitted, because a BED12 record needs at least one block.
     pub fn convert_to_bed12(&self) -> impl Iterator<Item = crate::bed12::Bed12Transcript> + '_ {
         self.transcripts
             .iter()
-            .map(crate::bed12::Bed12Transcript::from_tx)
+            .filter(|tx| !tx.exons.is_empty())
+            .map(|tx| {
+                crate::bed12::Bed12Transcript::from_tx(tx, &self.genes[tx.gene_idx.0 as usize].name)
+            })
     }
 }
 
+/// An exon.
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Ord, PartialOrd)]
 pub struct Exon {
+    /// The start position.
     pub start: u64,
+    /// The end position.
     pub end: u64,
 }
 
 impl Exon {
+    /// Get the length of this exon.
     pub fn len(&self) -> u64 {
         self.end - self.start
     }
+
+    /// Return true if this exon has zero length.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 }
 
+/// A CDS region.
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Ord, PartialOrd)]
 pub struct Cds {
+    /// The start position.
     pub start: u64,
+    /// The end position.
     pub end: u64,
 }
 
@@ -304,14 +341,14 @@ fn load_from_gtf_reader(in_gtf: &mut dyn BufRead) -> Result<Transcriptome> {
                     // match, and update the attributes
 
                     // verify that the chrom and strand of the exon entries match the transcript entries.
-                    anyhow::ensure!(
+                    ensure!(
                         tx.chrom == chrom,
                         "Previous 'exon' entry for transcript_id {} had chrom == {}, but 'transcript' entry has chrom == {}",
                         id,
                         tx.chrom,
                         chrom
                     );
-                    anyhow::ensure!(
+                    ensure!(
                         tx.strand == strand,
                         "Previous 'exon' entry for transcript_id {} had strand == {}, but 'transcript' entry has strand == {}",
                         id,
@@ -495,6 +532,8 @@ mod test {
     use crate::transcript_index::TranscriptIndex;
     use anyhow::Result;
     use martian_filetypes::tabular_file::TsvFile;
+    use std::fs::File;
+    use std::io::BufReader;
 
     // manual test that the GTF path matches the gene_index_tab created in the
     // legacy python code.

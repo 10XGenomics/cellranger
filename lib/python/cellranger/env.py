@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 #
 
@@ -10,7 +8,7 @@ from __future__ import annotations
 import os
 
 
-def product():
+def product():  # noqa: ANN201
     """Return the value of the environment variable TENX_PRODUCT if it exists.
 
     or "tenxranger" otherwise.

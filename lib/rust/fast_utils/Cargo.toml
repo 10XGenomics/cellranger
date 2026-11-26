@@ -64,6 +64,9 @@ workspace = true
 [dependencies.sqz]
 workspace = true
 
+[dependencies.strum]
+workspace = true
+
 [lib]
 crate-type = ['staticlib']
 name = 'fast_utils'

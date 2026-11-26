@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2024 10X Genomics, Inc. All rights reserved.
 #
 
@@ -24,6 +22,7 @@ __MRO__ = """
 stage TIDY_CELLTYPE_DIFFEXP(
     in  path diffexp_csv,
     in  json cell_types_map,
+    in  h5   filtered_matrix,
     out csv  cas_diffexp_csv,
     out json diffexp,
     src py   "stages/cas_cell_typing/tidy_celltype_diffexp",
@@ -38,7 +37,7 @@ class DifferentialExpressionTable:
     table: dict
 
 
-def replace_header(header, cluster_mapping):
+def replace_header(header, cluster_mapping):  # noqa: ANN001, ANN201
     """Replaces substrings in the header string based on a provided mapping dictionary.
 
     Parameters:
@@ -60,12 +59,12 @@ def replace_header(header, cluster_mapping):
             cluster_name = " ".join(part_split[:2])
             for key, value in cluster_mapping.items():
                 if f"Cluster {value}" == cluster_name:
-                    part = part.replace(f"Cluster {value}", key)
+                    part = part.replace(f"Cluster {value}", key)  # noqa: PLW2901
         new_parts.append(part)
     return ",".join(new_parts)
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.cell_types_map or not args.diffexp_csv or not args.filtered_matrix:
         martian.clear(outs)
         return
@@ -76,15 +75,14 @@ def main(args, outs):
     with open(args.cell_types_map) as file:
         cell_types_map = json.load(file)
 
-    with open(diffexp_csv_path) as infile:
+    with open(diffexp_csv_path) as infile:  # noqa: SIM117
         with open(martian.make_path(outs.cas_diffexp_csv), "w") as outfile:
             # Replace header with celltypes instead of clusters
             header = infile.readline().strip()
             new_header = replace_header(header, cell_types_map)
             outfile.write(new_header + "\n")
             # Write the rest of the file as is
-            for line in infile:
-                outfile.write(line)
+            outfile.writelines(infile)
 
     diffexp_with_features = DifferentialExpressionWithFeatures.from_diffexp_csv(diffexp_csv_path)
     cell_types_list = sorted(cell_types_map, key=lambda x: cell_types_map[x])

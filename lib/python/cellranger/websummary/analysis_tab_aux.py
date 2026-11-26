@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 #
 """This file shows plots in the analysis tab that aren't related to the outputs of the SC_RNA_ANALYZER pipeline.
@@ -185,7 +183,7 @@ GDNA_PLOT_HELP = [
 ]
 
 
-def gdna_table(metadata, sample_data, species_list) -> BarnyardPanel | None:
+def gdna_table(metadata, sample_data, species_list) -> BarnyardPanel | None:  # noqa: ANN001
     """Make the equivalent of a barnyard table but with plots and metrics.
 
     related to gDNA
@@ -207,7 +205,7 @@ def gdna_table(metadata, sample_data, species_list) -> BarnyardPanel | None:
     return BarnyardPanel(chart, data)
 
 
-def barnyard_table(metadata, sample_data, species_list):
+def barnyard_table(metadata, sample_data, species_list):  # noqa: ANN001, ANN201
     """Barnyard table and barnyard plot."""
     if (
         len(species_list) <= 1
@@ -222,7 +220,7 @@ def barnyard_table(metadata, sample_data, species_list):
     return BarnyardPanel(plot, gems)
 
 
-def _generate_barnyard_gem_metrics(metadata, sample_data, species_list):
+def _generate_barnyard_gem_metrics(metadata, sample_data, species_list):  # noqa: ANN001, ANN202
     metric_keys = [
         "filtered_bcs_observed_all",
         "filtered_bcs_inferred_multiplets",
@@ -238,14 +236,14 @@ def _generate_barnyard_gem_metrics(metadata, sample_data, species_list):
     return gems
 
 
-def generate_barnyard_counts_plot(sample_data):
+def generate_barnyard_counts_plot(sample_data):  # noqa: ANN001, ANN201
     """Generate a plot showing the distribution of UMI counts across GEMs."""
     chart = initialize_barnyard_biplot_chart()
     plot = cr_webshim.plot_barnyard_barcode_counts(chart, None, sample_data)
     return plot
 
 
-def initialize_barnyard_biplot_chart():
+def initialize_barnyard_biplot_chart():  # noqa: ANN201
     """Initialize a barnyard biplot chart."""
     chart = {
         "config": pltly.PLOT_CONFIG,
@@ -292,7 +290,7 @@ def initialize_barnyard_biplot_chart():
     return chart
 
 
-def targeted_table(metadata, sample_data, species_list, is_spatial=False):
+def targeted_table(metadata, sample_data, species_list, is_spatial=False):  # noqa: ANN001, ANN201
     # pylint: disable=missing-function-docstring,too-many-locals
     if (
         not sample_data.is_targeted()
@@ -385,7 +383,7 @@ def targeted_table(metadata, sample_data, species_list, is_spatial=False):
     return {"targeted": targeted, shared_constants.ALARMS: new_alarms}
 
 
-def seq_saturation_plot(sample_data, sample_properties):
+def seq_saturation_plot(sample_data, sample_properties):  # noqa: ANN001, ANN201
     # pylint: disable=missing-function-docstring
     is_targeted = sample_data.is_targeted() and sample_data.targeting_method == TARGETING_METHOD_HC
     chart = {
@@ -441,8 +439,7 @@ def seq_saturation_plot(sample_data, sample_properties):
         return None
 
 
-def reads_per_umi_plot(sample_data):
-    # pylint: disable=invalid-name
+def reads_per_umi_plot(sample_data):  # noqa: ANN001, ANN201
     """Reads vs umi plot with separation boundary."""
     per_feature_metrics = sample_data.feature_metrics.get_df()
 
@@ -519,8 +516,12 @@ def reads_per_umi_plot(sample_data):
     return reads_vs_umis_plot
 
 
-def _median_counts_plot(sample_data, sample_properties, species_list, metric_type):
-    # pylint: disable=missing-function-docstring
+def _median_counts_plot(  # noqa: ANN202
+    sample_data,  # noqa: ANN001
+    sample_properties,  # noqa: ANN001
+    species_list,  # noqa: ANN001
+    metric_type,  # noqa: ANN001
+):
     unit = "Cell" if sample_properties.is_spatial is False else "Spot"
     is_targeted = sample_data.is_targeted() and sample_data.targeting_method == TARGETING_METHOD_HC
 
@@ -589,15 +590,15 @@ def _median_counts_plot(sample_data, sample_properties, species_list, metric_typ
         return None
 
 
-def median_gene_plot(sample_data, sample_properties, species_list):
+def median_gene_plot(sample_data, sample_properties, species_list):  # noqa: ANN001, ANN201
     return _median_counts_plot(sample_data, sample_properties, species_list, "gene")
 
 
-def median_umi_plot(sample_data, sample_properties, species_list):
+def median_umi_plot(sample_data, sample_properties, species_list):  # noqa: ANN001, ANN201
     return _median_counts_plot(sample_data, sample_properties, species_list, "umi")
 
 
-def _add_targeting_line_colors(plot):
+def _add_targeting_line_colors(plot):  # noqa: ANN001, ANN202
     """Change colors from default colors for traces in targeting plots in order to keep colors consistent."""
     on_target_trace_indices = [
         i
@@ -618,8 +619,8 @@ def _add_targeting_line_colors(plot):
     return plot
 
 
-def cmo_tags_on_umap_from_path(
-    analysis_dir,
+def cmo_tags_on_umap_from_path(  # noqa: ANN201
+    analysis_dir,  # noqa: ANN001
     cells_per_tag: CellsPerFeature,
     non_singlet_barcodes: CellsPerFeature,
     multiplexing_method: rna_library.BarcodeMultiplexingType,
@@ -673,7 +674,7 @@ def _filter_out_missing_barcodes(
 
 
 # whole-library UMAP for CMO tag data, colored by CMO tag.
-def cmo_tags_on_umap_helper(
+def cmo_tags_on_umap_helper(  # noqa: ANN201
     analysis: SingleGenomeAnalysis,
     cells_per_tag: CellsPerFeature,
     non_singlet_barcodes: CellsPerFeature,
@@ -705,7 +706,7 @@ def cmo_tags_on_umap_helper(
 
     tags.sort()
     color_map = make_color_map(tags, jibes_plot=True)
-    unassigned_and_blanks = set(list(analysis.matrix.bcs)) - assigned_bcs
+    unassigned_and_blanks = set(analysis.matrix.bcs) - assigned_bcs
 
     unassigned = set(non_singlet_barcodes[jibes.UNASSIGNED_FACTOR_NAME.encode()])
     blanks = set(non_singlet_barcodes[jibes.BLANK_FACTOR_NAME.encode()])
@@ -713,7 +714,7 @@ def cmo_tags_on_umap_helper(
 
     assert unassigned_and_blanks == unassigned.union(blanks)
 
-    def add_data(tag, tag_prop, tag_indices):
+    def add_data(tag, tag_prop, tag_indices):  # noqa: ANN001, ANN202
         tag = tag.decode("utf8")
         data.append(
             {
@@ -766,7 +767,7 @@ def cmo_tags_on_umap_helper(
     return cmo_tag_umap_plot
 
 
-def antibody_histogram_plot(sample_data):
+def antibody_histogram_plot(sample_data):  # noqa: ANN001, ANN201
     """Generate the json to render antibody hsitograms."""
     ab_histograms = sample_data.antibody_histograms
     if ab_histograms:
@@ -776,7 +777,7 @@ def antibody_histogram_plot(sample_data):
         return None
 
 
-def antibody_treemap_plot(sample_data):
+def antibody_treemap_plot(sample_data):  # noqa: ANN001, ANN201
     """Generate the json to render antibody treemp."""
     ab_treemap = sample_data.antibody_treemap
     if ab_treemap:
@@ -786,7 +787,7 @@ def antibody_treemap_plot(sample_data):
         return None
 
 
-def antibody_qc_plot(sample_data, plot_name):
+def antibody_qc_plot(sample_data, plot_name):  # noqa: ANN001, ANN201
     """Generate the json to render antibody QC plot."""
     if plot_name == "raw_normalized_heatmap":
         plot_key = "raw_normalized_heatmap"
@@ -804,7 +805,7 @@ def antibody_qc_plot(sample_data, plot_name):
         return None
 
 
-def antigen_histogram_plot(sample_data):
+def antigen_histogram_plot(sample_data):  # noqa: ANN001, ANN201
     """Generate the json to render antigen hsitograms."""
     ag_histograms = sample_data.antigen_histograms
     if ag_histograms:

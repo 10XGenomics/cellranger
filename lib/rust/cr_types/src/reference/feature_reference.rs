@@ -1,30 +1,34 @@
-#![expect(missing_docs)]
-use super::probe_set_reference::TargetSetFile;
+use super::probe_set_reference::TargetSetPath;
 use crate::probe_set::{ProbeSetReferenceMetadata, is_deprecated_probe, strip_deprecated_prefix};
 use crate::reference::reference_info::ReferenceInfo;
-use crate::{FeatureBarcodeType, FeatureID, FeatureName, GenomeName, LibraryType};
+use crate::{
+    FeatureBarcodeType, FeatureID, FeatureName, GenomeName, LibraryType,
+    martian_universal_path_type,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use csv::{self, StringRecord};
-use fastq_set::read_pair::WhichRead;
-use itertools::{Itertools, chain};
+use fastq_set::WhichRead;
+use itertools::{Itertools, chain, zip_eq};
 use martian::{AsMartianPrimaryType, MartianPrimaryType};
-use martian_derive::{MartianStruct, MartianType, martian_filetype};
+use martian_derive::{MartianStruct, MartianType};
 use martian_filetypes::LazyFileTypeIO;
 use martian_filetypes::tabular_file::CsvFileNoHeader;
 use metric::{AsMetricPrefix, TxHashMap, TxHashSet};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_with::DeserializeFromStr;
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::str::{self, FromStr};
 use std::string::String;
+use std::sync::LazyLock;
 use strum::{Display, IntoEnumIterator};
 use transcriptome::{Gene, Transcriptome};
 
+/// Required tags for the feature reference.
 pub const REQUIRED_FEATURE_TAGS: &[&str] = &[
     "id",
     "name",
@@ -35,19 +39,78 @@ pub const REQUIRED_FEATURE_TAGS: &[&str] = &[
     "sequence",
 ];
 
+/// Required columns for the feature reference.
 pub const REQUIRED_FEATURE_REF_COLS: &[&str] =
     &["id", "name", "read", "pattern", "sequence", "feature_type"];
 
+/// Placeholder marking the feature barcode position within a feature reference pattern.
+const BARCODE_PLACEHOLDER: &str = "(BC)";
+
+/// Column names that cannot be used as custom feature tags: they are reserved for internal use.
+const RESERVED_TAG_COLUMNS: &[&str] = &["genome"];
+
+/// Feature reference tag holding a boolean flag.
+const ISOTYPE_CONTROL: &str = "isotype_control";
+
+/// Feature reference tags naming the gene a CRISPR guide targets.
+const TARGET_GENE_ID: &str = "target_gene_id";
+const TARGET_GENE_NAME: &str = "target_gene_name";
+
+/// The one accepted spelling of the CRISPR non-targeting control.
+const NON_TARGETING: &str = "Non-Targeting";
+
+/// The error code carried by every feature reference validation failure.
+pub(crate) const FEATURE_REF_ERROR_CODE: &str = "TXRNGR10139";
+
+/// Build the error for a feature reference that failed validation.
+///
+/// Every feature reference validation failure carries [`FEATURE_REF_ERROR_CODE`], and the message
+/// says which rule failed.
+pub(crate) fn feature_ref_error(msg: impl std::fmt::Display) -> anyhow::Error {
+    let msg = msg.to_string();
+    let msg = msg.trim_end();
+    let sep = if msg.contains('\n') {
+        "\n"
+    } else if msg.ends_with(['.', '!', '?']) {
+        " "
+    } else {
+        ". "
+    };
+    anyhow!(
+        "{FEATURE_REF_ERROR_CODE}: {msg}{sep}{}",
+        crate::ERROR_CODE_INFO
+    )
+}
+
+static RE_5P_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new("^5[Pp]?[-_]?").unwrap());
+static RE_3P_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new("[-_]?3[Pp]?$").unwrap());
+static RE_ANCHORED_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\^?)([ACGTN]*)\(BC\)([ACGTN]*)\$?$").unwrap());
+
+/// Replace the human-friendly `5P`/`3P` markers of a pattern with the regex `^`/`$` anchors.
+pub(crate) fn normalize_pattern_markers(pattern: &str) -> Cow<'_, str> {
+    match RE_5P_MARKER.replace(pattern, "^") {
+        Cow::Borrowed(_) => RE_3P_MARKER.replace(pattern, "$"),
+        Cow::Owned(five_p) => Cow::Owned(RE_3P_MARKER.replace(&five_p, "$").into_owned()),
+    }
+}
+
+/// Targeting antigen column name.
 pub const TARGETING_ANTIGEN: &str = "targeting_antigen";
+
+/// Functional name column name.
 pub const FUNCTIONAL_NAME: &str = "functional_name";
 
+/// Controls for specificity analysis.
+#[expect(missing_docs)]
 #[derive(PartialEq, Eq, Debug, Clone, Deserialize, Serialize, MartianStruct)]
 pub struct SpecificityControls {
     pub control_for_allele: HashMap<String, String>,
     pub has_mhc_allele_column: bool,
 }
 
-// information related to beam extracted from multi config CSV
+/// Information related to BEAM extracted from multi config CSV.
+#[expect(missing_docs)]
 #[derive(PartialEq, Eq, Debug, Clone, Deserialize, Serialize, MartianStruct)]
 pub struct FeatureConfig {
     pub beam_mode: Option<BeamMode>,
@@ -56,16 +119,24 @@ pub struct FeatureConfig {
     pub hashtag_ids: Option<Vec<String>>,
 }
 
+/// MHC allele column name.
 pub const MHC_ALLELE: &str = "mhc_allele";
+
+/// Constant for no allele.
 pub const NO_ALLELE: &str = "no_allele";
+
+/// Hashtag column name.
 pub const HASHTAG: &str = "hashtag";
 
+/// BEAM mode for antigen analysis.
 #[derive(PartialEq, Eq, Hash, Debug, Clone, Copy, Serialize, Deserialize, MartianType, Display)]
 #[serde(rename_all = "lowercase")]
 pub enum BeamMode {
+    /// BEAM antibody mode.
     #[serde(rename = "beam_ab")]
     #[strum(to_string = "beam_ab")]
     BeamAB,
+    /// BEAM T-cell mode.
     #[serde(rename = "beam_t")]
     #[strum(to_string = "beam_t")]
     BeamT,
@@ -85,6 +156,7 @@ impl FromStr for BeamMode {
     }
 }
 
+/// CSV file type for target gene indices.
 pub type TargetGeneIndicesFile = CsvFileNoHeader<u32>;
 
 /// A target set, which is composed of a name and a vector of on-target feature indices.
@@ -123,12 +195,12 @@ impl TargetSet {
         Ok(TargetSet::from_indices(name, path.read_all()?))
     }
 
-    // Return the name of the feature reference.
+    /// Return the name of the feature reference.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    // Return a set of on-target feature indices.
+    /// Return a set of on-target feature indices.
     pub fn feature_indices(&self) -> &TxHashSet<u32> {
         &self.feature_indices
     }
@@ -138,26 +210,37 @@ impl TargetSet {
         self.feature_indices.contains(&feature_index)
     }
 
-    // Return a sorted vector of on-target feature indices.
+    /// Return a sorted vector of on-target feature indices.
     pub fn to_feature_indices_vec(&self) -> Vec<u32> {
         self.feature_indices.iter().copied().sorted().collect()
     }
 }
 
+/// Feature type enumeration.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, DeserializeFromStr,
 )]
 #[serde(into = "&str")]
 pub enum FeatureType {
+    /// Gene expression.
     Gene,
+    /// Feature barcode type.
     Barcode(FeatureBarcodeType),
-    ProteinExpression,       // used by Xenium for in situ protein expression
-    NegativeControlProbe,    // used by Xenium
-    NegativeControlCodeword, // used by Xenium
-    UnassignedCodeword,      // used by Xenium
-    GenomicControl,          // used by Xenium
-    DeprecatedCodeword,      // used by Xenium
-    Unknown,                 // used by Xenium
+    /// Protein expression (used by Xenium for in situ protein expression).
+    ProteinExpression,
+    /// Negative control probe (used by Xenium).
+    NegativeControlProbe,
+    /// Negative control codeword (used by Xenium).
+    NegativeControlCodeword,
+    /// Unassigned codeword (used by Xenium).
+    UnassignedCodeword,
+    /// Genomic control (used by Xenium).
+    GenomicControl,
+    /// Deprecated codeword (used by Xenium).
+    DeprecatedCodeword,
+    /// Unknown feature type (used by Xenium).
+    Unknown,
+    /// ATAC peaks.
     Peaks,
 }
 
@@ -168,6 +251,7 @@ impl AsMartianPrimaryType for FeatureType {
 }
 
 impl FeatureType {
+    /// Return whether this feature type is multiplexing.
     pub fn is_multiplexing(&self) -> bool {
         *self == Self::Barcode(FeatureBarcodeType::Multiplexing)
     }
@@ -309,17 +393,56 @@ impl AsMetricPrefix for FeatureType {
     }
 }
 
-/// Feature reference entry
+/// How a feature reference pattern positions the feature barcode within the read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumIter)]
+pub enum PatternAnchoring {
+    /// The barcode starts at the first base of the read (`^(BC)`).
+    FivePrimePos1Anchored,
+    /// The barcode follows a prefix of one or more bases anchored to the read start
+    /// (`^ACGT(BC)`).
+    FivePrimePos2PlusAnchored,
+    /// The barcode is located by flanking sequence without a read-start anchor
+    /// (`ACGT(BC)`, `(BC)ACGT`).
+    SeqAnchored,
+    /// The barcode may occur at any position in the read (bare `(BC)`).
+    Untethered,
+    /// Any pattern that is not one of the other classes.
+    Other,
+}
+
+impl PatternAnchoring {
+    /// Return the name used for this anchoring in metric names.
+    pub fn metric_name(self) -> &'static str {
+        match self {
+            Self::FivePrimePos1Anchored => "5p_pos1_anchored",
+            Self::FivePrimePos2PlusAnchored => "5p_pos2plus_anchored",
+            Self::SeqAnchored => "seq_anchored",
+            Self::Untethered => "untethered",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Feature reference entry.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FeatureDef {
+    /// The feature index.
     pub index: usize,
+    /// The feature ID.
     pub id: String,
+    /// The feature name.
     pub name: String,
+    /// The genome name.
     pub genome: GenomeName,
+    /// The feature barcode sequence.
     pub sequence: String,
+    /// The feature barcode pattern.
     pub pattern: String,
+    /// Which read the feature barcode is on.
     pub read: WhichRead,
+    /// The feature type.
     pub feature_type: FeatureType,
+    /// Additional feature tags.
     pub tags: HashMap<String, String>,
 }
 
@@ -348,6 +471,7 @@ const VALID_ID_CHARS: &[bool] = &[
 ];
 
 impl FeatureDef {
+    /// Create a FeatureDef from a CSV string record.
     pub fn from_string_record(
         data: &StringRecord,
         headers: &StringRecord,
@@ -377,35 +501,60 @@ impl FeatureDef {
 
         let feature_type_str = get_col("feature_type");
         let feature_type = FeatureBarcodeType::from_str(feature_type_str).map_err(|_| {
-            anyhow!(
+            feature_ref_error(format!(
                 "Unknown feature_type '{feature_type_str}' in the feature reference must be one of {}",
                 FeatureBarcodeType::iter().format(", ")
-            )
+            ))
         })?;
 
         let read = match WhichRead::from_str(get_col("read")) {
             Ok(WhichRead::R1) => WhichRead::R1,
             Ok(WhichRead::R2) => WhichRead::R2,
-            _ => bail!(
-                "The feature definition file contains a read type value '{}' which is not one of the allowed read types 'R1' or 'R2'.",
-                get_col("read")
-            ),
+            _ => {
+                return Err(feature_ref_error(format!(
+                    "The feature definition file contains a read type value '{}' which is not one of the allowed read types 'R1' or 'R2'.",
+                    get_col("read")
+                )));
+            }
         };
 
         let id = get_col("id").to_string();
         for (i, c) in id.chars().enumerate() {
-            ensure!(
-                !c.is_ascii_whitespace(),
-                "Feature id field cannot contain whitespace: '{c}'",
-            );
+            if c.is_ascii_whitespace() {
+                return Err(feature_ref_error(format!(
+                    "Feature id field cannot contain whitespace: '{c}'",
+                )));
+            }
             let c_index = c as usize;
-            ensure!(
-                c_index < VALID_ID_CHARS.len() && VALID_ID_CHARS[c_index],
-                "Feature id field contains illegal character at position {}: '{id}'. \
+            if !(c_index < VALID_ID_CHARS.len() && VALID_ID_CHARS[c_index]) {
+                return Err(feature_ref_error(format!(
+                    "Feature id field contains illegal character at position {}: '{id}'. \
                  Feature ids may only ASCII characters, and must not use whitespace, \
                  slash, quote, or comma characters.",
-                i + 1
-            );
+                    i + 1
+                )));
+            }
+        }
+
+        // The name ends up in tab-separated outputs.
+        let name = get_col("name");
+        if name.contains('\t') {
+            return Err(feature_ref_error(format!(
+                "Feature name field cannot contain tabs: '{name}'"
+            )));
+        }
+
+        if let Some(value) = tags.get(ISOTYPE_CONTROL)
+            && !matches!(value.to_ascii_lowercase().as_str(), "true" | "false")
+        {
+            return Err(feature_ref_error(format!(
+                "Feature reference column/tag {ISOTYPE_CONTROL} should be TRUE or FALSE, but has \
+                 unexpected value: {value}"
+            )));
+        }
+
+        if feature_type == FeatureBarcodeType::Crispr {
+            check_non_targeting_spelling(name, &tags)?;
         }
 
         Ok(FeatureDef {
@@ -421,28 +570,50 @@ impl FeatureDef {
         })
     }
 
+    /// Add a tag to this feature definition.
     pub fn add_tag(&mut self, tag_key: String, tag_value: String) -> Result<()> {
         // Insert returns the existing value if present
         match self.tags.insert(tag_key.clone(), tag_value) {
-            Some(value) => {
-                bail!("Duplicate value in feature reference: {tag_key} with value {value}")
-            }
+            Some(value) => Err(feature_ref_error(format!(
+                "Duplicate value in feature reference: {tag_key} with value {value}"
+            ))),
             None => Ok(()),
         }
     }
 
+    /// Classify this feature's pattern by how it anchors the barcode within the read.
+    ///
+    /// The `5P` and `3P` markers are equivalent to `^` and `$`. A pattern is classified
+    /// when it is an optional `^`, bases (`ACGTN`), exactly one `(BC)`, bases, and an
+    /// optional `$`. The class is determined by what precedes `(BC)`; bases after `(BC)`
+    /// and a trailing `$` are accepted in every class:
+    /// - `^(BC)` is `FivePrimePos1Anchored`
+    /// - `^` plus one or more bases is `FivePrimePos2PlusAnchored`
+    /// - no `^`, with bases before or after `(BC)`, is `SeqAnchored`
+    /// - bare `(BC)` is `Untethered`
+    ///
+    /// Any other pattern is `Other`.
+    pub fn pattern_anchoring(&self) -> PatternAnchoring {
+        let pattern = normalize_pattern_markers(&self.pattern);
+        let Some(captures) = RE_ANCHORED_PATTERN.captures(&pattern) else {
+            return PatternAnchoring::Other;
+        };
+        let anchored = !captures[1].is_empty();
+        let has_prefix = !captures[2].is_empty();
+        let has_suffix = !captures[3].is_empty();
+        match (anchored, has_prefix, has_suffix) {
+            (true, false, _) => PatternAnchoring::FivePrimePos1Anchored,
+            (true, true, _) => PatternAnchoring::FivePrimePos2PlusAnchored,
+            (false, false, false) if pattern == BARCODE_PLACEHOLDER => PatternAnchoring::Untethered,
+            (false, false, false) => PatternAnchoring::Other,
+            (false, _, _) => PatternAnchoring::SeqAnchored,
+        }
+    }
+
     fn len(&self) -> usize {
-        // We previously only supported the regex ^/$ markers for start and end,
-        // but in order to be more human-friendly, we now also support 5p and 3p too
-        // replace them here to make a valid regex
-        let re5p = Regex::new("^5[Pp]?[-_]?").unwrap();
-        let pat = re5p.replace(&self.pattern, "");
-
-        let re3p = Regex::new("[-_]?3[Pp]?$").unwrap();
-        let pat = re3p.replace(&pat, "");
-
-        let bc_regex = Regex::new(r"\(BC\)").unwrap();
-        let pat = bc_regex.replace(&pat, &self.sequence);
+        // The `^` and `$` anchors are not bases and do not contribute to the length.
+        let pat = normalize_pattern_markers(&self.pattern);
+        let pat = pat.replacen(BARCODE_PLACEHOLDER, &self.sequence, 1);
 
         pat.chars()
             .fold(0usize, |len, c| match c.to_ascii_uppercase() {
@@ -452,26 +623,130 @@ impl FeatureDef {
     }
 }
 
+/// Check that a CRISPR guide targeting the non-targeting control spells it exactly
+/// `Non-Targeting` in both `target_gene_name` and `target_gene_id`.
+fn check_non_targeting_spelling(feature_name: &str, tags: &HashMap<String, String>) -> Result<()> {
+    let is_non_targeting = |value: &str| {
+        value
+            .chars()
+            .filter(|c| !c.is_ascii_punctuation())
+            .collect::<String>()
+            .eq_ignore_ascii_case("nontargeting")
+    };
+    let (Some(gene_name), Some(gene_id)) = (tags.get(TARGET_GENE_NAME), tags.get(TARGET_GENE_ID))
+    else {
+        return Ok(());
+    };
+    if gene_name.is_empty() || gene_id.is_empty() {
+        return Ok(());
+    }
+    for (tag, value) in [(TARGET_GENE_NAME, gene_name), (TARGET_GENE_ID, gene_id)] {
+        if is_non_targeting(value) && value != NON_TARGETING {
+            return Err(feature_ref_error(format!(
+                "CRISPR: '{value}' was specified as the {tag} for the feature {feature_name} in the \
+             feature reference, but it must be spelled exactly as '{NON_TARGETING}'."
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Reject non-ASCII text in a feature reference record.
+fn check_ascii(record: &StringRecord) -> Result<()> {
+    if !record.iter().all(str::is_ascii) {
+        let line = record.position().map_or(0, csv::Position::line);
+        return Err(feature_ref_error(format!(
+            "The feature reference csv file contains non-ascii characters on line {line}.\n\nRow:\n{}",
+            record.iter().join(",")
+        )));
+    }
+    Ok(())
+}
+
+/// Rewrite a csv failure caused by the content of a feature reference as a validation error.
+/// Other failures, such as I/O errors, pass through unchanged.
+fn csv_read_error(err: csv::Error) -> anyhow::Error {
+    let line = |pos: &Option<csv::Position>| pos.as_ref().map_or(0, csv::Position::line);
+    let msg = match err.kind() {
+        csv::ErrorKind::Utf8 { pos, err } => Some(format!(
+            "The feature reference csv file has one or more invalid utf-8 characters on line {}: \
+             invalid utf-8 sequence in field {}, after {} valid bytes.",
+            line(pos),
+            err.field() + 1,
+            err.valid_up_to()
+        )),
+        csv::ErrorKind::UnequalLengths {
+            pos,
+            expected_len,
+            len,
+        } if len > expected_len => Some(format!(
+            "Your feature reference csv file contains more columns than the header on line {}. \
+             Please use a csv file with a header for each column.\nYou might have an comma \
+             character in a field. Commas are permitted in some fields, but fields containing \
+             commas must be enclosed in quotes.",
+            line(pos)
+        )),
+        csv::ErrorKind::UnequalLengths { pos, .. } => Some(format!(
+            "Your feature reference csv file is missing fields on line {}. Ensure that each row \
+             has an entry for every header column.\nYou might have an extra comma character in \
+             the CSV header.",
+            line(pos)
+        )),
+        _ => None,
+    };
+    msg.map_or_else(|| anyhow::Error::from(err), feature_ref_error)
+}
+
 fn validate_headers(record: &StringRecord) -> Result<()> {
+    if record.is_empty() {
+        return Err(feature_ref_error(
+            "The feature reference csv file has no data.",
+        ));
+    }
+    check_ascii(record)?;
     let hdrs: TxHashSet<_> = record.iter().collect();
     let (found, missing) = REQUIRED_FEATURE_REF_COLS
         .iter()
         .partition::<Vec<&str>, _>(|&req| hdrs.contains(req));
     if !missing.is_empty() {
-        bail!(
+        return Err(feature_ref_error(format!(
             r#"The feature reference file header does not contain one or more required comma-separated fields: "{}".
 The following fields were found: "{}".
 Please check that your file is in CSV format and has the required field names."#,
-            missing.join(", "),
-            found.join(", ")
-        );
+            missing.iter().format(", "),
+            found.iter().format(", ")
+        )));
+    }
+    // Columns with an empty name are skipped when building tags (CELLRANGER-4396), so they may repeat.
+    let duplicated = record
+        .iter()
+        .filter(|col| !col.is_empty())
+        .counts()
+        .into_iter()
+        .filter_map(|(col, count)| (count > 1).then_some(col))
+        .sorted()
+        .collect_vec();
+    if !duplicated.is_empty() {
+        return Err(feature_ref_error(format!(
+            "The feature reference csv has a duplicated column: {}",
+            duplicated.iter().format(", ")
+        )));
+    }
+    if let Some(col) = record.iter().find(|col| RESERVED_TAG_COLUMNS.contains(col)) {
+        return Err(feature_ref_error(format!(
+            "Found invalid column name \"{col}.\" This name cannot be used as a custom feature \
+             tag because it is reserved for internal use."
+        )));
     }
     Ok(())
 }
 
-martian_filetype! { FeatureReferenceFile, "csv" }
+martian_universal_path_type! {
+    /// Path to a feature reference CSV file.
+    pub FeatureReferencePath, "csv"
+}
 
-impl FeatureReferenceFile {
+impl FeatureReferencePath {
     /// Read the feature reference file, using an optional feature config.
     pub fn read(&self, feature_config: Option<&FeatureConfig>) -> Result<FeatureReference> {
         FeatureReference::from_csv(self, feature_config)
@@ -504,18 +779,20 @@ pub fn get_genome_from_feature_id<'a>(id: &str, genomes: &'a [GenomeName]) -> &'
 /// a Feature Barcode declared in the feature reference.
 /// Each feature is given an id, which is an index into the
 /// `features_defs` field.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 pub struct FeatureReference {
+    /// The feature definitions.
     pub feature_defs: Vec<FeatureDef>,
-    /// For each feature barcode type, a hashmap from the pattern sequence to the feature_id
+    /// For each feature barcode type, a hashmap from the pattern sequence to the feature_id.
     pub feature_maps: HashMap<FeatureBarcodeType, HashMap<String, Vec<usize>>>,
-    // Lookup a gene index given a gene
+    /// Lookup a gene index given a gene.
     pub gene_to_index: HashMap<Gene, usize>,
-    // Optional set of on-target features
+    /// Optional set of on-target features.
     pub target_set: Option<TargetSet>,
 }
 
 impl FeatureReference {
+    /// Estimate the memory bytes required for the given feature count.
     pub fn estimate_mem_bytes_for_feature_count(num_features: usize) -> usize {
         // The feature reference bincode file typically comes under 10MB for ~30k
         // features. Assuming 1kB per feature (slight over-estimate)
@@ -534,20 +811,26 @@ impl FeatureReference {
 
     /// Create a new feature reference from a CSV file.
     fn from_csv(
-        path: &FeatureReferenceFile,
+        path: &FeatureReferencePath,
         feature_config: Option<&FeatureConfig>,
     ) -> Result<Self> {
-        let rdr = BufReader::new(File::open(path)?);
-        let fref = FeatureReference::new(&[], None, Some(rdr), None, None, None, feature_config)?;
-        Ok(fref)
+        FeatureReference::new(
+            &[],
+            None,
+            Some(path.open_maybe_compressed()?),
+            None,
+            None,
+            None,
+            feature_config,
+        )
     }
 
     /// Read a feature reference from a transcriptome reference, probe set, and feature reference CSV.
     pub fn from_paths(
         transcriptome_reference_path: Option<&Path>,
-        feature_reference: Option<&FeatureReferenceFile>,
+        feature_reference: Option<&FeatureReferencePath>,
         target_set_name: Option<&str>,
-        target_set_path: Option<&TargetSetFile>,
+        target_set_path: Option<&TargetSetPath>,
         target_features_path: Option<&TargetGeneIndicesFile>,
         feature_config: Option<&FeatureConfig>,
     ) -> Result<Self> {
@@ -579,7 +862,7 @@ impl FeatureReference {
             .transpose()?;
 
         let feature_ref_stream = feature_reference
-            .map(|x| File::open(x).with_context(|| x.display().to_string()))
+            .map(|x| x.open_maybe_compressed())
             .transpose()?;
 
         let target_genes_and_included = target_set_path
@@ -598,7 +881,6 @@ impl FeatureReference {
     }
 
     /// Create a new feature reference. See `from_paths` for details.
-    #[allow(clippy::too_many_arguments)]
     pub fn new<R: Read>(
         genomes: &[GenomeName],
         txome: Option<&Transcriptome>,
@@ -707,11 +989,11 @@ impl FeatureReference {
                 feature_config.beam_mode,
             ) {
                 (true, Some(BeamMode::BeamAB)) => bail!(
-                    "Error parsing Multi config CSV: The `mhc_allele` column in \
+                    "Error parsing config CSV: The `mhc_allele` column in \
                      [antigen-specificity] section is invalid for BCR Antigen Capture."
                 ),
                 (false, Some(BeamMode::BeamT)) => bail!(
-                    "Error parsing Multi config CSV: The `mhc_allele` column in \
+                    "Error parsing config CSV: The `mhc_allele` column in \
                      [antigen-specificity] section is required for TCR Antigen Capture."
                 ),
                 _ => (),
@@ -726,7 +1008,7 @@ impl FeatureReference {
                 .trim(csv::Trim::All)
                 .from_reader(reader);
 
-            let header = csv_reader.headers()?.clone();
+            let header = csv_reader.headers().map_err(csv_read_error)?.clone();
             validate_headers(&header)?;
 
             let hashtag_ids = feature_config.and_then(|f| f.hashtag_ids.as_ref());
@@ -734,11 +1016,12 @@ impl FeatureReference {
             let mut feature_types_seen: HashSet<FeatureBarcodeType> = HashSet::new();
             let mut last_feature_type: Option<FeatureBarcodeType> = None;
             let mut cmo_ids = HashMap::new();
-            // Create feature barcode (fBC) features
-            // TODO - needs a bunch of details brought over from Python code
-            // see lib/python/cellranger/rna/feature_ref.py:parse_feature_def_file
+            // Create feature barcode (fBC) features. Unlike the Python parser
+            // (lib/python/cellranger/rna/feature_ref.py:parse_feature_def_file), `#` comment
+            // lines are not skipped.
             for record in csv_reader.records() {
-                let record = record?;
+                let record = record.map_err(csv_read_error)?;
+                check_ascii(&record)?;
                 let feat_idx = fdefs.len();
                 let mut fdef = FeatureDef::from_string_record(&record, &header, feat_idx)?;
                 all_feature_ids.insert(fdef.id.clone());
@@ -751,12 +1034,11 @@ impl FeatureReference {
                     let line = record.position().unwrap().line();
                     match cmo_ids.entry(fdef.id.clone()) {
                         Entry::Occupied(o) => {
-                            bail!(
-                                "Multiplexing Capture features sharing id \"{}\" found on lines {} and {}",
+                            return Err(feature_ref_error(format!(
+                                "Multiplexing Capture features sharing id \"{}\" found on lines {} and {line}",
                                 fdef.id,
-                                o.get(),
-                                line
-                            )
+                                o.get()
+                            )));
                         }
                         Entry::Vacant(v) => {
                             v.insert(line);
@@ -776,16 +1058,18 @@ impl FeatureReference {
                             let allele = match fdef.tags.get(MHC_ALLELE) {
                                 Some(allelle) => {
                                     if feature_config.beam_mode == Some(BeamMode::BeamAB) {
-                                        bail!(
-                                            "Error parsing feature reference: The `mhc_allele` column is invalid for BCR Antigen Capture."
-                                        );
+                                        return Err(feature_ref_error(
+                                            "Error parsing feature reference: The `mhc_allele` column \
+                                         is invalid for BCR Antigen Capture.",
+                                        ));
                                     }
                                     // Throw an error if feature reference has MHC allele but not multi config csv
                                     if !specificity_controls.has_mhc_allele_column {
-                                        bail!(
-                                            "Feature reference CSV contains `{MHC_ALLELE}` column but `{MHC_ALLELE}` is not present in the \
-                                    [antigen-specificity] section of the multi config CSV."
-                                        );
+                                        return Err(feature_ref_error(format!(
+                                            "Feature reference CSV contains `{MHC_ALLELE}` column but \
+                                         `{MHC_ALLELE}` is not present in the \
+                                         [antigen-specificity] section of the config CSV."
+                                        )));
                                     }
                                     allelle.as_str()
                                 }
@@ -795,11 +1079,12 @@ impl FeatureReference {
                             if allele != NO_ALLELE {
                                 for (al, ctrl) in &specificity_controls.control_for_allele {
                                     if ctrl == &fdef.id && al != allele {
-                                        bail!(
-                                            "Error parsing feature reference: Feature id {ctrl} has MHC allele \
-                                        parameter {allele} which is incompatible with the MHC allele {al} in [antigen-specificity] section of \
-                                        Multi config CSV."
-                                        );
+                                        return Err(feature_ref_error(format!(
+                                            "Error parsing feature reference: Feature id {ctrl} has \
+                                         MHC allele parameter {allele} which is incompatible with \
+                                         the MHC allele {al} in [antigen-specificity] section of \
+                                         config CSV."
+                                        )));
                                     }
                                 }
                             }
@@ -814,7 +1099,7 @@ impl FeatureReference {
                             let control_id = specificity_controls.control_for_allele.get(allele);
 
                             if let Some(control_id) = control_id {
-                                // If the control_id for the current feature is equel to the current feature id,
+                                // If the control_id for the current feature is equal to the current feature id,
                                 // The current feature is non-targeting.
                                 let is_targeting = if control_id.eq(&fdef.id) {
                                     "False"
@@ -853,19 +1138,20 @@ impl FeatureReference {
                         feature_types_seen.insert(feature_barcode_type);
                     }
                     Some(lft) => {
-                        if feature_barcode_type != lft
-                            && feature_types_seen.contains(&feature_barcode_type)
+                        // If we have switched from the last feature type, but the new feature type
+                        // is already in the feature types seen, it means we have had a block of
+                        // the new feature type before the block of last feature type:
+                        // Feature ref example:
+                        // Feature type A
+                        // Feature type B
+                        // Feature type B -> last feature type
+                        // Feature type A -> new feature type
+                        if !(feature_barcode_type == lft
+                            || !feature_types_seen.contains(&feature_barcode_type))
                         {
-                            // If we have switched from the last feature type, but the new feature type is already in the feature types seen,
-                            // it means we have had a block of the new feature type before the block of last feature type:
-                            // Feature ref example:
-                            // Feature type A
-                            // Feature type B
-                            // Feature type B -> last feature type
-                            // Feature type A -> new feature type
-                            bail!(
-                                "Features of the same type must be continous in the feature reference file."
-                            );
+                            return Err(feature_ref_error(
+                                "Features of the same type must be contiguous in the feature reference file.",
+                            ));
                         }
                     }
                 };
@@ -881,12 +1167,13 @@ impl FeatureReference {
             }
 
             let duplicate_ids: Vec<_> = fdefs.iter().map(|x| &x.id).duplicates().collect();
-            ensure!(
-                duplicate_ids.is_empty(),
-                "{} duplicate feature ID(s) found in feature reference: {}",
-                duplicate_ids.len(),
-                duplicate_ids.into_iter().format(", ")
-            );
+            if !duplicate_ids.is_empty() {
+                return Err(feature_ref_error(format!(
+                    "{} duplicate feature ID(s) found in feature reference: {}",
+                    duplicate_ids.len(),
+                    duplicate_ids.into_iter().format(", ")
+                )));
+            }
         }
 
         // Validate the content of feature-functional-map in feature_config
@@ -899,11 +1186,11 @@ impl FeatureReference {
             }
         }
         if !feature_ids_in_functional_map.is_subset(&all_feature_ids) {
-            bail!(
-                "Error parsing feature reference: Feature ids {:?} are in [feature-functional-map] section \
-                of Multi config CSV but are not in the feature reference.",
+            return Err(feature_ref_error(format!(
+                "Error parsing feature reference: Feature ids {:?} are in [feature-functional-map] \
+             section of config CSV but are not in the feature reference.",
                 &feature_ids_in_functional_map - &all_feature_ids
-            );
+            )));
         }
 
         let mut missing_control_ids = Vec::new();
@@ -914,10 +1201,10 @@ impl FeatureReference {
         }
         if !missing_control_ids.is_empty() {
             missing_control_ids.sort();
-            bail!(
+            return Err(feature_ref_error(format!(
                 "Antigen Capture feature id(s) {missing_control_ids:?} provided in \
-                 [antigen-specificity] section of multi config CSV not found in feature reference.",
-            );
+                 [antigen-specificity] section of config CSV not found in feature reference.",
+            )));
         }
         let mut missing_mhc_alleles = Vec::new();
         for (mhc_allele, seen) in seen_this_mhc_allele {
@@ -927,10 +1214,9 @@ impl FeatureReference {
         }
         if !missing_mhc_alleles.is_empty() {
             missing_mhc_alleles.sort();
-            bail!(
-                "Antigen Capture MHC allele(s) {:?} provided in [antigen-specificity] section of multi config CSV not found in feature reference.",
-                &missing_mhc_alleles
-            );
+            return Err(feature_ref_error(format!(
+                "Antigen Capture MHC allele(s) {missing_mhc_alleles:?} provided in [antigen-specificity] section of config CSV not found in feature reference."
+            )));
         }
 
         Ok(FeatureReference {
@@ -966,10 +1252,75 @@ impl FeatureReference {
         }
     }
 
+    /// Return the gene index for the given gene.
     pub fn gene_index(&self, gene: &Gene) -> usize {
         self.gene_to_index[gene]
     }
 
+    /// Return the feature reference of the features for which `keep` is true, in their original
+    /// order and with consecutive indices. The target set is renumbered, and it is dropped when it
+    /// has no remaining features.
+    /// `keep`: whether to keep each feature, indexed by the position of the feature definition.
+    pub fn select_features(&self, keep: &[bool]) -> FeatureReference {
+        assert_eq!(keep.len(), self.feature_defs.len());
+        let new_index: Vec<Option<usize>> = keep
+            .iter()
+            .scan(0, |next, &keep| {
+                Some(keep.then(|| {
+                    *next += 1;
+                    *next - 1
+                }))
+            })
+            .collect();
+        let feature_defs: Vec<FeatureDef> = zip_eq(&self.feature_defs, &new_index)
+            .filter_map(|(feature_def, &index)| {
+                Some(FeatureDef {
+                    index: index?,
+                    ..feature_def.clone()
+                })
+            })
+            .collect();
+        let remap = |old: usize| new_index[old];
+        let feature_maps = self
+            .feature_maps
+            .iter()
+            .map(|(feature_type, patterns)| {
+                let patterns = patterns
+                    .iter()
+                    .map(|(pattern, indices)| {
+                        (
+                            pattern.clone(),
+                            indices.iter().filter_map(|&i| remap(i)).collect(),
+                        )
+                    })
+                    .collect();
+                (*feature_type, patterns)
+            })
+            .collect();
+        let gene_to_index = self
+            .gene_to_index
+            .iter()
+            .filter_map(|(gene, &i)| Some((gene.clone(), remap(i)?)))
+            .collect();
+        let target_set = self.target_set.as_ref().and_then(|target_set| {
+            let feature_indices: TxHashSet<u32> = target_set
+                .feature_indices()
+                .iter()
+                .filter_map(|&i| remap(i as usize))
+                .map(|i| u32::try_from(i).unwrap())
+                .collect();
+            (!feature_indices.is_empty())
+                .then(|| TargetSet::from_indices(target_set.name(), feature_indices))
+        });
+        FeatureReference {
+            feature_defs,
+            feature_maps,
+            gene_to_index,
+            target_set,
+        }
+    }
+
+    /// Return whether this feature reference has target features.
     pub fn has_target_features(&self) -> bool {
         self.target_set.is_some()
     }
@@ -1036,20 +1387,20 @@ impl FeatureReference {
     }
 
     /// Write the feature reference to a CSV file.
-    pub fn to_csv(&self, w: &mut impl Write) -> Result<()> {
-        let custom_tags: Vec<_> = self
+    pub fn to_csv(&self, writer: &mut impl Write) -> Result<()> {
+        let custom_tags: Vec<&str> = self
             .feature_defs
             .iter()
             .flat_map(|d| d.tags.keys())
             .unique()
             .sorted()
-            .cloned()
+            .map(String::as_str)
             .collect();
-        write!(w, "{}", REQUIRED_FEATURE_REF_COLS.join(","))?;
-        for ctag in &custom_tags {
-            write!(w, ",{ctag}")?;
-        }
-        writeln!(w)?;
+        writeln!(
+            writer,
+            "{}",
+            chain(REQUIRED_FEATURE_REF_COLS, &custom_tags).format(","),
+        )?;
         for fdef in &self.feature_defs {
             // we're writing out the feature reference, skip gene features
             if fdef.feature_type == FeatureType::Gene {
@@ -1061,21 +1412,20 @@ impl FeatureReference {
                 WhichRead::I1 => "I1",
                 WhichRead::I2 => "I2",
             };
-            // "id", "name", "read", "pattern", "sequence", "feature_type"
-            write!(
-                w,
-                "{},{},{read},{},{},{}",
+            writeln!(
+                writer,
+                "{},{},{read},{},{},{}{}{}",
                 fdef.id,
                 fdef.name,
                 fdef.pattern,
                 fdef.sequence,
                 fdef.feature_type.as_str(),
+                if custom_tags.is_empty() { "" } else { "," },
+                custom_tags
+                    .iter()
+                    .map(|&tag| fdef.tags.get(tag).map_or("", String::as_str))
+                    .format(","),
             )?;
-            for ctag in &custom_tags {
-                let s = fdef.tags.get(ctag).map_or("", String::as_str);
-                write!(w, ",{s}")?;
-            }
-            writeln!(w)?;
         }
         Ok(())
     }
@@ -1155,6 +1505,7 @@ impl FeatureReference {
         Ok(())
     }
 
+    /// Return an iterator over feature definitions matching the filter.
     pub fn iter_feature_defs<F>(&self, feature_type_filter: F) -> impl Iterator<Item = &FeatureDef>
     where
         F: Fn(FeatureType) -> bool,
@@ -1168,8 +1519,10 @@ impl FeatureReference {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufWriter, Seek};
+    use std::io::{BufWriter, Seek, Write};
+    use std::path::PathBuf;
     use std::slice;
+    use tempfile::NamedTempFile;
 
     // initialize insta test harness
     #[ctor::ctor(unsafe)]
@@ -1178,6 +1531,194 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         let workspace_root = cwd.parent().unwrap();
         unsafe { std::env::set_var("INSTA_WORKSPACE_ROOT", workspace_root) }
+    }
+
+    const CITESEQ_CSV: &str = "test/feature/citeseq.csv";
+
+    #[test]
+    fn test_pattern_anchoring() {
+        let anchoring = |pattern: &str| {
+            FeatureDef {
+                index: 0,
+                id: String::new(),
+                name: String::new(),
+                genome: GenomeName::default(),
+                sequence: String::new(),
+                pattern: pattern.to_string(),
+                read: WhichRead::R2,
+                feature_type: FeatureType::Barcode(FeatureBarcodeType::Crispr),
+                tags: HashMap::new(),
+            }
+            .pattern_anchoring()
+        };
+        let cases = [
+            (
+                PatternAnchoring::FivePrimePos1Anchored,
+                vec![
+                    "^(BC)",
+                    "5P-(BC)",
+                    "5p_(BC)",
+                    "5(BC)",
+                    "^(BC)T",
+                    "^(BC)ACGTN",
+                    "^(BC)$",
+                    "^(BC)3P",
+                    "5P-(BC)AC-3P",
+                ],
+            ),
+            (
+                PatternAnchoring::FivePrimePos2PlusAnchored,
+                vec![
+                    "^AC(BC)",
+                    "^ACGTN(BC)",
+                    "5P-AC(BC)",
+                    "^AC(BC)T",
+                    "5P-AC(BC)T-3P",
+                ],
+            ),
+            (
+                PatternAnchoring::SeqAnchored,
+                vec![
+                    "TTCCAGCTTAGCTCTTAAAC(BC)",
+                    "AC(BC)",
+                    "N(BC)",
+                    "(BC)T",
+                    "AC(BC)3P",
+                    "AC(BC)T$",
+                    "(BC)ACGT-3P",
+                ],
+            ),
+            (PatternAnchoring::Untethered, vec!["(BC)"]),
+        ];
+        for (expected, patterns) in cases {
+            for pattern in patterns {
+                assert_eq!(anchoring(pattern), expected, "{pattern}");
+            }
+        }
+        for pattern in [
+            "", "(BC)$", "(BC)-3P", "(BC)(BC)", "^ac(BC)", "^AX(BC)", "^AC", "^(BC)x",
+        ] {
+            assert_eq!(anchoring(pattern), PatternAnchoring::Other, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn test_normalize_pattern_markers() {
+        assert_eq!(normalize_pattern_markers("5P-AC(BC)T-3P"), "^AC(BC)T$");
+        assert_eq!(normalize_pattern_markers("5_(BC)"), "^(BC)");
+        assert_eq!(normalize_pattern_markers("(BC)3p"), "(BC)$");
+        assert_eq!(normalize_pattern_markers("^AC(BC)"), "^AC(BC)");
+    }
+
+    #[test]
+    fn test_feature_def_len_with_markers() {
+        let len = |pattern: &str| {
+            FeatureDef {
+                index: 0,
+                id: String::new(),
+                name: String::new(),
+                genome: GenomeName::default(),
+                sequence: "ACGTACGT".to_string(),
+                pattern: pattern.to_string(),
+                read: WhichRead::R2,
+                feature_type: FeatureType::Barcode(FeatureBarcodeType::Crispr),
+                tags: HashMap::new(),
+            }
+            .len()
+        };
+        assert_eq!(len("(BC)"), 8);
+        assert_eq!(len("5P-AC(BC)T-3P"), 11);
+        assert_eq!(len("^AC(BC)T$"), 11);
+    }
+
+    fn read_feature_ref(path: &Path) -> FeatureReference {
+        FeatureReference::from_csv(&FeatureReferencePath::from(path), None).unwrap()
+    }
+
+    #[test]
+    fn test_select_features() {
+        let mut feature_ref = read_feature_ref(Path::new(CITESEQ_CSV));
+        let n = feature_ref.num_features();
+        assert!(n >= 4);
+        // The target set has the first three features.
+        let on_target: Vec<bool> = (0..n).map(|i| i < 3).collect();
+        feature_ref.target_set = Some(TargetSet::from_bools("targets", &on_target));
+        // Drop the second feature.
+        let keep: Vec<bool> = (0..n).map(|i| i != 1).collect();
+        let selected = feature_ref.select_features(&keep);
+
+        assert_eq!(selected.num_features(), n - 1);
+        assert!(
+            selected
+                .feature_defs
+                .iter()
+                .enumerate()
+                .all(|(i, feature_def)| feature_def.index == i)
+        );
+        assert_eq!(selected.feature_defs[0].id, feature_ref.feature_defs[0].id);
+        assert_eq!(selected.feature_defs[1].id, feature_ref.feature_defs[2].id);
+        // The target set keeps the features 0 and 2, which are now 0 and 1.
+        let target_set = selected.target_set.as_ref().unwrap();
+        assert_eq!(target_set.name(), "targets");
+        assert_eq!(target_set.to_feature_indices_vec(), vec![0, 1]);
+        // Every index of the feature maps is a valid index of the selected feature reference.
+        let indices = selected
+            .feature_maps
+            .values()
+            .flat_map(|patterns| patterns.values().flatten());
+        assert!(indices.clone().count() > 0);
+        assert!(indices.into_iter().all(|&i| i < n - 1));
+        // Dropping every target feature drops the target set.
+        let keep: Vec<bool> = (0..n).map(|i| i >= 3).collect();
+        assert!(feature_ref.select_features(&keep).target_set.is_none());
+        // Keeping every feature is the identity.
+        assert_eq!(feature_ref.select_features(&vec![true; n]), feature_ref);
+    }
+
+    #[test]
+    fn test_to_csv() {
+        let ref1 = read_feature_ref(Path::new(CITESEQ_CSV));
+        let mut buf = Vec::new();
+        ref1.to_csv(&mut buf).unwrap();
+        let ref2 = FeatureReference::new(&[], None, Some(buf.as_slice()), None, None, None, None)
+            .context(String::from_utf8(buf).unwrap())
+            .unwrap();
+        assert_eq!(ref1, ref2);
+    }
+
+    #[test]
+    fn test_read_gzipped_feature_reference() {
+        let plain = read_feature_ref(Path::new(CITESEQ_CSV));
+        let bytes = std::fs::read(CITESEQ_CSV).unwrap();
+        let mut f = NamedTempFile::with_suffix(".csv.gz").unwrap();
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&bytes).unwrap();
+        f.write_all(&enc.finish().unwrap()).unwrap();
+        assert_eq!(read_feature_ref(f.path()), plain);
+    }
+
+    #[test]
+    fn test_read_zstd_feature_reference() {
+        let plain = read_feature_ref(Path::new(CITESEQ_CSV));
+        let bytes = std::fs::read(CITESEQ_CSV).unwrap();
+        let mut f = NamedTempFile::with_suffix(".csv.zst").unwrap();
+        f.write_all(&zstd::encode_all(bytes.as_slice(), 3).unwrap())
+            .unwrap();
+        assert_eq!(read_feature_ref(f.path()), plain);
+    }
+
+    /// A `file://` URL is classified as remote by `UniversalPath` and read
+    /// through `object_store`'s local-filesystem backend rather than
+    /// `std::fs` directly, exercising the same code path an `s3://` feature
+    /// reference would take.
+    #[test]
+    fn test_read_feature_reference_over_object_store() {
+        let plain = read_feature_ref(Path::new(CITESEQ_CSV));
+        let remote_path = PathBuf::from(format!(
+            "file://{}",
+            std::fs::canonicalize(CITESEQ_CSV).unwrap().display()
+        ));
+        assert_eq!(read_feature_ref(&remote_path), plain);
     }
 
     #[test]
@@ -1234,5 +1775,128 @@ mod tests {
     #[should_panic]
     fn test_get_genome_from_feature_id_empty_genomes() {
         get_genome_from_feature_id("A_B_C", &[]);
+    }
+
+    const HEADER: &str = "id,name,read,pattern,sequence,feature_type";
+    const ROW: &str =
+        "CD3,CD3_TotalB,R2,5PNNNNNNNNNN(BC)NNNNNNNNN,AACAAGACCCTTGAG,Antibody Capture";
+    const CRISPR_NT_ROW: &str =
+        "NT_01,NT_01,R2,(BC)GTTTAAGAGCTAAGCTGGAA,GGCGAGTTCGACCCTAAAAG,CRISPR Guide Capture";
+
+    fn parse_feature_csv(csv: &[u8]) -> Result<FeatureReference> {
+        FeatureReference::new(&[], None, Some(csv), None, None, None, None)
+    }
+
+    #[test]
+    fn test_invalid_feature_references() {
+        let invalid_utf8 = b"id,name,read,pattern,sequence,feature_type\n\
+                             CD3,C\xff3,R2,(BC),ACGT,Antibody Capture\n";
+        let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+            (
+                "non-ascii name",
+                format!("{HEADER}\nCD3,Cñ3_TotalB,R2,5PNNNNNNNNNN(BC)NNNNNNNNN,AACAAGACCCTTGAG,Antibody Capture\n")
+                    .into_bytes(),
+                "contains non-ascii characters on line 2.\n\nRow:\nCD3,Cñ3_TotalB,R2,",
+            ),
+            (
+                "non-ascii header",
+                format!("id,näme,read,pattern,sequence,feature_type\n{ROW}\n").into_bytes(),
+                "contains non-ascii characters on line 1.",
+            ),
+            (
+                "invalid utf-8",
+                invalid_utf8.to_vec(),
+                "invalid utf-8 characters on line 2",
+            ),
+            ("empty file", Vec::new(), "The feature reference csv file has no data."),
+            (
+                "tab in name",
+                format!("{HEADER}\nCD3,CD3\tTotalB,R2,5PNNNNNNNNNN(BC)NNNNNNNNN,AACAAGACCCTTGAG,Antibody Capture\n")
+                    .into_bytes(),
+                "Feature name field cannot contain tabs: 'CD3\tTotalB'",
+            ),
+            (
+                "duplicate column",
+                format!("{HEADER},name\n{ROW},x\n").into_bytes(),
+                "duplicated column: name",
+            ),
+            (
+                "reserved column",
+                format!("{HEADER},genome\n{ROW},GRCh38\n").into_bytes(),
+                "Found invalid column name \"genome.\"",
+            ),
+            (
+                "isotype_control value",
+                format!("{HEADER},isotype_control\n{ROW},maybe\n").into_bytes(),
+                "isotype_control should be TRUE or FALSE, but has unexpected value: maybe",
+            ),
+            (
+                "too many fields",
+                format!("{HEADER}\n{ROW},extra\n").into_bytes(),
+                "more columns than the header on line 2",
+            ),
+            (
+                "too few fields",
+                format!("{HEADER}\nCD3,CD3_TotalB,R2\n").into_bytes(),
+                "missing fields on line 2",
+            ),
+            (
+                "non-targeting name spelling",
+                format!(
+                    "{HEADER},target_gene_id,target_gene_name\n{CRISPR_NT_ROW},Non-Targeting,Non-targeting\n"
+                )
+                .into_bytes(),
+                "'Non-targeting' was specified as the target_gene_name for the feature NT_01",
+            ),
+            (
+                "non-targeting id spelling",
+                format!(
+                    "{HEADER},target_gene_id,target_gene_name\n{CRISPR_NT_ROW},NonTargeting,Non-Targeting\n"
+                )
+                .into_bytes(),
+                "'NonTargeting' was specified as the target_gene_id for the feature NT_01",
+            ),
+            (
+                "unknown feature type",
+                format!("{HEADER}\nCD3,CD3,R2,(BC),ACGT,Gene Expression\n").into_bytes(),
+                "Unknown feature_type 'Gene Expression'",
+            ),
+            (
+                "whitespace in id",
+                format!("{HEADER}\nC D3,CD3,R2,(BC),ACGT,Antibody Capture\n").into_bytes(),
+                "Feature id field cannot contain whitespace",
+            ),
+        ];
+        for (case, csv, expected) in cases {
+            let err = parse_feature_csv(&csv).expect_err(case).to_string();
+            assert!(
+                err.starts_with(&format!("{FEATURE_REF_ERROR_CODE}: ")),
+                "{case}: {err}"
+            );
+            assert!(err.contains(expected), "{case}: {err}");
+            assert!(err.ends_with(crate::ERROR_CODE_INFO), "{case}: {err}");
+        }
+    }
+
+    #[test]
+    fn test_valid_feature_references() {
+        let ok = |csv: String| parse_feature_csv(csv.as_bytes()).unwrap().num_features();
+        // A header with no rows is a valid, empty feature reference.
+        assert_eq!(ok(format!("{HEADER}\n")), 0);
+        // Tag columns, a repeated empty column name, and a lowercase boolean are accepted. The
+        // target gene tags of a non-CRISPR feature are not checked.
+        assert_eq!(
+            ok(format!(
+                "{HEADER},isotype_control,target_gene_id,target_gene_name,,\n{ROW},true,non-targeting,non-targeting,,\n"
+            )),
+            1
+        );
+        // The exact spelling of the non-targeting control is accepted.
+        assert_eq!(
+            ok(format!(
+                "{HEADER},target_gene_id,target_gene_name\n{CRISPR_NT_ROW},Non-Targeting,Non-Targeting\n"
+            )),
+            1
+        );
     }
 }

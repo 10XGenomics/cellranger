@@ -1,29 +1,32 @@
-#![expect(missing_docs)]
+//! Probe aligner
 
 use crate::reference::probe_set_reference::{
-    PROBE_SET_FILE_FORMAT, PROBE_SET_HEADER, TargetSetFile,
+    PROBE_SET_FILE_FORMAT, PROBE_SET_HEADER, ProbeSetError, TargetSetPath,
 };
-use crate::reference::reference_info::{MULTI_GENOME_SEPARATOR, ReferenceInfo};
+use crate::reference::reference_info::{MULTI_GENOME_SEPARATOR, ReferenceGenomes, ReferenceInfo};
 use crate::types::{AlignerParam, GenomeName};
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 use bio::alignment::distance::simd::{bounded_levenshtein, levenshtein};
-use bio::alignment::pairwise::{Aligner, Scoring};
+use bio::alignment::pairwise::banded::Aligner as BandedAligner;
+use bio::alignment::pairwise::{Aligner, MatchParams, Scoring};
 use bio::alignment::{Alignment, AlignmentOperation};
-use itertools::{Itertools, chain, zip_eq};
+use indexmap::IndexMap;
+use io::open_maybe_compressed;
+use itertools::{Either, Itertools, chain, zip_eq};
 use lazy_static::lazy_static;
-use metric::TxHashMap;
+use metric::{TxHashMap, TxHasher};
 use serde::{Deserialize, Serialize};
-use std::cmp::{Ord, Ordering, PartialOrd, min};
+use std::cmp::{Ord, Ordering, PartialOrd, Reverse, min};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::ops::Deref;
 use std::path::Path;
 use std::str::FromStr;
 use std::{fmt, iter};
 use strum::{AsRefStr, Display, EnumString};
 use tempfile::NamedTempFile;
-use transcriptome::Gene;
+use transcriptome::{Gene, Transcriptome};
 
 /// One read half maps to a probe and the other half does not.
 pub const MAPQ_HALF_MAPPED: u8 = 1;
@@ -94,17 +97,19 @@ pub(super) fn strip_deprecated_prefix(id: &str) -> &str {
 }
 
 // This was added in to help look for gDNA
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+/// Region of the gene that a probe targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum ProbeRegion {
-    // Overlaps a splice site on the gene, likely to only be available in processed mRNA
+    /// Overlaps a splice site on the gene, likely to only be available in processed mRNA.
     Spliced,
-    // Does not overlap splice sites, presumed to be available in genome/pre+post mRNA.
+    /// Does not overlap splice sites, presumed to be available in genome/pre+post mRNA.
     Unspliced,
-    // Undefined.
+    /// Undefined.
     Other,
 }
 
 impl ProbeRegion {
+    /// Create a new ProbeRegion from a string.
     pub fn new(kind: &str) -> ProbeRegion {
         match kind {
             "unspliced" => ProbeRegion::Unspliced,
@@ -113,8 +118,9 @@ impl ProbeRegion {
         }
     }
 
+    /// Return the string representation.
     pub fn as_str(&self) -> &'static str {
-        match *self {
+        match self {
             ProbeRegion::Unspliced => "unspliced",
             ProbeRegion::Spliced => "spliced",
             ProbeRegion::Other => "other",
@@ -129,24 +135,56 @@ impl fmt::Display for ProbeRegion {
 }
 
 // do we even need the probe type?? discard it before merge if it ends up unnecessary
+/// Type of probe.
 #[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    Deserialize,
-    Serialize,
-    Copy,
-    EnumString,
     AsRefStr,
+    Clone,
+    Copy,
+    Debug,
     Default,
+    Deserialize,
     Display,
+    EnumString,
+    Eq,
+    PartialEq,
+    Serialize,
 )]
 pub enum ProbeType {
+    /// RTL probe.
     #[default]
     RTL,
+    /// Paired gap-align probe.
     PairedGapAlign,
+    /// Unpaired gap-align probe.
     UnpairedGapAlign,
+}
+
+impl ProbeType {
+    /// Classify a probe by the hyphens in its sequence.
+    /// A leading or trailing hyphen marks an unpaired gap-align probe, which must have exactly
+    /// one hyphen. Otherwise zero or one hyphen marks an RTL probe and two hyphens
+    /// (`LHS-GAP-RHS`) mark a paired gap-align probe. More than two hyphens is an error.
+    pub fn from_probe_seq(probe_id: &str, probe_seq: &str) -> Result<Self> {
+        let num_hyphens = probe_seq.bytes().filter(|&b| b == b'-').count();
+        if probe_seq.starts_with('-') || probe_seq.ends_with('-') {
+            ensure!(
+                num_hyphens == 1,
+                ProbeSetError::UnpairedProbeWrongHyphens {
+                    probe_id: probe_id.to_string(),
+                    probe_seq: probe_seq.to_string(),
+                }
+            );
+            return Ok(ProbeType::UnpairedGapAlign);
+        }
+        Ok(match num_hyphens {
+            0 | 1 => ProbeType::RTL,
+            2 => ProbeType::PairedGapAlign,
+            3.. => bail!(ProbeSetError::TooManyHyphens {
+                probe_id: probe_id.to_string(),
+                probe_seq: probe_seq.to_string(),
+            }),
+        })
+    }
 }
 
 /// A probe index and its gene.
@@ -155,7 +193,7 @@ pub struct Probe {
     /// The probe ID.
     pub probe_id: String,
 
-    /// The probe sequencd.
+    /// The probe sequence.
     pub probe_seq: String,
 
     /// The probe gene ID and name.
@@ -167,19 +205,19 @@ pub struct Probe {
     /// The region of the probe
     pub region: Option<ProbeRegion>,
 
-    // The type of the probe
+    /// The type of the probe.
     pub probe_type: ProbeType,
 
-    // reference sequence (chromosome) name where probe is expected to map
+    /// Reference sequence (chromosome) name where probe is expected to map.
     pub ref_sequence_name: String,
 
-    // reference sequence (chromosome) position where probe is expected to map
+    /// Reference sequence (chromosome) position where probe is expected to map.
     pub ref_sequence_pos: Option<usize>,
 
-    // CIGAR string describing expected alignment
+    /// CIGAR string describing expected alignment.
     pub cigar_string: String,
 
-    // Reference genome name
+    /// Reference genome name.
     pub genome: GenomeName,
 }
 
@@ -199,6 +237,23 @@ impl Probe {
             self.region.as_ref().map_or("", ProbeRegion::as_str),
             &self.gene.name,
         ]
+    }
+
+    /// Return the probe nucleotides, including the gap sequence, and excluding hyphens.
+    pub(crate) fn nucleotides(&self) -> impl Iterator<Item = u8> {
+        self.probe_seq.bytes().filter(|&b| b != b'-')
+    }
+
+    /// Return the number of probe nucleotides, including the gap sequence, and excluding hyphens.
+    pub fn nucleotides_len(&self) -> usize {
+        self.nucleotides().count()
+    }
+
+    /// Return the lengths of the LHS and RHS half-probe sequences, excluding any gap.
+    /// One of the two lengths is zero for an unpaired gap-align probe.
+    pub fn half_lengths(&self) -> Result<(usize, usize)> {
+        let probe_seq = ProbeSequence::from_str(&self.probe_seq)?;
+        Ok((probe_seq.lhs.len(), probe_seq.rhs.len()))
     }
 }
 
@@ -233,7 +288,7 @@ impl Hash for Probe {
 impl fmt::Display for Probe {
     // Output the probe ID.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", &self.probe_id)
+        write!(f, "{}", self.probe_id)
     }
 }
 
@@ -286,14 +341,35 @@ impl FromStr for ProbeSequence {
     }
 }
 
-/// A map of probe IDs to probe sequences.
-type ProbeToSeqMap = TxHashMap<Probe, ProbeSequence>;
+/// A map of probes to probe sequences, kept in sorted-by-probe-ID order.
+type ProbeToSeqMap = IndexMap<Probe, ProbeSequence>;
+
+/// A probe index.
+type ProbeIndex = usize;
 
 /// A map of probe IDs to integer probe indices.
-type ProbeIDToIndex = TxHashMap<String, usize>;
+type ProbeIDToIndex = TxHashMap<String, ProbeIndex>;
 
 /// A map of half-probe sequences to a set of probes.
 type SeqToProbeMap = TxHashMap<Vec<u8>, Vec<Probe>>;
+
+/// k-mer length used for candidate seeding in the indel fallback aligner.
+const SEED_KMER_LEN: usize = 12;
+
+/// Maximum number of candidate probes to consider in the Smith-Waterman fallback.
+const MAX_CANDIDATES: usize = 10;
+
+/// Absolute gap in k-mer hit count below the leading candidate within which a trailing
+/// candidate is retained for Smith-Waterman fallback scoring.
+///
+/// Set to 8 based on empirical data to optimize the accuracy-efficiency trade-off.
+/// This threshold preserves >99% of true non-leader winners (observed p99 k-mer gap <= 5 for SBX
+/// and <= 3 for ILMN) while aggressively pruning trailing candidates when the leader
+/// wins (median k-mer gap 26; covers 96% of SBX and 76% of ILMN reads).
+const MAX_KMER_COUNT_DIFFERENCE: usize = 8;
+
+/// A seed k-mer.
+type SeedKmer = [u8; SEED_KMER_LEN];
 
 /// The metadata associated with a probe set reference.
 pub struct ProbeSetReferenceMetadata(HashMap<String, String>);
@@ -306,9 +382,12 @@ impl Deref for ProbeSetReferenceMetadata {
 }
 
 impl ProbeSetReferenceMetadata {
-    /// Read probe set reference metadata from a file.
-    pub fn load_from(path: &TargetSetFile) -> Result<Self> {
-        Ok(Self(read_csv_comment_metadata(path)?))
+    /// Read probe set reference metadata from a file, which may be local or
+    /// remote.
+    pub fn load_from(path: &TargetSetPath) -> Result<Self> {
+        Ok(Self(read_csv_comment_metadata_from_reader(
+            path.open_maybe_compressed()?,
+        )?))
     }
 
     /// Return true if the this metadata contains probe_set_file_format.
@@ -379,6 +458,10 @@ pub struct ProbeSetReference {
     /// All RHS probe half sequences must have the same length.
     rhs_length: usize,
 
+    /// The maximum length of a gap sequence in a gap aligned probe set.
+    /// Defaults to 0 for non-gap-aligned probe sets.
+    max_gap_length: usize,
+
     /// The map of probes to probe sequences.
     probe_to_seq: ProbeToSeqMap,
 
@@ -390,6 +473,9 @@ pub struct ProbeSetReference {
 
     /// The map of right probe sequences to probes.
     rhs_seq_to_probe: SeqToProbeMap,
+
+    /// k-mer index mapping 12-mers of the full 50 bp probe sequence to probe indices.
+    kmer_to_probe_idx: TxHashMap<SeedKmer, Vec<ProbeIndex>>,
 
     /// True if this probe set contains one or more gap aligned probes.
     pub has_gap_probes: bool,
@@ -403,15 +489,189 @@ pub struct ProbeSetReference {
 
 pub const LHS_START: usize = 0;
 
+/// Scoring parameters shared by the SW fallback aligner and the kmer-based
+/// alignment path, ensuring both paths report scores on the same numeric scale.
+pub(crate) const PROBE_ALIGNMENT_MATCH_SCORE: i32 = 1;
+pub(crate) const PROBE_ALIGNMENT_MISMATCH_SCORE: i32 = -1;
+pub(crate) const PROBE_ALIGNMENT_GAP_OPEN_SCORE: i32 = -2;
+pub(crate) const PROBE_ALIGNMENT_GAP_EXTEND_SCORE: i32 = -1;
+
+/// K-mer length for seeding the banded SW fallback aligner's backbone.
+pub(crate) const PROBE_ALIGNMENT_BAND_K: usize = SEED_KMER_LEN;
+/// Half-width of the band searched around the k-mer backbone.
+pub(crate) const PROBE_ALIGNMENT_BAND_W: usize = 6;
+
+/// Build the SW scoring for a probe alignment, applying free 3′ clipping only
+/// where the read/probe lengths differ:
+/// - read shorter → free probe-3′ clip (`yclip_suffix`)
+/// - read longer  → free read-3′ clip  (`xclip_suffix`)
+/// - equal lengths → no free clipping
+pub(crate) fn probe_alignment_scoring(read_len: usize, probe_len: usize) -> Scoring<MatchParams> {
+    let base = Scoring::from_scores(
+        PROBE_ALIGNMENT_GAP_OPEN_SCORE,
+        PROBE_ALIGNMENT_GAP_EXTEND_SCORE,
+        PROBE_ALIGNMENT_MATCH_SCORE,
+        PROBE_ALIGNMENT_MISMATCH_SCORE,
+    );
+    match read_len.cmp(&probe_len) {
+        Ordering::Less => base.yclip_suffix(0),
+        Ordering::Greater => base.xclip_suffix(0),
+        Ordering::Equal => base,
+    }
+}
+
+/// Anchor scores and read-coordinate boundaries extracted from a fallback SW
+/// alignment of a read against a probe's full sequence.
+struct FallbackAnchors {
+    /// Score over the LHS only.
+    lhs_score: i32,
+    /// Score over the RHS only.
+    rhs_score: i32,
+    /// Edit distance (substitutions, insertions and deletions) over the LHS only.
+    lhs_edit_distance: u32,
+    /// Edit distance (substitutions, insertions and deletions) over the RHS only.
+    rhs_edit_distance: u32,
+    /// Read position where the LHS ends (start of the gap).
+    lhs_end: usize,
+    /// Read position where the RHS begins (end of the gap).
+    rhs_start: usize,
+    /// Read position where the RHS ends (start of any 3' read overhang).
+    rhs_end: usize,
+}
+
+impl FallbackAnchors {
+    /// Validates the LHS/RHS scores against the required thresholds.
+    fn valid_total_score(&self, min_score: i32) -> Option<i32> {
+        let total = self.lhs_score + self.rhs_score;
+
+        if self.lhs_score > 0 && self.rhs_score > 0 && total >= min_score {
+            Some(total)
+        } else {
+            None
+        }
+    }
+}
+
+/// Walk a semi-global fallback alignment, scoring only the LHS and RHS anchor
+/// regions and recording the read-coordinate boundaries of each half.
+///
+/// Uses affine gap scoring matching the SW aligner: the first base of a gap
+/// pays `GAP_OPEN` (-2) and each additional base pays `GAP_EXTEND` (-1).
+fn fallback_alignment_anchors(
+    ops: &[AlignmentOperation],
+    lhs_len: usize,
+    gap_len: usize,
+    rhs_len: usize,
+) -> FallbackAnchors {
+    let gap_end = lhs_len + gap_len;
+    let probe_len = lhs_len + gap_len + rhs_len;
+
+    let mut read_pos = 0usize;
+    let mut probe_pos = 0usize;
+    let mut lhs_score = 0i32;
+    let mut rhs_score = 0i32;
+    let mut lhs_edit_distance = 0u32;
+    let mut rhs_edit_distance = 0u32;
+
+    let mut lhs_end = None;
+    let mut rhs_start = None;
+    let mut rhs_end = None;
+    let mut prev_op: Option<&AlignmentOperation> = None;
+
+    for op in ops {
+        let is_edit = matches!(
+            op,
+            AlignmentOperation::Subst | AlignmentOperation::Ins | AlignmentOperation::Del
+        );
+        let (delta, read_adv, probe_adv) = match op {
+            AlignmentOperation::Match => (PROBE_ALIGNMENT_MATCH_SCORE, 1usize, 1usize),
+            AlignmentOperation::Subst => (PROBE_ALIGNMENT_MISMATCH_SCORE, 1, 1),
+            // Gap ops: first base of a new gap pays GAP_OPEN; continuation pays GAP_EXTEND.
+            AlignmentOperation::Ins => {
+                let d = if matches!(prev_op, Some(AlignmentOperation::Ins)) {
+                    PROBE_ALIGNMENT_GAP_EXTEND_SCORE
+                } else {
+                    PROBE_ALIGNMENT_GAP_OPEN_SCORE
+                };
+                (d, 1, 0)
+            }
+            AlignmentOperation::Del => {
+                let d = if matches!(prev_op, Some(AlignmentOperation::Del)) {
+                    PROBE_ALIGNMENT_GAP_EXTEND_SCORE
+                } else {
+                    PROBE_ALIGNMENT_GAP_OPEN_SCORE
+                };
+                (d, 0, 1)
+            }
+            &AlignmentOperation::Xclip(n) => (0, n, 0), // clipped read (3' overhang)
+            &AlignmentOperation::Yclip(n) => (0, 0, n), // free probe clip
+        };
+
+        // Attribute the op to an anchor by the current probe position; skip the gap.
+        if probe_pos < lhs_len {
+            lhs_score += delta;
+            lhs_edit_distance += u32::from(is_edit);
+        } else if probe_pos >= gap_end {
+            rhs_score += delta;
+            // Read bases past the 3' end of the probe are a soft clip, not edits.
+            rhs_edit_distance += u32::from(is_edit && probe_pos < probe_len);
+        }
+
+        probe_pos += probe_adv;
+        read_pos += read_adv;
+        prev_op = Some(op);
+
+        // Capture the read position the first time probe_pos crosses each boundary.
+        if lhs_end.is_none() && probe_pos >= lhs_len {
+            lhs_end = Some(read_pos);
+        }
+        if rhs_start.is_none() && probe_pos >= gap_end {
+            rhs_start = Some(read_pos);
+        }
+        if rhs_end.is_none() && probe_pos >= probe_len {
+            rhs_end = Some(read_pos);
+        }
+    }
+
+    FallbackAnchors {
+        lhs_score,
+        rhs_score,
+        lhs_edit_distance,
+        rhs_edit_distance,
+        lhs_end: lhs_end.unwrap_or(0),
+        rhs_start: rhs_start.unwrap_or(0),
+        rhs_end: rhs_end.unwrap_or(0),
+    }
+}
+
+/// Estimated resident bytes per probe of a loaded [`ProbeSetReference`], including a
+/// [`FeatureReference`](crate::reference::feature_reference::FeatureReference) when each
+/// probe is its own gene. Calibrated on 50 bp RTL probes; longer probes carry
+/// proportionally more seed k-mers.
+const PROBE_SET_REFERENCE_BYTES_PER_PROBE: usize = 3900;
+
 impl ProbeSetReference {
+    /// Return the estimated resident memory in bytes of the probe set reference
+    /// constructed from `target_set`, without constructing it.
+    pub fn estimate_mem_bytes(target_set: &TargetSetPath) -> Result<usize> {
+        Ok(Self::estimate_mem_bytes_for_probes(
+            target_set.count_probes()?,
+        ))
+    }
+
+    /// Return the estimated resident memory in bytes of a probe set reference with `probes` probes.
+    pub fn estimate_mem_bytes_for_probes(probes: usize) -> usize {
+        probes * PROBE_SET_REFERENCE_BYTES_PER_PROBE
+    }
+
     /// Align a half read to the probe set reference, allowing up to one mismatch.
     /// Return no match if there is more than one possible match.
-    pub fn align_half_read<'a>(
+    fn align_half_read<'a>(
         &self,
         seq_to_probe: &'a SeqToProbeMap,
         seq: &[u8],
-    ) -> Option<(&'a [Probe], i32)> {
-        const BASES: [u8; 4] = [b'A', b'C', b'G', b'T'];
+    ) -> Option<(&'a [Probe], i32, u32)> {
+        const BASES: [u8; 4] = *b"ACGT";
 
         if seq.len() < min(self.lhs_length, self.rhs_length) {
             // Half read sequence is shorter than half probe sequence.
@@ -420,7 +680,7 @@ impl ProbeSetReference {
 
         if let Some(probes) = seq_to_probe.get(seq) {
             // Return the perfect match.
-            return Some((probes, seq.len() as i32));
+            return Some((probes, seq.len() as i32, 0));
         }
 
         let mut first_match = None;
@@ -439,126 +699,41 @@ impl ProbeSetReference {
             mutant_seq[pos] = orig_nt;
         }
         if let Some(probes) = first_match {
-            let mismatches = 1;
-            let matches = seq.len() as i32 - mismatches;
-            let score = matches - mismatches;
-            Some((probes, score))
+            let mismatches = 1u32;
+            let matches = seq.len() as i32 - mismatches as i32;
+            let score = PROBE_ALIGNMENT_MATCH_SCORE * matches
+                + PROBE_ALIGNMENT_MISMATCH_SCORE * mismatches as i32;
+            Some((probes, score, mismatches))
         } else {
             None
         }
     }
 
-    /// Align a read to the probe set reference.
+    /// Align a read to the probe set reference. Half-mapped or unmapped reads are
+    /// recovered via a Smith-Waterman fallback against a candidate probe set.
     pub fn align_probe_read(&self, seq: &[u8]) -> MappedProbe {
         if seq.len() < min(self.lhs_length, self.rhs_length) {
             // Read sequence is shorter than half the probe sequence.
             return MappedProbe::new(None, None);
         }
-
-        // intial alignment of the lhs probe half
-        let lhs_seq = &seq[LHS_START..self.lhs_length];
-        let (lhs_probes, lhs_score) = self
-            .align_half_read(&self.lhs_seq_to_probe, lhs_seq)
-            .unwrap_or((&[], 0));
-
-        // initial alignment of rhs probe half
-        let (rhs_probes, rhs_score, rhs_start) = {
-            // return first encountered kmer with RHS (if any)
-            let mut read_kmers = get_rhs_read_kmers(
-                self.has_gap_probes,
-                self.lhs_length,
-                lhs_probes,
-                self.rhs_length,
-                seq,
-            );
-            read_kmers.find_map(|(read_pos, rhs_seq)| {
-                self.align_half_read(&self.rhs_seq_to_probe, rhs_seq)
-                    .map(|(probes, score)| (probes, score, read_pos))
-            })
-        }
-        .unwrap_or((&[], 0, self.lhs_length));
-
-        let mut mapped_probe = match (lhs_probes, rhs_probes) {
-            ([], []) => MappedProbe::new(None, None),
-            ([..], []) => {
-                // return first encountered kmer with RHS (if any)
-                let mut read_kmers = get_rhs_read_kmers(
-                    self.has_gap_probes,
-                    self.lhs_length,
-                    lhs_probes,
-                    self.rhs_length,
-                    seq,
-                );
-                read_kmers
-                    .find_map(|(read_pos, rhs_seq)| {
-                        let res =
-                            self.rescue_rhs(LHS_START, lhs_probes, lhs_score, read_pos, rhs_seq);
-                        if res.rhs.is_some() { Some(res) } else { None }
-                    })
-                    .unwrap_or_else(|| {
-                        MappedProbe::new(
-                            Some(MappedProbeHalf::new(
-                                lhs_probes[0].clone(),
-                                lhs_score,
-                                LHS_START,
-                                LHS_START + self.lhs_length,
-                            )),
-                            None,
-                        )
-                    })
-            }
-            ([], [..]) => self.rescue_lhs(LHS_START, lhs_seq, rhs_start, rhs_probes, rhs_score),
-            ([lhs], [rhs]) => MappedProbe::new(
-                Some(MappedProbeHalf::new(
-                    lhs.clone(),
-                    self.lhs_length as i32,
-                    LHS_START,
-                    LHS_START + self.lhs_length,
-                )),
-                Some(MappedProbeHalf::new(
-                    rhs.clone(),
-                    self.rhs_length as i32,
-                    rhs_start,
-                    rhs_start + self.rhs_length,
-                )),
-            ),
-            ([..], [..]) => {
-                // Confident matches are the intersection of lhs_probes and rhs_probes.
-                // Multiple matches are caused by multiple probes with identical sequence,
-                // in which case use the lexicographically minimal probe ID.
-                if let Some(probe) = intersect_sorted_lists(lhs_probes, rhs_probes).next() {
-                    MappedProbe::new(
-                        Some(MappedProbeHalf::new(
-                            probe.clone(),
-                            self.lhs_length as i32,
-                            LHS_START,
-                            LHS_START + self.lhs_length,
-                        )),
-                        Some(MappedProbeHalf::new(
-                            probe.clone(),
-                            self.rhs_length as i32,
-                            rhs_start,
-                            rhs_start + self.rhs_length,
-                        )),
-                    )
-                } else {
-                    MappedProbe::new(
-                        Some(MappedProbeHalf::new(
-                            lhs_probes[0].clone(),
-                            self.lhs_length as i32,
-                            LHS_START,
-                            LHS_START + self.lhs_length,
-                        )),
-                        Some(MappedProbeHalf::new(
-                            rhs_probes[0].clone(),
-                            self.rhs_length as i32,
-                            rhs_start,
-                            rhs_start + self.rhs_length,
-                        )),
-                    )
-                }
+        let kmer = self.find_probe_kmer(seq);
+        let mut mapped_probe = {
+            let mut candidates = self.sw_fallback_candidates(seq, &kmer, true).peekable();
+            if candidates.peek().is_none() {
+                drop(candidates);
+                kmer.into_mapped_probe(self.lhs_length, self.rhs_length)
+            } else {
+                self.align_probe_read_fallback(seq, candidates)
+                    .unwrap_or_else(|| kmer.into_mapped_probe(self.lhs_length, self.rhs_length))
             }
         };
+
+        self.finalize_gap(seq, &mut mapped_probe);
+        mapped_probe
+    }
+
+    /// Populate `mapped.gap` when both halves resolved to the same paired-gap probe.
+    fn finalize_gap(&self, seq: &[u8], mapped_probe: &mut MappedProbe) {
         if mapped_probe.is_paired_gap_align() {
             let probe = mapped_probe.lhs_probe().unwrap();
             let expected_gap_seq = &self.probe_to_seq[probe].gap;
@@ -571,145 +746,169 @@ impl ProbeSetReference {
                 expected_gap_seq: std::str::from_utf8(expected_gap_seq).unwrap().to_string(),
             });
         }
-        mapped_probe
     }
 
-    /// Rescue an unaligned half read. Return the mapping and alignment score.
-    /// When one half of a read aligns to the probe sequence lookup table and the
-    /// other half does not, attempt to rescue the unaligned half by aligning its
-    /// read sequence to its corresponding partner probe sequence.
-    fn align_unaligned_half(
-        &self,
-        mapped_probe: &Probe,
-        mapped_score: i32,
-        probe_seq: &[u8],
-        read_pos: usize,
-        read_seq: &[u8],
-    ) -> Option<MappedProbeHalf> {
-        assert!(read_seq.len() <= probe_seq.len());
-        // Truncate probe_seq to avoid penalizing reads shorter than the probe sequence.
-        let truncated_probe = &probe_seq[..read_seq.len()];
+    fn find_probe_kmer<'a>(&'a self, seq: &[u8]) -> ProbeKmerMatch<'a> {
+        let lhs_seq = &seq[LHS_START..self.lhs_length];
+        let (lhs_probes, lhs_score, lhs_edit_distance) = self
+            .align_half_read(&self.lhs_seq_to_probe, lhs_seq)
+            .unwrap_or_default();
 
-        let max_possible_score = mapped_score + read_seq.len() as i32;
-        if max_possible_score < self.transcriptome_min_score as i32 {
-            return None;
-        }
-        let max_mismatches =
-            ((max_possible_score - self.transcriptome_min_score as i32) / 2) as u32;
-        let mismatches = bounded_levenshtein(truncated_probe, read_seq, max_mismatches)
-            .map_or_else(|| read_seq.len(), |d| d as usize) as i32;
-        let matches = read_seq.len() as i32 - mismatches;
-        let score = matches - mismatches;
-        // The score of the half-probe alignment must be positive, and the sum
-        // of both half-probe score must be at least transcriptome_min_score.
-        if score > 0 && mapped_score + score >= self.transcriptome_min_score as i32 {
-            Some(MappedProbeHalf::new(
-                mapped_probe.clone(),
-                score,
-                read_pos,
-                read_pos + probe_seq.len(),
-            ))
-        } else {
-            None
+        let (rhs_probes, rhs_score, rhs_edit_distance, rhs_start_pos) = {
+            let mut read_kmers = get_rhs_read_kmers(
+                self.has_gap_probes,
+                self.lhs_length,
+                lhs_probes,
+                self.rhs_length,
+                seq,
+            );
+            read_kmers
+                .find_map(|(read_pos, rhs_seq)| {
+                    self.align_half_read(&self.rhs_seq_to_probe, rhs_seq).map(
+                        |(probes, score, edit_distance)| (probes, score, edit_distance, read_pos),
+                    )
+                })
+                .unwrap_or((&[], 0, 0, self.lhs_length))
+        };
+
+        ProbeKmerMatch {
+            lhs: HalfProbeKmerMatch {
+                probes: lhs_probes,
+                score: lhs_score,
+                edit_distance: lhs_edit_distance,
+                start_pos: LHS_START,
+            },
+            rhs: HalfProbeKmerMatch {
+                probes: rhs_probes,
+                score: rhs_score,
+                edit_distance: rhs_edit_distance,
+                start_pos: rhs_start_pos,
+            },
         }
     }
 
-    /// Rescue an unaligned half-probe sequence.
-    #[allow(clippy::too_many_arguments)]
-    fn rescue_unaligned_half(
+    /// Pick candidate probes for the Smith-Waterman fallback.
+    /// If the kmer match is already populated, use the kmer-hit list otherwise
+    /// cast a wider net via `probes_by_kmers`.
+    fn sw_fallback_candidates<'a>(
+        &'a self,
+        seq: &[u8],
+        kmer: &'a ProbeKmerMatch<'a>,
+        use_kmer_gap: bool,
+    ) -> impl Iterator<Item = ProbeIndex> + 'a {
+        match (kmer.lhs.probes, kmer.rhs.probes) {
+            ([], []) => Either::Left(Either::Left(self.probes_by_kmers(seq, use_kmer_gap))),
+            (probes, []) | ([], probes) => Either::Left(Either::Right(
+                probes.iter().map(|x| self.probe_id_to_index(&x.probe_id)),
+            )),
+            ([..], [..]) => Either::Right(iter::empty()),
+        }
+    }
+
+    /// SW alignment fallback for RTL probe reads that failed the fast hash path.
+    pub(crate) fn align_probe_read_fallback(
         &self,
-        mapped_probes: &[Probe],
-        mapped_score: i32,
-        mapped_probe_pos: usize,
-        mapped_probe_length: usize,
-        read_pos: usize,
-        read_seq: &[u8],
-        rescue_which_half: impl Fn(&ProbeSequence) -> &[u8],
-    ) -> (MappedProbeHalf, Option<MappedProbeHalf>) {
-        let best = mapped_probes
-            .iter()
-            .rev() // Return the first probe with max score.
-            .filter_map(|probe| {
-                let probe_seq = rescue_which_half(&self.probe_to_seq[probe]);
-                if !probe_seq.is_empty() {
-                    self.align_unaligned_half(probe, mapped_score, probe_seq, read_pos, read_seq)
-                } else {
-                    None
-                }
+        seq: &[u8],
+        candidate_indices: impl Iterator<Item = ProbeIndex>,
+    ) -> Option<MappedProbe> {
+        let min_score = self.transcriptome_min_score as i32;
+
+        // Pre-allocate the aligner once using the maximum possible probe length.
+        // Scoring is determined by seq.len() vs max_probe_len so that the 3′ end
+        // of whichever sequence is shorter clips freely; the 5′ ends are never clipped.
+        let max_probe_len = self.lhs_length + self.max_gap_length + self.rhs_length;
+        let mut sw = BandedAligner::with_capacity_and_scoring(
+            seq.len(),
+            max_probe_len,
+            probe_alignment_scoring(seq.len(), max_probe_len),
+            PROBE_ALIGNMENT_BAND_K,
+            PROBE_ALIGNMENT_BAND_W,
+        );
+
+        let best_match = candidate_indices
+            .filter_map(|index| {
+                let (probe, probe_seq_def) = self.probe_to_seq.get_index(index).unwrap();
+                let gap_len = probe_seq_def.gap.len();
+                let probe_seq: Vec<u8> = probe.nucleotides().collect();
+                let aln = sw.custom(seq, &probe_seq);
+                let anchors = fallback_alignment_anchors(
+                    &aln.operations,
+                    self.lhs_length,
+                    gap_len,
+                    self.rhs_length,
+                );
+                anchors
+                    .valid_total_score(min_score)
+                    .map(|total| (total, index, anchors))
             })
-            .max_by_key(|x| x.score);
-        if let Some(ref x) = best {
-            (
-                MappedProbeHalf::new(
-                    x.probe.clone(),
-                    mapped_score,
-                    mapped_probe_pos,
-                    mapped_probe_pos + mapped_probe_length,
-                ),
-                best,
-            )
-        } else {
-            (
-                MappedProbeHalf::new(
-                    mapped_probes[0].clone(),
-                    mapped_score,
-                    mapped_probe_pos,
-                    mapped_probe_pos + mapped_probe_length,
-                ),
-                None,
-            )
-        }
-    }
+            .max_by_key(|&(total, index, _)| (total, Reverse(index)));
 
-    /// Rescue an unaligned LHS sequence.
-    fn rescue_lhs(
-        &self,
-        lhs_read_pos: usize,
-        lhs_read_seq: &[u8],
-        rhs_read_pos: usize,
-        rhs_probes: &[Probe],
-        rhs_score: i32,
-    ) -> MappedProbe {
-        let (rhs, opt_lhs) = self.rescue_unaligned_half(
-            rhs_probes,
-            rhs_score,
-            rhs_read_pos,
-            self.lhs_length,
-            lhs_read_pos,
-            lhs_read_seq,
-            |x| &x.lhs,
-        );
-        MappedProbe::new(opt_lhs, Some(rhs))
-    }
+        let (_, index, anchors) = best_match?;
+        let probe = self.probe_by_index(index);
 
-    /// Rescue an unaligned RHS sequence.
-    fn rescue_rhs(
-        &self,
-        lhs_read_pos: usize,
-        lhs_probes: &[Probe],
-        lhs_score: i32,
-        rhs_read_pos: usize,
-        rhs_read_seq: &[u8],
-    ) -> MappedProbe {
-        let (lhs, opt_rhs) = self.rescue_unaligned_half(
-            lhs_probes,
-            lhs_score,
-            lhs_read_pos,
-            self.rhs_length,
-            rhs_read_pos,
-            rhs_read_seq,
-            |x| &x.rhs,
-        );
-        MappedProbe::new(Some(lhs), opt_rhs)
+        Some(MappedProbe {
+            is_fallback_rescue: true,
+            ..MappedProbe::new(
+                Some(MappedProbeHalf::new(
+                    probe.clone(),
+                    anchors.lhs_score,
+                    anchors.lhs_edit_distance,
+                    LHS_START,
+                    anchors.lhs_end,
+                )),
+                Some(MappedProbeHalf::new(
+                    probe.clone(),
+                    anchors.rhs_score,
+                    anchors.rhs_edit_distance,
+                    anchors.rhs_start,
+                    anchors.rhs_end,
+                )),
+            )
+        })
     }
 
     /// Construct a probe set refrence from a probe set CSV file.
     /// CSV header must include #probe_set_file_format.
     /// CSV header row must be gene_id,probe_seq,probe_id,included,region.
     pub fn from_path(
-        target_set: &TargetSetFile,
+        target_set: &TargetSetPath,
         transcriptome_reference_path: Option<&Path>,
         transcriptome_min_score: usize,
+    ) -> Result<Self> {
+        Self::build(
+            target_set,
+            transcriptome_reference_path,
+            transcriptome_min_score,
+            None,
+        )
+    }
+
+    /// Construct a probe set reference, resolving gene names against a caller-supplied map.
+    ///
+    /// Equivalent to [`ProbeSetReference::from_path`] but skips parsing the
+    /// transcriptome GTF. See [`TargetSetPath::read_with_gene_names`] for the
+    /// requirements the map must satisfy.
+    pub fn from_path_with_gene_names(
+        target_set: &TargetSetPath,
+        transcriptome_reference_path: Option<&Path>,
+        transcriptome_min_score: usize,
+        gene_id_to_name: &TxHashMap<String, String>,
+    ) -> Result<Self> {
+        Self::build(
+            target_set,
+            transcriptome_reference_path,
+            transcriptome_min_score,
+            Some(gene_id_to_name),
+        )
+    }
+
+    /// Construct a probe set reference, deriving gene names from the transcriptome GTF
+    /// when `gene_id_to_name` is `None`.
+    fn build(
+        target_set: &TargetSetPath,
+        transcriptome_reference_path: Option<&Path>,
+        transcriptome_min_score: usize,
+        gene_id_to_name: Option<&TxHashMap<String, String>>,
     ) -> Result<Self> {
         let metadata = ProbeSetReferenceMetadata::load_from(target_set)?;
         assert!(metadata.is_probe_set_metadata());
@@ -723,8 +922,7 @@ impl ProbeSetReference {
         // Read the probe set CSV file.
         let mut reader = csv::ReaderBuilder::new()
             .comment(Some(b'#'))
-            .from_path(target_set)
-            .with_context(|| target_set.display().to_string())?;
+            .from_reader(target_set.open_maybe_compressed()?);
 
         // Parse the probe set CSV file.
         let mut has_gap_probes: bool = false;
@@ -732,51 +930,52 @@ impl ProbeSetReference {
         let mut has_no_paired_gap_probes: bool = true;
         let mut lhs_length = None;
         let mut rhs_length = None;
-        let probe_to_seq: ProbeToSeqMap = zip_eq(
-            TargetSetFile::read(target_set, transcriptome_reference_path)?,
-            reader.records(),
-        )
-        .map(|(probe, records)| {
-            has_gap_probes |= match probe.probe_type {
-                ProbeType::UnpairedGapAlign => true,
-                ProbeType::RTL => false,
-                ProbeType::PairedGapAlign => true,
-            };
-            has_unpaired_gap_probes |= probe.probe_type == ProbeType::UnpairedGapAlign;
-            has_no_paired_gap_probes &= probe.probe_type != ProbeType::PairedGapAlign;
-
-            // Ensure that the length of the LHS and RHS sequences is fixed.
-            let probe_seq = ProbeSequence::from_str(&records?[1])?;
-            if !probe_seq.lhs.is_empty() {
-                if let Some(lhs_length) = lhs_length {
-                    assert_eq!(probe_seq.lhs.len(), lhs_length);
-                } else {
-                    lhs_length = Some(probe_seq.lhs.len());
-                }
+        let probes = match gene_id_to_name {
+            Some(gene_id_to_name) => {
+                TargetSetPath::read_with_gene_names(target_set, &genomes, gene_id_to_name)?
             }
-            if !probe_seq.rhs.is_empty() {
-                if let Some(rhs_length) = rhs_length {
-                    assert_eq!(probe_seq.rhs.len(), rhs_length);
-                } else {
-                    rhs_length = Some(probe_seq.rhs.len());
-                }
-            }
+            None => TargetSetPath::read(target_set, transcriptome_reference_path)?,
+        };
+        let probe_to_seq: ProbeToSeqMap = zip_eq(probes, reader.records())
+            .map(|(probe, records)| {
+                has_gap_probes |= match probe.probe_type {
+                    ProbeType::UnpairedGapAlign => true,
+                    ProbeType::RTL => false,
+                    ProbeType::PairedGapAlign => true,
+                };
+                has_unpaired_gap_probes |= probe.probe_type == ProbeType::UnpairedGapAlign;
+                has_no_paired_gap_probes &= probe.probe_type != ProbeType::PairedGapAlign;
 
-            anyhow::Ok((probe, probe_seq))
-        })
-        .try_collect()?;
+                // Ensure that the length of the LHS and RHS sequences is fixed.
+                let probe_seq = ProbeSequence::from_str(&records?[1])?;
+                if !probe_seq.lhs.is_empty() {
+                    if let Some(lhs_length) = lhs_length {
+                        assert_eq!(probe_seq.lhs.len(), lhs_length);
+                    } else {
+                        lhs_length = Some(probe_seq.lhs.len());
+                    }
+                }
+                if !probe_seq.rhs.is_empty() {
+                    if let Some(rhs_length) = rhs_length {
+                        assert_eq!(probe_seq.rhs.len(), rhs_length);
+                    } else {
+                        rhs_length = Some(probe_seq.rhs.len());
+                    }
+                }
+                anyhow::Ok((probe, probe_seq))
+            })
+            .process_results(|iter| iter.sorted_by(|(a, _), (b, _)| a.cmp(b)))?
+            .collect();
 
         let Some(lhs_length) = lhs_length else {
-            bail!("probe_set CSV has no LHS records: {}", target_set.display())
+            bail!("probe_set CSV has no LHS records: {target_set}")
         };
         let Some(rhs_length) = rhs_length else {
-            bail!("probe_set CSV has no RHS records: {}", target_set.display())
+            bail!("probe_set CSV has no RHS records: {target_set}")
         };
 
-        // Construct a map of probes to integer indices, sorted by probe ID.
         let probe_id_to_index: TxHashMap<_, _> = probe_to_seq
             .keys()
-            .sorted()
             .enumerate()
             .map(|(i, probe)| (probe.probe_id.clone(), i))
             .collect();
@@ -805,14 +1004,41 @@ impl ProbeSetReference {
             probes.sort();
         }
 
+        // Build k-mer index: 12-mers of each probe's full sequence to probe indices.
+        let kmer_to_probe_idx: TxHashMap<SeedKmer, Vec<ProbeIndex>> = {
+            let mut kmer_to_probe_idx = probe_to_seq
+                .keys()
+                .enumerate()
+                .flat_map(|(index, probe)| {
+                    probe
+                        .nucleotides()
+                        .array_windows::<SEED_KMER_LEN>()
+                        .map(move |kmer| (kmer, index))
+                })
+                .into_group_map_with_hasher(TxHasher);
+            for idxs in kmer_to_probe_idx.values_mut() {
+                idxs.sort_unstable();
+                idxs.dedup();
+            }
+            kmer_to_probe_idx
+        };
+
+        let max_gap_length = probe_to_seq
+            .values()
+            .map(|seq| seq.gap.len())
+            .max()
+            .unwrap_or(0);
+
         Ok(Self {
             metadata,
             transcriptome_min_score,
             genomes,
             lhs_length,
             rhs_length,
+            max_gap_length,
             probe_to_seq,
             probe_id_to_index,
+            kmer_to_probe_idx,
             lhs_seq_to_probe,
             rhs_seq_to_probe,
             has_gap_probes,
@@ -828,7 +1054,7 @@ impl ProbeSetReference {
 
     /// Return a vector of the probes sorted by probe ID.
     pub fn sorted_probes(&self) -> Vec<&Probe> {
-        self.probe_to_seq.keys().sorted().collect()
+        self.probe_to_seq.keys().collect()
     }
 
     /// Return the number of probes.
@@ -837,18 +1063,63 @@ impl ProbeSetReference {
     }
 
     /// Return the integer index of this probe in the probe set sorted by probe ID.
-    pub fn probe_id_to_index(&self, probe_id: &str) -> usize {
+    pub fn probe_id_to_index(&self, probe_id: &str) -> ProbeIndex {
         self.probe_id_to_index[probe_id]
     }
 
+    /// Return the probe sequence for the given probe ID.
     pub fn probe_sequence_from_id(&self, probe_id: &str) -> &ProbeSequence {
-        self.probe_to_seq
-            .get(
-                self.sorted_probes()
-                    .get(self.probe_id_to_index(probe_id))
-                    .unwrap(),
-            )
-            .unwrap()
+        &self.probe_to_seq[self.probe_id_to_index(probe_id)]
+    }
+
+    /// Return the probe at the given sorted index.
+    pub(crate) fn probe_by_index(&self, index: ProbeIndex) -> &Probe {
+        self.probe_to_seq.get_index(index).unwrap().0
+    }
+
+    /// Generates an iterator over probe indices and their k-mer hit counts against `seq`,
+    /// ranked descending by hit count (ties broken by index), truncated to `MAX_CANDIDATES`.
+    fn ranked_kmer_candidates(&self, seq: &[u8]) -> impl Iterator<Item = (ProbeIndex, usize)> + '_ {
+        seq.array_windows()
+            .filter_map(|kmer| self.kmer_to_probe_idx.get(kmer))
+            .flatten()
+            .copied()
+            .counts()
+            .into_iter()
+            .sorted_by_key(|&(index, count)| (Reverse(count), index))
+            .take(MAX_CANDIDATES)
+    }
+
+    /// Filter a ranked k-mer candidate iterator to keep only the leader and subsequent
+    /// candidates whose hit count trails the leader by at most `MAX_KMER_COUNT_DIFFERENCE`.
+    fn filter_by_kmer_gap<I>(ranked: I) -> impl Iterator<Item = ProbeIndex>
+    where
+        I: IntoIterator<Item = (ProbeIndex, usize)>,
+    {
+        let mut iter = ranked.into_iter().peekable();
+        let leader_count = iter.peek().map_or(0, |&(_, count)| count);
+        iter.take_while(move |&(_, count)| {
+            leader_count.checked_sub(count).unwrap() <= MAX_KMER_COUNT_DIFFERENCE
+        })
+        .map(|(index, _count)| index)
+    }
+
+    /// Return up to `MAX_CANDIDATES` probe indices ranked by k-mer hit count against `seq`.
+    ///
+    /// If `use_kmer_gap` is true, the result is restricted to the leader and any candidate
+    /// within `MAX_KMER_COUNT_DIFFERENCE` k-mer hits of it. This excludes trailing candidates
+    /// that are unlikely to out-score the leader in downstream Smith-Waterman alignment.
+    pub(crate) fn probes_by_kmers(
+        &self,
+        seq: &[u8],
+        use_kmer_gap: bool,
+    ) -> impl Iterator<Item = ProbeIndex> + '_ {
+        let ranked = self.ranked_kmer_candidates(seq);
+        if use_kmer_gap {
+            Either::Left(Self::filter_by_kmer_gap(ranked))
+        } else {
+            Either::Right(ranked.map(|(index, _count)| index))
+        }
     }
 }
 
@@ -859,35 +1130,45 @@ fn get_rhs_read_kmers<'a>(
     lhs_probes: &'a [Probe],
     rhs_length: usize,
     seq: &'a [u8],
-) -> Box<dyn Iterator<Item = (usize, &'a [u8])> + 'a> {
-    // If there is room for the RHS seq, set up the kmers to screen
-    if lhs_length <= seq.len() - rhs_length {
-        if has_gap_probes {
-            // To do gap alignment scan full read in reverse direction to return the LAST match, i.e. longest gap (maybe change this to return best match later?)
-            // For rescue_rhs during gap alignment this returns the LAST rhs match in the reads sequence that results in a score >= self.transcriptome_min_score, i.e. longest gap
-            Box::new(
-                seq.windows(rhs_length)
-                    .enumerate()
-                    .skip(if lhs_probes.is_empty() { 0 } else { lhs_length })
-                    .rev(),
-            )
-        } else {
-            // For non gapped alignment only check pos adjecent to LHS
-            Box::new(vec![(lhs_length, &seq[lhs_length..(lhs_length + rhs_length)])].into_iter())
-        }
-    } else {
-        // if the the read is too short, do nothing by returning an empty iterator
-        Box::new(iter::empty::<(usize, &[u8])>())
+) -> impl Iterator<Item = (usize, &'a [u8])> {
+    if lhs_length > seq.len() - rhs_length {
+        // Return an empty iterator if the read is too short.
+        return Either::Left(iter::empty::<(usize, &[u8])>());
     }
+
+    Either::Right(if has_gap_probes {
+        // To do gap alignment scan full read in reverse direction to return the LAST
+        // match, i.e. longest gap (maybe change this to return best match later?)
+        Either::Left(
+            seq.windows(rhs_length)
+                .enumerate()
+                .skip(if lhs_probes.is_empty() { 0 } else { lhs_length })
+                .rev(),
+        )
+    } else {
+        // For non gapped alignment only check pos adjacent to LHS.
+        Either::Right(iter::once((
+            lhs_length,
+            &seq[lhs_length..(lhs_length + rhs_length)],
+        )))
+    })
 }
 
 /// Read key/value metadata from the comment header lines of a CSV string.
 /// Each line should be of the form #key=value
 /// Ignore white space surrounding the `#` and `=` and trailing commas and whitespace.
-fn read_csv_comment_metadata_from_str(s: &str) -> Result<HashMap<String, String>> {
-    s.lines()
-        .take_while(|line| line.trim_start().starts_with('#'))
+fn read_csv_comment_metadata_from_reader(reader: impl BufRead) -> Result<HashMap<String, String>> {
+    reader
+        .lines()
+        .take_while(|line| {
+            if let Ok(line) = line {
+                line.trim_start().starts_with('#')
+            } else {
+                true
+            }
+        })
         .map(|line| {
+            let line = line?;
             let (key, value) = line
                 .trim_start()
                 .strip_prefix("#")
@@ -900,23 +1181,137 @@ fn read_csv_comment_metadata_from_str(s: &str) -> Result<HashMap<String, String>
         .try_collect()
 }
 
-/// /// Read key/value metadata from the comment header lines of a CSV file.
+/// Read key/value metadata from the comment header lines of a CSV file.
 /// Each line should be of the form #key=value
 /// Ignore white space surrounding the `#` and `=` and trailing commas and whitespace.
 pub fn read_csv_comment_metadata(path: &Path) -> Result<HashMap<String, String>> {
-    read_csv_comment_metadata_from_str(
-        &std::fs::read_to_string(path).with_context(|| path.display().to_string())?,
-    )
+    read_csv_comment_metadata_from_reader(open_maybe_compressed(path)?)
+}
+
+/// The result of finding probe k-mer matches for one half.
+struct HalfProbeKmerMatch<'a> {
+    /// The matched probes.
+    probes: &'a [Probe],
+
+    /// The alignment score.
+    score: i32,
+
+    /// The edit distance between the half read and the matched probes.
+    edit_distance: u32,
+
+    /// The start position of the match in the read.
+    start_pos: usize,
+}
+
+/// The result of finding probe k-mer matches for both LHS and RHS halves.
+struct ProbeKmerMatch<'a> {
+    /// The matched probes for the LHS half.
+    lhs: HalfProbeKmerMatch<'a>,
+
+    /// The matched probes for the RHS half.
+    rhs: HalfProbeKmerMatch<'a>,
+}
+
+impl<'a> ProbeKmerMatch<'a> {
+    /// Collapse the kmer match into a `MappedProbe`. When a half has multiple candidate
+    /// probes, picks the lexicographically minimal probe ID (or the intersection of the
+    /// two halves when both are populated).
+    fn into_mapped_probe(self, lhs_length: usize, rhs_length: usize) -> MappedProbe {
+        let ProbeKmerMatch { lhs, rhs } = self;
+        match (lhs.probes, rhs.probes) {
+            ([], []) => MappedProbe::new(None, None),
+            ([..], []) => MappedProbe::new(
+                Some(MappedProbeHalf::new(
+                    lhs.probes[0].clone(),
+                    lhs.score,
+                    lhs.edit_distance,
+                    lhs.start_pos,
+                    lhs.start_pos + lhs_length,
+                )),
+                None,
+            ),
+            ([], [..]) => MappedProbe::new(
+                None,
+                Some(MappedProbeHalf::new(
+                    rhs.probes[0].clone(),
+                    rhs.score,
+                    rhs.edit_distance,
+                    rhs.start_pos,
+                    rhs.start_pos + rhs_length,
+                )),
+            ),
+            ([lhs_probe], [rhs_probe]) => MappedProbe::new(
+                Some(MappedProbeHalf::new(
+                    lhs_probe.clone(),
+                    lhs.score,
+                    lhs.edit_distance,
+                    lhs.start_pos,
+                    lhs.start_pos + lhs_length,
+                )),
+                Some(MappedProbeHalf::new(
+                    rhs_probe.clone(),
+                    rhs.score,
+                    rhs.edit_distance,
+                    rhs.start_pos,
+                    rhs.start_pos + rhs_length,
+                )),
+            ),
+            ([..], [..]) => {
+                // Confident matches are the intersection of LHS and RHS probes.
+                // Multiple matches are caused by multiple probes with identical sequence,
+                // in which case use the lexicographically minimal probe ID.
+                if let Some(probe) = intersect_sorted_lists(lhs.probes, rhs.probes).next() {
+                    MappedProbe::new(
+                        Some(MappedProbeHalf::new(
+                            probe.clone(),
+                            lhs.score,
+                            lhs.edit_distance,
+                            lhs.start_pos,
+                            lhs.start_pos + lhs_length,
+                        )),
+                        Some(MappedProbeHalf::new(
+                            probe.clone(),
+                            rhs.score,
+                            rhs.edit_distance,
+                            rhs.start_pos,
+                            rhs.start_pos + rhs_length,
+                        )),
+                    )
+                } else {
+                    MappedProbe::new(
+                        Some(MappedProbeHalf::new(
+                            lhs.probes[0].clone(),
+                            lhs.score,
+                            lhs.edit_distance,
+                            lhs.start_pos,
+                            lhs.start_pos + lhs_length,
+                        )),
+                        Some(MappedProbeHalf::new(
+                            rhs.probes[0].clone(),
+                            rhs.score,
+                            rhs.edit_distance,
+                            rhs.start_pos,
+                            rhs.start_pos + rhs_length,
+                        )),
+                    )
+                }
+            }
+        }
+    }
 }
 
 /// The result of mapping one half of a read to a probe set reference.
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct MappedProbeHalf {
     /// The mapped probe.
     pub probe: Probe,
 
     /// The alignment score.
     pub score: i32,
+
+    /// The edit distance (substitutions, insertions and deletions) between the
+    /// half read and the probe.
+    pub edit_distance: u32,
 
     /// The alignment start position.
     pub start_pos: usize,
@@ -927,11 +1322,18 @@ pub struct MappedProbeHalf {
 
 impl MappedProbeHalf {
     /// Return a new MappedProbeHalf.
-    pub fn new(probe: Probe, score: i32, start_pos: usize, end_pos: usize) -> Self {
+    pub fn new(
+        probe: Probe,
+        score: i32,
+        edit_distance: u32,
+        start_pos: usize,
+        end_pos: usize,
+    ) -> Self {
         assert!(score > 0);
         MappedProbeHalf {
             probe,
             score,
+            edit_distance,
             start_pos,
             end_pos,
         }
@@ -940,13 +1342,13 @@ impl MappedProbeHalf {
 
 const MAPPED_GAP_ALIGNMENT_MATCH_SCORE: i32 = 1;
 const MAPPED_GAP_ALIGNMENT_MISMATCH_SCORE: i32 = -1;
-const MAPPED_GAP_ALIGNMENT_GAP_OPEN_SCORE: i32 = -1;
+const MAPPED_GAP_ALIGNMENT_GAP_OPEN_SCORE: i32 = -2;
 const MAPPED_GAP_ALIGNMENT_GAP_EXTEND_SCORE: i32 = -1;
 const MAPPED_GAP_ALIGNMENT_CLIP_SCORE: i32 = -3;
 
 /// The gap part of the probe mapping result
 /// Mapped gap is only created for reads that LHS and RHS map to the same probe
-#[derive(Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct MappedGap {
     /// Gap sequence extracted from the read
     pub gap_seq: String,
@@ -956,10 +1358,12 @@ pub struct MappedGap {
 }
 
 impl MappedGap {
+    /// Return the expected gap sequence.
     pub fn get_expected_gap_seq(&self) -> String {
         self.expected_gap_seq.clone()
     }
 
+    /// Return the alignment of the gap sequence.
     pub fn get_alignment(&self) -> Alignment {
         // custom scoring to enable clipping in mapped and expected gap sequence
         let scoring = Scoring::from_scores(
@@ -978,12 +1382,16 @@ impl MappedGap {
         );
         aligner.custom(self.gap_seq.as_bytes(), self.expected_gap_seq.as_bytes())
     }
+
+    /// Return the maximum allowed error in the gap sequence.
     pub fn get_max_gap_error(&self) -> u32 {
         std::cmp::max(
             MIN_ALLOWED_GAP_ERROR,
             (self.expected_gap_seq.len() as f64 * MAX_GAP_ERROR_RATE).ceil() as u32,
         )
     }
+
+    /// Return true if the gap sequence is within the maximum allowed error.
     pub fn gap_within_max_error(&self) -> bool {
         bounded_levenshtein(
             self.expected_gap_seq.as_bytes(),
@@ -992,35 +1400,46 @@ impl MappedGap {
         )
         .is_some()
     }
+
+    /// Return the Levenshtein distance between the gap and expected gap.
     pub fn get_gap_levenshtein_distance(&self) -> u32 {
         levenshtein(self.expected_gap_seq.as_bytes(), self.gap_seq.as_bytes())
     }
 }
 
+/// Information about the alignment of a mapped gap.
 pub struct MappedGapAlignmentInfo {
+    /// The gap sequence.
     pub gap_seq: String,
+    /// The expected gap sequence.
     pub expected_gap_seq: String,
+    /// The alignment operations.
     pub alignment_operations: Vec<AlignmentOperation>,
 }
 
 impl MappedGapAlignmentInfo {
+    /// Return true if the gap sequence exactly matches the expected gap.
     pub fn gap_exactly_matches_expected(&self) -> bool {
         self.gap_seq == self.expected_gap_seq
     }
 
+    /// Return the number of matches in the alignment.
     pub fn get_num_matches(&self) -> usize {
         self.alignment_operations
             .iter()
-            .filter(|&a| *a == AlignmentOperation::Match)
-            .count()
-    }
-    pub fn get_num_mismatches(&self) -> usize {
-        self.alignment_operations
-            .iter()
-            .filter(|&a| *a == AlignmentOperation::Subst)
+            .filter(|&&a| a == AlignmentOperation::Match)
             .count()
     }
 
+    /// Return the number of mismatches in the alignment.
+    pub fn get_num_mismatches(&self) -> usize {
+        self.alignment_operations
+            .iter()
+            .filter(|&&a| a == AlignmentOperation::Subst)
+            .count()
+    }
+
+    /// Return true if the alignment ends with an insertion.
     pub fn ends_with_insertion(&self) -> bool {
         matches!(
             self.alignment_operations.last(),
@@ -1028,6 +1447,7 @@ impl MappedGapAlignmentInfo {
         )
     }
 
+    /// Return true if the alignment starts with an insertion.
     pub fn starts_with_insertion(&self) -> bool {
         matches!(
             self.alignment_operations.first(),
@@ -1035,6 +1455,7 @@ impl MappedGapAlignmentInfo {
         )
     }
 
+    /// Return true if the alignment ends with a deletion.
     pub fn ends_with_deletion(&self) -> bool {
         matches!(
             self.alignment_operations.last(),
@@ -1042,6 +1463,7 @@ impl MappedGapAlignmentInfo {
         )
     }
 
+    /// Return true if the alignment starts with a deletion.
     pub fn starts_with_deletion(&self) -> bool {
         matches!(
             self.alignment_operations.first(),
@@ -1054,7 +1476,7 @@ impl MappedGapAlignmentInfo {
         self.alignment_operations
             .iter()
             .map(|op| match op {
-                AlignmentOperation::Xclip(l) => *l,
+                &AlignmentOperation::Xclip(n) => n,
                 AlignmentOperation::Ins => 1,
                 _ => 0,
             })
@@ -1066,7 +1488,7 @@ impl MappedGapAlignmentInfo {
         self.alignment_operations
             .iter()
             .map(|op| match op {
-                AlignmentOperation::Yclip(l) => *l,
+                &AlignmentOperation::Yclip(n) => n,
                 AlignmentOperation::Del => 1,
                 _ => 0,
             })
@@ -1074,8 +1496,19 @@ impl MappedGapAlignmentInfo {
     }
 }
 
+/// The alignment score and edit distance of a mapped probe alignment,
+/// written to the BAM tags `AS:i` and `NM:i`.
+#[derive(Serialize, Deserialize, Copy, Clone, Eq, PartialEq, Debug)]
+pub struct AlignmentScore {
+    /// The alignment score, excluding the gap.
+    pub alignment_score: i32,
+
+    /// The Levenshtein edit distance, excluding the gap.
+    pub edit_distance: u32,
+}
+
 /// The result of mapping a read to a probe set reference.
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct MappedProbe {
     /// The result of mapping the left sequence.
     lhs: Option<MappedProbeHalf>,
@@ -1085,6 +1518,9 @@ pub struct MappedProbe {
 
     /// The read maps confidently to a probe but multimapped with STAR.
     is_rescued: bool,
+
+    /// Both halves were rescued by the Smith-Waterman alignment fallback path.
+    is_fallback_rescue: bool,
 
     /// The result of mapping the gap sequence.
     /// Only populated when the LHS/RHS sequences are mapped to the same probe
@@ -1099,8 +1535,14 @@ impl MappedProbe {
             lhs,
             rhs,
             is_rescued: false,
+            is_fallback_rescue: false,
             gap: None,
         }
+    }
+
+    /// Return whether this mapping was rescued by the Smith-Waterman fallback.
+    pub fn is_fallback_rescue(&self) -> bool {
+        self.is_fallback_rescue
     }
 
     /// Return the result of mapping the left probe sequence.
@@ -1123,14 +1565,28 @@ impl MappedProbe {
         self.rhs.as_ref().map_or(0, |x| x.score)
     }
 
-    /// Return the alignment score.
+    /// Return the alignment score, excluding the gap.
     pub fn score(&self) -> i32 {
         self.lhs_score() + self.rhs_score()
     }
 
+    /// Return the edit distance, excluding the gap.
+    pub fn edit_distance(&self) -> u32 {
+        self.lhs.as_ref().map_or(0, |x| x.edit_distance)
+            + self.rhs.as_ref().map_or(0, |x| x.edit_distance)
+    }
+
+    /// Return the alignment score and edit distance, excluding the gap, or `None` when unmapped.
+    pub fn alignment_score(&self) -> Option<AlignmentScore> {
+        self.is_mapped().then(|| AlignmentScore {
+            alignment_score: self.score(),
+            edit_distance: self.edit_distance(),
+        })
+    }
+
     /// Return gap
-    pub fn gap(&self) -> Option<MappedGap> {
-        self.gap.clone()
+    pub fn gap(&self) -> Option<&MappedGap> {
+        self.gap.as_ref()
     }
 
     /// Return an iterator over the genomes.
@@ -1149,6 +1605,7 @@ impl MappedProbe {
         self.lhs.is_some() || self.rhs.is_some()
     }
 
+    /// Return true if both left and right probes are mapped to the same probe.
     pub fn is_lhs_rhs_mapped_to_same_probe(&self) -> bool {
         match (self.lhs_probe(), self.rhs_probe()) {
             (Some(lhs), Some(rhs)) => lhs == rhs,
@@ -1229,7 +1686,8 @@ impl MappedProbe {
     }
 
     /// Return the mapping quality of this alignment.
-    /// 255 when both halves map to the same probe.
+    /// 255 when both halves map to the same probe (via the fast hash path or the SW fallback).
+    /// 5 when both halves map to the same gap-align probe but the gap sequence is out of spec.
     /// 3 when the two halves map to different probes.
     /// 1 when one half maps to a probe and the other half does not.
     /// 0 when neither half maps to a probe.
@@ -1268,6 +1726,7 @@ impl MappedProbe {
         }
     }
 
+    /// Return true if this is an unpaired gap align.
     pub fn is_unpaired_gap_align(&self) -> bool {
         match (self.lhs_probe(), self.rhs_probe()) {
             (Some(lhs), Some(rhs)) => {
@@ -1278,6 +1737,7 @@ impl MappedProbe {
         }
     }
 
+    /// Return true if this is a gap align (paired or unpaired).
     pub fn is_gap_align(&self) -> bool {
         self.is_unpaired_gap_align() || self.is_paired_gap_align()
     }
@@ -1300,13 +1760,18 @@ impl MappedProbe {
     }
 }
 
+/// Information about a gap between the left and right probes.
 pub struct GapInfo {
+    /// The probe type.
     pub probe_type: ProbeType,
+    /// The end position of the left probe.
     pub lhs_end: usize,
+    /// The start position of the right probe.
     pub rhs_start: usize,
 }
 
 impl GapInfo {
+    /// Return the gap sequence from the read.
     pub fn gap_seq<'a>(&self, read: &'a [u8]) -> &'a [u8] {
         let start = self.lhs_end;
         let end = self.rhs_start.max(start);
@@ -1319,9 +1784,9 @@ impl GapInfo {
 /// Remove duplicate probes from the resulting merged set, allowing the input
 /// probe sets to contain some overlapping probes.
 pub fn merge_probe_set_csvs<W: Write>(
-    probe_sets: &[TargetSetFile],
+    probe_sets: &[TargetSetPath],
     mut writer: W,
-    transcriptome_reference_path: Option<&Path>,
+    reference: Option<(&Transcriptome, &ReferenceGenomes)>,
 ) -> Result<String> {
     assert!(probe_sets.len() >= 2);
     let metadatas: Vec<_> = probe_sets
@@ -1389,10 +1854,10 @@ pub fn merge_probe_set_csvs<W: Write>(
         }
     }
 
-    // Write the combined probe set CSV to a temp file first transcriptome_reference_path = None.
+    // Write the combined probe set CSV to a temp file first without the reference.
     // The temp file will have the genome prefixed gene_id, gene_name, and probe_id.
-    // Now that the temp file has the correct gene_id, we parse it with transcriptome_reference_path
-    // which allows us to extract the gene_name from the transcriptome reference for the probes.
+    // Now that the temp file has the correct gene_id, we parse it with the reference,
+    // which allows us to extract the gene_name from the transcriptome for the probes.
 
     let mut tmp_file = NamedTempFile::with_suffix(".csv")?;
     let tmp_file_path = tmp_file.path().to_owned();
@@ -1437,14 +1902,21 @@ pub fn merge_probe_set_csvs<W: Write>(
     combined_metadata.write_to(&mut writer)?;
     let mut csv_writer = csv::Writer::from_writer(writer);
     csv_writer.write_record(PROBE_SET_HEADER)?;
-    let temp_probe_set_file = TargetSetFile::from(tmp_file_path);
+    let temp_probe_set_file = TargetSetPath::from(tmp_file_path);
 
     // Filter out duplicate probes in case our inputs had some of the same probes.
-    for probe in temp_probe_set_file
-        .read(transcriptome_reference_path)?
-        .into_iter()
-        .unique()
-    {
+    let probes = match reference {
+        Some((transcriptome, genomes)) => {
+            let gene_id_to_name: TxHashMap<_, _> = transcriptome
+                .genes
+                .iter()
+                .map(|gene| (gene.id.clone(), gene.name.clone()))
+                .collect();
+            temp_probe_set_file.read_with_gene_names(&genomes.genomes, &gene_id_to_name)?
+        }
+        None => temp_probe_set_file.read(None)?,
+    };
+    for probe in probes.into_iter().unique() {
         csv_writer.write_record(probe.as_record())?;
     }
     csv_writer.flush()?;
@@ -1454,6 +1926,53 @@ pub fn merge_probe_set_csvs<W: Write>(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_probe_type_from_probe_seq() {
+        for (probe_seq, probe_type) in [
+            ("ACGTACGT", ProbeType::RTL),
+            ("ACGT-ACGT", ProbeType::RTL),
+            ("ACGT-AC-ACGT", ProbeType::PairedGapAlign),
+            ("ACGT--ACGT", ProbeType::PairedGapAlign),
+            ("ACGT-", ProbeType::UnpairedGapAlign),
+            ("-ACGT", ProbeType::UnpairedGapAlign),
+        ] {
+            assert_eq!(
+                ProbeType::from_probe_seq("probe", probe_seq).unwrap(),
+                probe_type,
+                "{probe_seq}"
+            );
+        }
+        for (probe_seq, err) in [
+            (
+                "A-C-G-T",
+                ProbeSetError::TooManyHyphens {
+                    probe_id: "probe".to_string(),
+                    probe_seq: "A-C-G-T".to_string(),
+                },
+            ),
+            (
+                "-AC-GT",
+                ProbeSetError::UnpairedProbeWrongHyphens {
+                    probe_id: "probe".to_string(),
+                    probe_seq: "-AC-GT".to_string(),
+                },
+            ),
+            (
+                "-ACGT-",
+                ProbeSetError::UnpairedProbeWrongHyphens {
+                    probe_id: "probe".to_string(),
+                    probe_seq: "-ACGT-".to_string(),
+                },
+            ),
+        ] {
+            let act_err = ProbeType::from_probe_seq("probe", probe_seq)
+                .unwrap_err()
+                .downcast::<ProbeSetError>()
+                .unwrap();
+            assert_eq!(act_err, err);
+        }
+    }
 
     #[test]
     fn test_intersect_sorted_lists() {
@@ -1490,7 +2009,7 @@ mod test {
             #reference_version=Version,,,
             gene_id,probe_seq_id,probe_id
             ";
-        let metadata = read_csv_comment_metadata_from_str(csv)?;
+        let metadata = read_csv_comment_metadata_from_reader(csv.as_bytes())?;
         assert_eq!(metadata["probe_set_file_format"], "3.0");
         assert_eq!(metadata["panel_name"], "Name");
         assert_eq!(metadata["panel_type"], "Type");
@@ -1502,13 +2021,13 @@ mod test {
     #[test]
     fn test_load_metadata() -> Result<()> {
         assert!(
-            !ProbeSetReferenceMetadata::load_from(&TargetSetFile::from(
+            !ProbeSetReferenceMetadata::load_from(&TargetSetPath::from(
                 "../cr_lib/test/target_panels/Immunology_targeting_hybrid.csv"
             ))?
             .is_probe_set_metadata()
         );
         assert!(
-            ProbeSetReferenceMetadata::load_from(&TargetSetFile::from(
+            ProbeSetReferenceMetadata::load_from(&TargetSetPath::from(
                 "../cr_lib/test/target_panels/Immunology_targeting_templated_ligation.csv"
             ))?
             .is_probe_set_metadata()
@@ -1516,10 +2035,23 @@ mod test {
         Ok(())
     }
 
+    /// A `file://` URL is classified as remote by `UniversalPath` and read
+    /// through `object_store`'s local-filesystem backend rather than
+    /// `std::fs` directly, exercising the same code path an `s3://` probe set
+    /// would take.
+    #[test]
+    fn test_load_metadata_over_object_store() -> Result<()> {
+        let path = "../cr_lib/test/target_panels/Immunology_targeting_templated_ligation.csv";
+        let remote =
+            TargetSetPath::from(format!("file://{}", std::fs::canonicalize(path)?.display()));
+        assert!(ProbeSetReferenceMetadata::load_from(&remote)?.is_probe_set_metadata());
+        Ok(())
+    }
+
     #[test]
     fn test_from_path() -> Result<()> {
         ProbeSetReference::from_path(
-            &TargetSetFile::from(
+            &TargetSetPath::from(
                 "../cr_lib/test/target_panels/Immunology_targeting_templated_ligation.csv",
             ),
             None,
@@ -1531,7 +2063,7 @@ mod test {
     #[test]
     fn test_file_format_3() -> Result<()> {
         let probe_set = ProbeSetReference::from_path(
-            &TargetSetFile::from("../cr_lib/test/target_panels/mock_probe_set_file_format_3.csv"),
+            &TargetSetPath::from("../cr_lib/test/target_panels/mock_probe_set_file_format_3.csv"),
             None,
             0,
         )?;
@@ -1558,12 +2090,12 @@ mod test {
         let mapped_probe = probe_set.align_probe_read(b"TGGCCATCGGGCAGCTCGTAGCTCTNNNNNNNTCTCCAGAGAAGAGGAGGATNNNNNAGTCGGTCAGGTCCCGGCCAGCCAGNNNNNNNGCGGCGGTGGCCATCTCCTGCTCGAAGTCCANNNNNAGGATCTTCATGAGGT");
         assert_eq!(mapped_probe.lhs_probe(), mapped_probe.rhs_probe());
         assert_eq!(&mapped_probe.probes().next().unwrap(), last_probe);
-        assert_eq!(mapped_probe.gap.clone().unwrap().expected_gap_seq, "TCTCCAGAGAAGAGGAGGATGCGGCGGTGGCCATCTCCTGCTCGAAGTCCAGGGCGACGTAGCACAGCTTCTCCTTGATGTCGCGCACGATTTCCCGCTCGGCCGTGGTGGTGAAGCTGTAGCCTCGCTCAGTGAGGATCTTCATGAGGT".to_string());
+        assert_eq!(mapped_probe.gap().unwrap().expected_gap_seq.clone(), "TCTCCAGAGAAGAGGAGGATGCGGCGGTGGCCATCTCCTGCTCGAAGTCCAGGGCGACGTAGCACAGCTTCTCCTTGATGTCGCGCACGATTTCCCGCTCGGCCGTGGTGGTGAAGCTGTAGCCTCGCTCAGTGAGGATCTTCATGAGGT".to_string());
         assert_eq!(
-            mapped_probe.gap.clone().unwrap().gap_seq,
+            mapped_probe.gap().unwrap().gap_seq.clone(),
             "NNNNNNNTCTCCAGAGAAGAGGAGGATNNNNN".to_string()
         );
-        assert!(!mapped_probe.gap.clone().unwrap().gap_within_max_error());
+        assert!(!mapped_probe.gap().unwrap().gap_within_max_error());
         Ok(())
     }
 
@@ -1824,7 +2356,7 @@ mod test {
     #[test]
     fn test_gap_alignment() -> Result<()> {
         let probe_set = ProbeSetReference::from_path(
-            &TargetSetFile::from("../cr_lib/test/target_panels/mock_probe_set_file_format_3.csv"),
+            &TargetSetPath::from("../cr_lib/test/target_panels/mock_probe_set_file_format_3.csv"),
             None,
             0,
         )?;
@@ -1860,14 +2392,14 @@ mod test {
         assert_eq!(mapped_probe.lhs_probe(), mapped_probe.rhs_probe());
         assert_eq!(mapped_probe.probes().next().unwrap(), gapfill_probe);
         assert_eq!(
-            mapped_probe.gap.clone().unwrap().expected_gap_seq,
+            mapped_probe.gap().unwrap().expected_gap_seq.clone(),
             expected_gap_seq.to_string()
         );
         assert_eq!(
-            mapped_probe.gap.clone().unwrap().gap_seq,
+            mapped_probe.gap().unwrap().gap_seq.clone(),
             expected_gap_seq.to_string()
         );
-        assert!(mapped_probe.gap.clone().unwrap().gap_within_max_error());
+        assert!(mapped_probe.gap().unwrap().gap_within_max_error());
 
         // gap: GCCGTGGCC-
         //      |||||||||x
@@ -1882,36 +2414,30 @@ mod test {
         assert_eq!(mapped_probe.lhs_probe(), mapped_probe.rhs_probe());
         assert_eq!(mapped_probe.probes().next().unwrap(), gapfill_probe);
         assert_eq!(
-            mapped_probe.gap.clone().unwrap().expected_gap_seq,
+            mapped_probe.gap().unwrap().expected_gap_seq.clone(),
             expected_gap_seq.to_string()
         );
         assert_eq!(
-            mapped_probe.gap.clone().unwrap().gap_seq,
+            mapped_probe.gap().unwrap().gap_seq.clone(),
             expected_gap_seq[0..expected_gap_seq.len() - 1].to_string()
         );
-        assert!(mapped_probe.gap.clone().unwrap().gap_within_max_error()); // 1 base del is within 90% so it has expected gap
+        assert!(mapped_probe.gap().unwrap().gap_within_max_error()); // 1 base del is within 90% so it has expected gap
         println!(
             "Alignment: \n{}",
-            mapped_probe.gap.clone().unwrap().get_alignment().pretty(
-                b"GCCGTGGCC",
-                b"GCCGTGGCCG",
-                80
-            ),
+            mapped_probe
+                .gap()
+                .unwrap()
+                .get_alignment()
+                .pretty(b"GCCGTGGCC", b"GCCGTGGCCG", 80),
         );
         println!(
             "Alignment ops: \n{:?}",
-            mapped_probe.gap.clone().unwrap().get_alignment().operations
+            mapped_probe.gap().unwrap().get_alignment().operations
         );
         let mgi = MappedGapAlignmentInfo {
-            gap_seq: mapped_probe.gap.clone().unwrap().gap_seq,
-            expected_gap_seq: mapped_probe.gap.clone().unwrap().expected_gap_seq,
-            alignment_operations: mapped_probe
-                .gap
-                .clone()
-                .unwrap()
-                .get_alignment()
-                .operations
-                .clone(),
+            gap_seq: mapped_probe.gap().unwrap().gap_seq.clone(),
+            expected_gap_seq: mapped_probe.gap().unwrap().expected_gap_seq.clone(),
+            alignment_operations: mapped_probe.gap().unwrap().get_alignment().operations,
         };
         assert_eq!(mgi.get_num_matches(), 9);
         assert_eq!(mgi.get_num_mismatches(), 0);
@@ -1933,37 +2459,31 @@ mod test {
         assert_eq!(mapped_probe.lhs_probe(), mapped_probe.rhs_probe());
         assert_eq!(mapped_probe.probes().next().unwrap(), gapfill_probe);
         assert_eq!(
-            mapped_probe.gap.clone().unwrap().expected_gap_seq,
+            mapped_probe.gap().unwrap().expected_gap_seq.clone(),
             expected_gap_seq.to_string()
         );
         assert_eq!(
-            mapped_probe.gap.clone().unwrap().gap_seq,
+            mapped_probe.gap().unwrap().gap_seq.clone(),
             "TTGACCAAC".to_string()
         );
-        assert!(!mapped_probe.gap.clone().unwrap().gap_within_max_error());
+        assert!(!mapped_probe.gap().unwrap().gap_within_max_error());
         println!(
             "Alignment: \n{}",
-            mapped_probe.gap.clone().unwrap().get_alignment().pretty(
-                b"TTGACCAAC",
-                b"GCCGTGGCCA",
-                80
-            ),
+            mapped_probe
+                .gap()
+                .unwrap()
+                .get_alignment()
+                .pretty(b"TTGACCAAC", b"GCCGTGGCCA", 80),
         );
         println!(
             "Alignment ops: \n{:?}",
-            mapped_probe.gap.clone().unwrap().get_alignment().operations
+            mapped_probe.gap().unwrap().get_alignment().operations
         );
 
         let mgi = MappedGapAlignmentInfo {
-            gap_seq: mapped_probe.gap.clone().unwrap().gap_seq,
-            expected_gap_seq: mapped_probe.gap.clone().unwrap().expected_gap_seq,
-            alignment_operations: mapped_probe
-                .gap
-                .clone()
-                .unwrap()
-                .get_alignment()
-                .operations
-                .clone(),
+            gap_seq: mapped_probe.gap().unwrap().gap_seq.clone(),
+            expected_gap_seq: mapped_probe.gap().unwrap().expected_gap_seq.clone(),
+            alignment_operations: mapped_probe.gap().unwrap().get_alignment().operations,
         };
 
         assert_eq!(mgi.get_num_matches(), 5);
@@ -1986,37 +2506,31 @@ mod test {
         assert_eq!(mapped_probe.lhs_probe(), mapped_probe.rhs_probe());
         assert_eq!(mapped_probe.probes().next().unwrap(), gapfill_probe);
         assert_eq!(
-            mapped_probe.gap.clone().unwrap().expected_gap_seq,
+            mapped_probe.gap().unwrap().expected_gap_seq.clone(),
             expected_gap_seq.to_string()
         );
         assert_eq!(
-            mapped_probe.gap.clone().unwrap().gap_seq,
+            mapped_probe.gap().unwrap().gap_seq.clone(),
             "GCCGTGGCA".to_string()
         );
-        assert!(mapped_probe.gap.clone().unwrap().gap_within_max_error());
+        assert!(mapped_probe.gap().unwrap().gap_within_max_error());
         println!(
             "Alignment: \n{}",
-            mapped_probe.gap.clone().unwrap().get_alignment().pretty(
-                b"GCCGTGGCA",
-                b"GCCGTGGCCA",
-                80
-            ),
+            mapped_probe
+                .gap()
+                .unwrap()
+                .get_alignment()
+                .pretty(b"GCCGTGGCA", b"GCCGTGGCCA", 80),
         );
         println!(
             "Alignment ops: \n{:?}",
-            mapped_probe.gap.clone().unwrap().get_alignment().operations
+            mapped_probe.gap().unwrap().get_alignment().operations
         );
 
         let mgi = MappedGapAlignmentInfo {
-            gap_seq: mapped_probe.gap.clone().unwrap().gap_seq,
-            expected_gap_seq: mapped_probe.gap.clone().unwrap().expected_gap_seq,
-            alignment_operations: mapped_probe
-                .gap
-                .clone()
-                .unwrap()
-                .get_alignment()
-                .operations
-                .clone(),
+            gap_seq: mapped_probe.gap().unwrap().gap_seq.clone(),
+            expected_gap_seq: mapped_probe.gap().unwrap().expected_gap_seq.clone(),
+            alignment_operations: mapped_probe.gap().unwrap().get_alignment().operations,
         };
 
         assert_eq!(mgi.get_num_matches(), 9);
@@ -2032,15 +2546,85 @@ mod test {
     }
 
     #[test]
+    fn test_alignment_score() -> Result<()> {
+        let probe_set = ProbeSetReference::from_path(
+            &TargetSetPath::from("../cr_lib/test/target_panels/mock_probe_set_file_format_3.csv"),
+            None,
+            0,
+        )?;
+        let gapfill_probe = probe_set.sorted_probes()[85];
+        let lhs_seq = "CTTCTCCAGGGAGGAGCTGGAAGCA";
+        let rhs_seq = "TCTCTTGCTCGAAGTCCAGGGCGAC";
+        let gap_seq = "GCCGTGGCCA";
+        let suffix = "AAACTGGCTGACTGAC";
+        let align = |lhs: &str, gap: &str, rhs: &str, suffix: &str| {
+            let mapped_probe =
+                probe_set.align_probe_read(format!("{lhs}{gap}{rhs}{suffix}").as_bytes());
+            assert_eq!(mapped_probe.lhs_probe(), Some(gapfill_probe));
+            assert_eq!(mapped_probe.rhs_probe(), Some(gapfill_probe));
+            mapped_probe
+        };
+        let alignment_score = |alignment_score, edit_distance| {
+            Some(AlignmentScore {
+                alignment_score,
+                edit_distance,
+            })
+        };
+
+        // Exact match.
+        let mapped_probe = align(lhs_seq, gap_seq, rhs_seq, suffix);
+        assert!(!mapped_probe.is_fallback_rescue());
+        assert_eq!(mapped_probe.alignment_score(), alignment_score(50, 0));
+
+        // One mismatch in the LHS.
+        let lhs_mismatch = "CTTATCCAGGGAGGAGCTGGAAGCA";
+        let mapped_probe = align(lhs_mismatch, gap_seq, rhs_seq, suffix);
+        assert!(!mapped_probe.is_fallback_rescue());
+        assert_eq!(mapped_probe.alignment_score(), alignment_score(48, 1));
+
+        // One mismatch in the gap, which is excluded from the edit distance.
+        let mapped_probe = align(lhs_seq, "GCCGTGGCCT", rhs_seq, suffix);
+        assert_eq!(mapped_probe.alignment_score(), alignment_score(50, 0));
+
+        // One deleted base in the RHS, rescued by the Smith-Waterman fallback.
+        let rhs_deletion = "TCTCTTGCTCGAGTCCAGGGCGAC";
+        let mapped_probe = align(lhs_seq, gap_seq, rhs_deletion, "");
+        assert!(mapped_probe.is_fallback_rescue());
+        assert_eq!(mapped_probe.edit_distance(), 1);
+
+        // Unmapped.
+        let mapped_probe = probe_set.align_probe_read(&[b'N'; 60]);
+        assert_eq!(mapped_probe.alignment_score(), None);
+
+        Ok(())
+    }
+
+    /// A transcriptome reference loaded for merging probe sets.
+    struct TestReference(Transcriptome, ReferenceGenomes);
+
+    impl TestReference {
+        fn load(path: &str) -> Self {
+            Self(
+                Transcriptome::from_reference_path(Path::new(path)).unwrap(),
+                ReferenceGenomes::from_reference_path(&path.into()).unwrap(),
+            )
+        }
+
+        fn get(&self) -> (&Transcriptome, &ReferenceGenomes) {
+            (&self.0, &self.1)
+        }
+    }
+
+    #[test]
     fn test_probe_set_merge_one_genome() -> Result<()> {
         let mut writer = Vec::new();
         merge_probe_set_csvs(
             &[
-                TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv24_a.csv"),
-                TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv24_b.csv"),
+                TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv24_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv24_b.csv"),
             ],
             &mut writer,
-            Some(Path::new("test/reference/GRCh38_ref_tiny")),
+            Some(TestReference::load("test/reference/GRCh38_ref_tiny").get()),
         )?;
         insta::assert_snapshot!(String::from_utf8(writer)?);
         Ok(())
@@ -2051,13 +2635,13 @@ mod test {
         let mut writer = Vec::new();
         merge_probe_set_csvs(
             &[
-                TargetSetFile::from("test/probe_set_merge/mm10-fmt3-refv20_a.csv"),
-                TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv24_a.csv"),
-                TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv24_b.csv"),
-                TargetSetFile::from("test/probe_set_merge/mm10-fmt3-refv20_b.csv"),
+                TargetSetPath::from("test/probe_set_merge/mm10-fmt3-refv20_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv24_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv24_b.csv"),
+                TargetSetPath::from("test/probe_set_merge/mm10-fmt3-refv20_b.csv"),
             ],
             &mut writer,
-            Some(Path::new("test/reference/GRCh38-and-mm10_ref_tiny")),
+            Some(TestReference::load("test/reference/GRCh38-and-mm10_ref_tiny").get()),
         )?;
         insta::assert_snapshot!(String::from_utf8(writer)?);
         Ok(())
@@ -2068,11 +2652,11 @@ mod test {
         let mut writer = Vec::new();
         merge_probe_set_csvs(
             &[
-                TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv20_a.csv"),
-                TargetSetFile::from("test/probe_set_merge/mm10-fmt3-refv20_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv20_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/mm10-fmt3-refv20_a.csv"),
             ],
             &mut writer,
-            Some(Path::new("test/reference/GRCh38-and-mm10_ref_tiny")),
+            Some(TestReference::load("test/reference/GRCh38-and-mm10_ref_tiny").get()),
         )?;
         insta::assert_snapshot!(String::from_utf8(writer)?);
         Ok(())
@@ -2083,12 +2667,12 @@ mod test {
         let mut writer = Vec::new();
         merge_probe_set_csvs(
             &[
-                TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv24_a.csv"),
-                TargetSetFile::from("test/probe_set_merge/mm10-fmt3-refv20_a.csv"),
-                TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv24_b.csv"),
+                TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv24_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/mm10-fmt3-refv20_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv24_b.csv"),
             ],
             &mut writer,
-            Some(Path::new("test/reference/GRCh38-and-mm10_ref_tiny")),
+            Some(TestReference::load("test/reference/GRCh38-and-mm10_ref_tiny").get()),
         )?;
         insta::assert_snapshot!(String::from_utf8(writer)?);
         Ok(())
@@ -2099,11 +2683,11 @@ mod test {
         let mut writer = Vec::new();
         merge_probe_set_csvs(
             &[
-                TargetSetFile::from("test/probe_set_merge/GRCh38-fmt2-refv20_a.csv"),
-                TargetSetFile::from("test/probe_set_merge/mm10-fmt2-refv20_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/GRCh38-fmt2-refv20_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/mm10-fmt2-refv20_a.csv"),
             ],
             &mut writer,
-            Some(Path::new("test/reference/GRCh38-and-mm10_ref_tiny")),
+            Some(TestReference::load("test/reference/GRCh38-and-mm10_ref_tiny").get()),
         )?;
         insta::assert_snapshot!(String::from_utf8(writer)?);
         Ok(())
@@ -2114,12 +2698,12 @@ mod test {
         let mut writer = Vec::new();
         merge_probe_set_csvs(
             &[
-                TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv24_a.csv"),
-                TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv24_b.csv"),
-                TargetSetFile::from("test/probe_set_merge/mm10-fmt3-refv20_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv24_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv24_b.csv"),
+                TargetSetPath::from("test/probe_set_merge/mm10-fmt3-refv20_a.csv"),
             ],
             &mut writer,
-            Some(Path::new("test/reference/GRCh38-and-mm10_ref_tiny")),
+            Some(TestReference::load("test/reference/GRCh38-and-mm10_ref_tiny").get()),
         )?;
         insta::assert_snapshot!(String::from_utf8(writer)?);
         Ok(())
@@ -2130,11 +2714,11 @@ mod test {
         let mut writer = Vec::new();
         merge_probe_set_csvs(
             &[
-                TargetSetFile::from("test/probe_set_merge/GRCh38-fmt2-refv20_a.csv"),
-                TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv20_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/GRCh38-fmt2-refv20_a.csv"),
+                TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv20_a.csv"),
             ],
             &mut writer,
-            Some(Path::new("test/reference/GRCh38_ref_tiny")),
+            Some(TestReference::load("test/reference/GRCh38_ref_tiny").get()),
         )?;
         insta::assert_snapshot!(String::from_utf8(writer)?);
         Ok(())
@@ -2145,8 +2729,8 @@ mod test {
         let mut writer = Vec::new();
         merge_probe_set_csvs(
             &[
-                TargetSetFile::from("test/probe_set_merge/set1.csv"),
-                TargetSetFile::from("test/probe_set_merge/set2.csv"),
+                TargetSetPath::from("test/probe_set_merge/set1.csv"),
+                TargetSetPath::from("test/probe_set_merge/set2.csv"),
             ],
             &mut writer,
             None,
@@ -2160,11 +2744,11 @@ mod test {
         let mut writer = Vec::new();
         merge_probe_set_csvs(
             &[
-                TargetSetFile::from("test/probe_set_merge/set1.csv"),
-                TargetSetFile::from("test/probe_set_merge/additional_column.csv"),
+                TargetSetPath::from("test/probe_set_merge/set1.csv"),
+                TargetSetPath::from("test/probe_set_merge/additional_column.csv"),
             ],
             &mut writer,
-            Some(Path::new("test/reference/GRCh38_ref_tiny")),
+            Some(TestReference::load("test/reference/GRCh38_ref_tiny").get()),
         )?;
         insta::assert_snapshot!(String::from_utf8(writer)?);
         Ok(())
@@ -2176,9 +2760,9 @@ mod test {
         assert!(
             merge_probe_set_csvs(
                 &[
-                    TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv20_a.csv"),
-                    TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv24_a.csv"),
-                    TargetSetFile::from("test/probe_set_merge/GRCh38-fmt3-refv24_b.csv"),
+                    TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv20_a.csv"),
+                    TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv24_a.csv"),
+                    TargetSetPath::from("test/probe_set_merge/GRCh38-fmt3-refv24_b.csv"),
                 ],
                 &mut writer,
                 None,
@@ -2192,8 +2776,8 @@ mod test {
         let mut writer = Vec::new();
         merge_probe_set_csvs(
             &[
-                TargetSetFile::from("test/probe_set_merge/set1.csv"),
-                TargetSetFile::from("test/probe_set_merge/set1.csv"),
+                TargetSetPath::from("test/probe_set_merge/set1.csv"),
+                TargetSetPath::from("test/probe_set_merge/set1.csv"),
             ],
             &mut writer,
             None,

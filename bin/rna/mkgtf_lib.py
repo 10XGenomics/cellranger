@@ -3,65 +3,40 @@
 # Copyright (c) 2016 10x Genomics, Inc. All rights reserved.
 #
 
-"""Genes GTF tool for 10x Genomics {product}.
+"""Filter a genes GTF file by attribute.
 
-Filter user-supplied GTF files for use as {product}-compatible
-genes files for mkref tool.
-
-The commands below should be preceded by '{cmd}':
-
-Usage:
-    mkgtf <input_gtf> <output_gtf> [--attribute=KEY:VALUE...]
-    mkgtf -h | --help | --version
-
-Arguments:
-    input_gtf           Path to input genes GTF file.
-    output_gtf          Path to filtered output genes GTF file.
-
-Options:
-    --attribute=<key:value>
-                        Key-value pair in attributes field to be kept in the GTF
-                            file.
-    -h --help           Show this message.
-    --version           Show version.
+Invoked by the `buildref gtf` / `mkgtf` Rust CLI wrappers, which own the
+user-facing argument parsing and help text.
 """
 
 from __future__ import annotations
 
+import argparse
 import collections
-import os
 import sys
-
-import docopt
 
 import cellranger.cr_io as cr_io
 import cellranger.reference as cr_reference
-from cellranger.products import get_cmd_names
 
 
-def _parse_args(product_name):
-    version = "{} {} {}\n{}".format(
-        product_name,
-        os.getenv("TENX_SUBCMD", ""),
-        os.getenv("TENX_VERSION", ""),
-        os.getenv("TENX_COPYRIGHT", ""),
-    )
-    product, cmd = get_cmd_names(product_name)
-
-    return docopt.docopt(__doc__.format(product=product, cmd=cmd), version=version)
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input_gtf")
+    parser.add_argument("output_gtf")
+    parser.add_argument("--attribute", action="append", default=[])
+    return parser.parse_args()
 
 
-def main():
-    args = _parse_args(os.getenv("TENX_PRODUCT", ""))
-    input_genes_file = cr_io.get_input_path(args["<input_gtf>"])
-    output_genes_file = cr_io.get_output_path(args["<output_gtf>"])
-    attributes_str = args["--attribute"]
+def main():  # noqa: ANN201
+    args = _parse_args()
+    input_genes_file = cr_io.get_input_path(args.input_gtf)
+    output_genes_file = cr_io.get_output_path(args.output_gtf)
 
     attributes = collections.defaultdict(set)
-    for attribute_str in attributes_str:
+    for attribute_str in args.attribute:
         parts = attribute_str.split(":")
         if len(parts) != 2:
-            sys.exit(f"Attribute option must have format <key;value>: {attribute_str}")
+            sys.exit(f"Attribute option must have format <key:value>: {attribute_str}")
         key, value = parts
         attributes[key].add(value)
 

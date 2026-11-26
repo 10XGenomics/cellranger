@@ -1,8 +1,6 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 #
-
+"""Library type constants and helpers for gene expression and feature barcoding libraries."""
 
 from __future__ import annotations
 
@@ -91,7 +89,7 @@ class CellLevel(Enum):
 class BarcodeMultiplexingType:
     """A class representing the multiplexing type, which can either be cell-level or read-level."""
 
-    def __init__(self, value: str):
+    def __init__(self, value: str):  # noqa: ANN204
         if value == CellLevel.CMO.value:
             self.level = "CellLevel"
             self.type = CellLevel.CMO
@@ -108,12 +106,12 @@ class BarcodeMultiplexingType:
             self.level = "ReadLevel"
             self.type = ReadLevel.CMX
         else:
-            raise ValueError("Invalid type for BarcodeMultiplexingType")
+            raise ValueError("Invalid type for BarcodeMultiplexingType")  # noqa: TRY003
 
-    def __str__(self):
+    def __str__(self):  # noqa: ANN204
         return self.type.value
 
-    def multiplexing_library_type(self):
+    def multiplexing_library_type(self):  # noqa: ANN201
         """Returns the library associated with a given cell-level multiplexing type."""
         if self.level == "CellLevel":
             if self.type == CellLevel.CMO:
@@ -121,14 +119,16 @@ class BarcodeMultiplexingType:
             elif self.type == CellLevel.Hashtag:
                 return ANTIBODY_LIBRARY_TYPE
             else:
-                raise ValueError("Invalid CellLevel BarcodeMultiplexingType!")
+                raise ValueError("Invalid CellLevel BarcodeMultiplexingType!")  # noqa: TRY003
         else:
-            raise ValueError("Multiplexing library is undefined for this BarcodeMultiplexingType!")
+            raise ValueError(  # noqa: TRY003
+                "Multiplexing library is undefined for this BarcodeMultiplexingType!"
+            )
 
-    def is_cell_multiplexed(self):
+    def is_cell_multiplexed(self):  # noqa: ANN201
         return self.level == "CellLevel"
 
-    def is_read_multiplexed(self):
+    def is_read_multiplexed(self):  # noqa: ANN201
         return self.level == "ReadLevel"
 
 
@@ -165,7 +165,7 @@ def add_species_prefix(species: str, metric: str) -> str:
     return f"{species}_{metric}"
 
 
-def get_bam_library_info(bam):
+def get_bam_library_info(bam):  # noqa: ANN001, ANN201
     """Get the library info from a BAM's comment lines.
 
     Args:
@@ -183,15 +183,15 @@ def get_bam_library_info(bam):
     return libraries
 
 
-def has_genomes(library_type: str):
+def has_genomes(library_type: str):  # noqa: ANN201
     """Do genomes make sense for a library type."""
     return library_type == GENE_EXPRESSION_LIBRARY_TYPE
 
 
-def sorted_library_types(library_info: Iterable[SequencingLibrary]):
+def sorted_library_types(library_info: Iterable[SequencingLibrary]):  # noqa: ANN201
     """Sorted list of unique library types in library_info."""
     return sorted({lib[LIBRARY_TYPE] for lib in library_info})
 
 
-def has_target_set(library):
+def has_target_set(library):  # noqa: ANN001, ANN201
     return TARGET_SET_KEY in library and library[TARGET_SET_KEY] not in DEFAULT_TARGET_SETS

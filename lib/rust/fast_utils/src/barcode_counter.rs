@@ -1,11 +1,10 @@
-// Stage to quickly get the counts of UMIs and Reads per Barcode for valid
-// cell barcodes for a given feature type (e.g. AB, CMO, GEX), etc.
-#![deny(missing_docs)]
-//use strum::EnumString;
-use cr_h5::molecule_info::{
+//! Stage to quickly get the counts of UMIs and Reads per Barcode for valid
+//! cell barcodes for a given feature type (e.g. AB, CMO, GEX), etc.
+
+use cr_h5::{
     BarcodeIdxType, FullUmiCount, LibraryIdxType, MoleculeInfoIterator, MoleculeInfoReader,
 };
-use cr_types::reference::feature_reference::{FeatureDef, FeatureType};
+use cr_types::{FeatureDef, FeatureType};
 use ndarray::Axis;
 use pyo3::prelude::*;
 use std::collections::HashSet;
@@ -39,7 +38,6 @@ impl FilteredBarcodeFilter {
         }
     }
     // Returns true if in the filtered barcodes
-    #[allow(clippy::wrong_self_convention)]
     pub(super) fn is_cell_or_spot(&mut self, bc_lib: (BarcodeIdxType, LibraryIdxType)) -> bool {
         let is_cell: bool;
         if bc_lib == self.last_valid_bc_lib {
@@ -143,7 +141,6 @@ impl FeatureCountsPerBarcode {
 /// value of a tuple with vectors of reads per barcode, and umis per barcode.  Prior to returning, any
 /// cell-associated barcodes with 0 counts are removed, and it is in general not guaranteed what
 /// index in the count arrays corresponds to a given barcode.
-#[allow(clippy::type_complexity)]
 #[pyfunction]
 pub(super) fn counts_per_barcode(
     _py: Python<'_>,

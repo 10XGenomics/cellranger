@@ -67,7 +67,6 @@ stage EXTRACT_LOUPE_PROJECTION(
     out csv    projection,
     src py     "stages/cas_cell_typing/extract_loupe_projection",
 ) using (
-    mem_gb   = 2,
     volatile = strict,
 )
 
@@ -106,6 +105,8 @@ stage APPEND_CELL_TYPES_CLOUPE(
     in  CellAnnotationLoupeInputs[] cell_annotation_loupe_inputs,
     out cloupe                      cell_annotation_sample_cloupe,
     src py                          "stages/cas_cell_typing/append_cell_types_cloupe",
+) using (
+    volatile = strict,
 )
 
 stage STRUCTIFY_CELL_ANNOTATION_OUTS(
@@ -121,6 +122,8 @@ stage STRUCTIFY_CELL_ANNOTATION_OUTS(
     out WebSummaryCellTypeInputs    websummary_inputs,
     out CellTypesAllMethods         cell_types_all_methods,
     src py                          "stages/cas_cell_typing/structify_cell_annotation_outs",
+) using (
+    volatile = strict,
 )
 
 stage WRITE_CELL_TYPES_H5(
@@ -129,14 +132,8 @@ stage WRITE_CELL_TYPES_H5(
     out h5     cell_types,
     out json   cell_types_map,
     src py     "stages/cas_cell_typing/write_cell_types_h5",
-)
-
-stage DEMUX_CLOUPE_TRACK_NAME(
-    in  string   cas_track_name_from_user,
-    in  string   cas_track_name_from_ppln,
-    out string   cas_track_name,
-    out string[] cas_track_name_list,
-    src py       "stages/cas_cell_typing/demux_cloupe_track_name",
+) using (
+    volatile = strict,
 )
 
 stage CHECK_CLOUPE_MATRIX_CONSISTENT(
@@ -144,15 +141,20 @@ stage CHECK_CLOUPE_MATRIX_CONSISTENT(
     in  h5     filtered_matrix,
     out string alert_string,
     src py     "stages/cas_cell_typing/check_cloupe_matrix_consistent",
+) using (
+    volatile = strict,
 )
 
 stage CLOUD_CELL_ANNOTATION_VIABLE_BUT_NOT_REQUESTED(
-    in  h5     filtered_matrix,
-    in  bool   skip_cell_annotation,
-    in  string tenx_cloud_token_path,
-    out bool   cloud_cell_annotation_viable_but_not_requested,
-    out json   metrics,
-    src py     "stages/cas_cell_typing/cloud_cell_annotation_viable_but_not_requested",
+    in  h5   filtered_matrix,
+    in  bool skip_cell_annotation,
+    in  path tenx_cloud_token_path,
+    out bool cloud_cell_annotation_viable_but_not_requested,
+    out json metrics,
+    src py   "stages/cas_cell_typing/cloud_cell_annotation_viable_but_not_requested",
+) using (
+    mem_gb   = 2,
+    volatile = strict,
 )
 
 stage TIDY_CELLTYPE_DIFFEXP(
@@ -162,6 +164,8 @@ stage TIDY_CELLTYPE_DIFFEXP(
     out csv  cas_diffexp_csv,
     out json diffexp,
     src py   "stages/cas_cell_typing/tidy_celltype_diffexp",
+) using (
+    volatile = strict,
 )
 
 stage REPLACE_LOW_UMI_CELLS(
@@ -169,8 +173,9 @@ stage REPLACE_LOW_UMI_CELLS(
     in  csv cell_types,
     out csv cell_types,
     src py  "stages/cas_cell_typing/replace_low_umi_cells",
-) split (
 ) using (
+    mem_gb   = 2,
+    vmem_gb  = 4,
     volatile = strict,
 )
 
@@ -319,7 +324,7 @@ pipeline _ANNOTATE_CELLS(
     in  png                      tissue_lowres_image,
     in  json                     scale_factors,
     in  string                   cell_annotation_model,
-    in  string                   tenx_cloud_token_path,
+    in  path                     tenx_cloud_token_path,
     in  string                   pipestance_type,
     in  bool                     is_pd,
     in  csv                      cloupe_projection,
@@ -438,7 +443,7 @@ pipeline CELL_ANNOTATION_SERVICE(
     in  png                      tissue_lowres_image,
     in  json                     scale_factors,
     in  string                   cell_annotation_model,
-    in  string                   tenx_cloud_token_path,
+    in  path                     tenx_cloud_token_path,
     in  string                   pipestance_type,
     in  string                   alert_string,
     in  bool                     is_pd,
@@ -525,6 +530,7 @@ pipeline CELL_ANNOTATION_SERVICE(
 pipeline CELL_ANNOTATION_ALL_MODELS(
     in  h5                          filtered_matrix,
     in  path                        analysis,
+    in  path                        aggregation_analysis,
     in  string                      sample_id,
     in  string                      sample_desc,
     in  string[]                    model_families,
@@ -532,7 +538,7 @@ pipeline CELL_ANNOTATION_ALL_MODELS(
     in  png                         tissue_lowres_image,
     in  json                        scale_factors,
     in  string                      cell_annotation_model,
-    in  string                      tenx_cloud_token_path,
+    in  path                        tenx_cloud_token_path,
     in  string                      pipestance_type,
     in  string                      alert_string,
     in  bool                        is_pd,
@@ -548,13 +554,21 @@ pipeline CELL_ANNOTATION_ALL_MODELS(
 )
 {
     call ASSIGN_LOW_UMI_CELLS(
-        umi_upper_threshold = null,
-        umi_lower_threshold = null,
-        *                   = self,
+        analysis               = self.aggregation_analysis,
+        umi_upper_threshold    = null,
+        umi_lower_threshold    = null,
+        aggregate_and_annotate = self.aggregate_and_annotate,
+    )
+
+    call SELECT_CELL_TYPING_MODEL_FAMILIES(
+        model_families        = self.model_families,
+        cell_annotation_model = self.cell_annotation_model,
+        filtered_matrix       = self.filtered_matrix,
+        is_pd                 = self.is_pd,
     )
 
     map call CELL_ANNOTATION_SERVICE as ANNOTATE_CELLS(
-        model_family           = split self.model_families,
+        model_family           = split SELECT_CELL_TYPING_MODEL_FAMILIES.enabled_model_families,
         metacell_to_cell_map   = ASSIGN_LOW_UMI_CELLS.metacell_json,
         filtered_matrix        = self.filtered_matrix,
         analysis               = self.analysis,
@@ -573,7 +587,7 @@ pipeline CELL_ANNOTATION_ALL_MODELS(
     )
 
     call STRUCTIFY_CELL_ANNOTATION_OUTS(
-        model_families               = self.model_families,
+        model_families               = SELECT_CELL_TYPING_MODEL_FAMILIES.enabled_model_families,
         cell_annotation_websummary_bundles = ANNOTATE_CELLS.cell_type_websummary_bundle,
         all_cell_types               = ANNOTATE_CELLS.cell_types,
         cloupe_cas_types             = ANNOTATE_CELLS.cloupe_cas_types,
@@ -608,7 +622,7 @@ pipeline CELL_ANNOTATION_ALL_MODELS(
 
 pipeline CELLRANGER_ANNOTATE_CS(
     in  h5             filtered_matrix,
-    in  string         tenx_cloud_token_path,
+    in  path           tenx_cloud_token_path,
     in  string         sample_id,
     in  string         sample_desc,
     in  string         cell_annotation_model,
@@ -652,6 +666,7 @@ pipeline CELLRANGER_ANNOTATE_CS(
     call CELL_ANNOTATION_ALL_MODELS(
         filtered_matrix        = GET_PCA_EMBEDDINGS.preprocessed_matrix,
         analysis               = GET_PCA_EMBEDDINGS.analysis,
+        aggregation_analysis   = GET_PCA_EMBEDDINGS.analysis,
         tissue_positions       = null,
         scale_factors          = null,
         tissue_lowres_image    = null,

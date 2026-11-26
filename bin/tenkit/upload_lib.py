@@ -27,9 +27,7 @@ GET_UPLOAD_INFO_FAIL_MSG = f"""Could not contact https://{SUPPORT_URL} (%s)
 def _parse_args(argv: list[str]) -> tuple[str, str]:
     """Parse command line."""
     usage_message = """Usage:
-        {} upload <your_email> <file>""".format(
-        os.getenv("TENX_PRODUCT", "")
-    )
+        {} upload <your_email> <file>""".format(os.getenv("TENX_PRODUCT", ""))
 
     if len(argv) != 3:
         print(usage_message)
@@ -46,7 +44,7 @@ def _verify_file(filename: str) -> tuple[str, int]:
             sys.exit(1)
         fname = os.path.basename(filename)
         size = os.path.getsize(filename)
-    except Exception as e:  # pylint: disable=broad-except
+    except Exception as e:  # noqa: BLE001
         print("Error: " + str(e))
         sys.exit(1)
     return fname, size
@@ -124,7 +122,7 @@ def _get_upload_info(email: str, fname: str, size: int, context: ssl.SSLContext)
         upurl = upload["url"]
 
         conn.close()
-    except Exception as e:  # pylint: disable=broad-except
+    except Exception as e:  # noqa: BLE001
         print("\nError: " + GET_UPLOAD_INFO_FAIL_MSG % e)
         sys.exit(1)
     return upurl
@@ -136,7 +134,9 @@ def pn(n: int) -> str:
 
 
 class FileReader(BinaryIO):
-    def __init__(self, f: BinaryIO, bsize: int):
+    """Binary file wrapper that prints upload progress as data is read."""
+
+    def __init__(self, f: BinaryIO, bsize: int):  # noqa: ANN204
         self.f = f
         # Track progress
         self.bcount = 0
@@ -174,11 +174,11 @@ class FileReader(BinaryIO):
     def __enter__(self) -> BinaryIO:
         raise NotImplementedError
 
-    def write(self, __s: AnyStr) -> int:
+    def write(self, __s: AnyStr) -> int:  # noqa: PYI063
         raise NotImplementedError
 
 
-def _upload(filename: str, size: int, upurl: str, context: ssl.SSLContext):
+def _upload(filename: str, size: int, upurl: str, context: ssl.SSLContext):  # noqa: ANN202
     """Upload file to destination."""
     try:
         print("Uploading file...")
@@ -200,18 +200,18 @@ def _upload(filename: str, size: int, upurl: str, context: ssl.SSLContext):
         # Return any errors from upload destination
         if len(contents) > 0:
             print("\nError:")
-            root = ET.fromstring(contents)
+            root = ET.fromstring(contents)  # noqa: S314
             for e in root:
                 if e.tag not in ("RequestId", "HostId"):
                     print(f"   {e.tag}: {e.text}")
         else:
             print("\nUpload complete!")
-    except Exception as e:  # pylint: disable=broad-except
+    except Exception as e:  # noqa: BLE001
         print("\nError: " + str(e))
         sys.exit(1)
 
 
-def main(argv: list[str]):
+def main(argv: list[str]):  # noqa: ANN201
     email, filename = _parse_args(argv)
     fname, size = _verify_file(filename)
 

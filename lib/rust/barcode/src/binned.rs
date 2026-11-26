@@ -1,32 +1,40 @@
 //! Barcodes which are defined based on binning geometry
-#![expect(missing_docs)]
 
-use anyhow::ensure;
+use anyhow::{anyhow, ensure};
 use pyo3::{pyclass, pymethods};
 use serde::{Deserialize, Serialize};
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
 
-/// A row or column index in a square binning scheme
+/// A row or column index in a square binning scheme.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Hash, Debug)]
 pub struct SquareBinRowOrColumnIndex {
+    /// The row or column index.
     pub index: usize,
+    /// The bin size in micrometers.
     pub size_um: u32,
 }
 
+/// A 2D index into a square binning scheme, uniquely identifying a bin.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Debug)]
-#[pyclass(str, get_all)]
+#[pyclass(from_py_object, str, get_all)]
 pub struct SquareBinIndex {
+    /// The row index of the bin.
     pub row: usize,
+    /// The column index of the bin.
     pub col: usize,
+    /// The bin size in micrometers.
     pub size_um: u32,
 }
 
 impl SquareBinIndex {
+    /// Return the bin scale factor given the pitch in micrometers.
     pub fn scale(self, pitch_um: u32) -> u32 {
         self.size_um / pitch_um
     }
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, anyhow::Error> {
+
+    /// Parse a SquareBinIndex from a byte slice.
+    pub fn from_bytes(bytes: &[u8]) -> anyhow::Result<Self> {
         Self::from_str(std::str::from_utf8(bytes)?)
     }
 
@@ -42,6 +50,7 @@ impl SquareBinIndex {
 
 #[pymethods]
 impl SquareBinIndex {
+    /// Create a new SquareBinIndex from a barcode string or row/col/size_um.
     #[new]
     #[pyo3(signature = (barcode=None, row=None, col=None, size_um=None))]
     pub fn new(
@@ -53,10 +62,11 @@ impl SquareBinIndex {
         match (barcode, row, col, size_um) {
             (Some(barcode), None, None, None) => Ok(barcode.parse()?),
             (None, Some(row), Some(col), Some(size_um)) => Ok(SquareBinIndex { row, col, size_um }),
-            bad_args => Err(anyhow::anyhow!("Invalid arguments: {bad_args:?}").into()),
+            bad_args => Err(anyhow!("Invalid arguments: {bad_args:?}").into()),
         }
     }
 
+    /// Return the barcode string with the default gem group suffix "-1".
     pub fn with_default_gem_group(&self) -> String {
         format!("{self}-1")
     }
@@ -79,8 +89,9 @@ impl FromStr for SquareBinIndex {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         fn error(s: &str) -> anyhow::Error {
-            anyhow::anyhow!("Unable to parse {s} as a spatial barcode.")
+            anyhow!("Unable to parse {s} as a spatial barcode.")
         }
+
         let s = match s.split_once('-') {
             Some((barcode, _gem_group)) => barcode,
             None => s,

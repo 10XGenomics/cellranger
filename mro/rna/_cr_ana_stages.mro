@@ -72,8 +72,8 @@ stage RUN_HIERARCHICAL_CLUSTERING(
 ) split (
     in  string feature_type,
 ) using (
-    mem_gb  = 4,
-    threads = 1,
+    threads  = 1,
+    volatile = strict,
 )
 
 stage RUN_PCA_NG(

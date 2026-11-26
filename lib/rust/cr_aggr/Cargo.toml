@@ -35,6 +35,9 @@ path = '../enclone_process'
 [dependencies.enclone_proto]
 path = '../enclone_proto'
 
+[dependencies.io]
+path = '../io'
+
 [dependencies.itertools]
 workspace = true
 
@@ -83,6 +86,9 @@ path = '../vdj_proto'
 
 [dependencies.vdj_reference]
 path = '../vdj_reference'
+
+[dependencies.vdj_types]
+path = '../vdj_types'
 
 [lib]
 test = false

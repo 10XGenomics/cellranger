@@ -1,18 +1,16 @@
-//! RunEncloneAggr stage code
-#![expect(missing_docs)]
+//! Martian stage RUN_ENCLONE_AGGR
 
 use crate::setup_vdj_aggr::EncloneProtoMetaFormat;
 use anyhow::Result;
-use enclone_process::{
-    ClonotypingConfig, Dataset, InputSpec, VdjReceptor as EncloneRangerVdjReceptor, run_enclone,
-};
+use enclone_process::{ClonotypingConfig, Dataset, InputSpec, run_enclone};
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro, martian_filetype};
 use martian_filetypes::json_file::JsonFile;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use vdj_filter_barcodes::filter_log::FilterSwitch;
+use vdj_filter_barcodes::FilterSwitch;
 use vdj_reference::VdjReceptor;
+use vdj_types::VdjReceptor as EncloneRangerVdjReceptor;
 
 martian_filetype! {ProtoFile, "pb"}
 martian_filetype! {FaFile, "fa"}
@@ -34,10 +32,10 @@ pub struct RunEncloneAggrStageOutputs {
     barcode_fate: JsonFile<()>,
 }
 
-// This is our stage struct
+/// Martian stage RUN_ENCLONE_AGGR
 pub struct RunEncloneAggr;
 
-#[make_mro(mem_gb = 16, threads = 4)]
+#[make_mro(mem_gb = 15, threads = 4, volatile = strict)]
 impl MartianMain for RunEncloneAggr {
     type StageInputs = RunEncloneAggrStageInputs;
     type StageOutputs = RunEncloneAggrStageOutputs;
@@ -91,7 +89,7 @@ mod tests {
     use super::*;
     use crate::process_vdj_proto::make_test_library;
     use crate::setup_vdj_aggr::{SetupVdjAggr, SetupVdjAggrStageInputs};
-    use enclone_proto::proto_io::read_proto;
+    use enclone_proto::read_proto;
     use martian_filetypes::FileTypeRead;
     use vdj_reference::VdjReceptor;
 
@@ -128,7 +126,7 @@ mod tests {
         let tempdir2 = tempfile::tempdir()?;
         let outs = RunEncloneAggr.test_run(&tempdir2, enclone_args)?;
 
-        let enclone_outputs = read_proto(outs.enclone_output)?;
+        let enclone_outputs = read_proto(&outs.enclone_output)?;
 
         assert_eq!(
             enclone_outputs.metadata,

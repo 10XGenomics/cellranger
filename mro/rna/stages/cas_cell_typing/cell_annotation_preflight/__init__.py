@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2024 10X Genomics, Inc. All rights reserved.
 #
 """Determine whether or not the cell annotation stage should run."""
@@ -8,7 +6,7 @@ __MRO__ = """
 stage CELL_ANNOTATION_PREFLIGHT(
     in  bool   is_cr_annotate,
     in  bool   is_multi,
-    in  string tenx_cloud_token_path,
+    in  path   tenx_cloud_token_path,
     in  string cell_annotation_model,
     in  path   reference_path,
     in  string cas_track_name,
@@ -17,7 +15,6 @@ stage CELL_ANNOTATION_PREFLIGHT(
     in  cloupe cr_annotate_sample_cloupe,
     src py     "stages/cas_cell_typing/cell_annotation_preflight",
 ) using (
-    mem_gb   = 8,
     volatile = strict,
 )
 """
@@ -32,10 +29,15 @@ import cellranger.cell_typing.broad_tenx.cloud_cas_client as cloud_client_lib
 import cellranger.cell_typing.broad_tenx.cloud_cas_utils as cloud_cas_utils
 import cellranger.env as cr_env
 import cellranger.matrix as cr_matrix
+import cellranger.universal_io as universal_io
 from cellranger.cell_typing.common_cell_typing import GENOMES_WITH_SUPPORTED_LOCAL_MODELS
 
 
-def _check_connection(args, cloud_client: cloud_client_lib.CloudAPIClient, product: str):
+def _check_connection(  # noqa: ANN202
+    args,  # noqa: ANN001
+    cloud_client: cloud_client_lib.CloudAPIClient,
+    product: str,
+):
     """Verify that we can connect to the cloud server with the current client.
 
     Exit if there is something wrong with the setup.  This will try 3 times in case of the
@@ -86,7 +88,10 @@ def _check_connection(args, cloud_client: cloud_client_lib.CloudAPIClient, produ
         )
 
 
-def main(args, _outs):  # pylint: disable=too-many-branches
+def main(  # noqa: ANN201, PLR0912
+    args,  # noqa: ANN001
+    _outs,  # noqa: ANN001
+):
     if args.skip_cell_annotation:
         return
 
@@ -100,7 +105,7 @@ def main(args, _outs):  # pylint: disable=too-many-branches
                 "No 10x cloud token defined. To enable cell annotation using the Automated Cell Annotation service"
                 f" on 10x Cloud via the 10x Cloud, please run `{product} cloud auth setup`."
             )
-    elif args.tenx_cloud_token_path and not os.path.exists(args.tenx_cloud_token_path):
+    elif args.tenx_cloud_token_path and not universal_io.exists(args.tenx_cloud_token_path):
         martian.exit(
             f"No 10x cloud token found at {args.tenx_cloud_token_path}. To create a token, please run `{product} cloud auth setup`. "
             "Please check that the path and is valid and ensure the permissions are correct."
@@ -109,7 +114,7 @@ def main(args, _outs):  # pylint: disable=too-many-branches
     token_info = None
     try:
         token_info = cloud_cas_utils.extract_token_info(args.tenx_cloud_token_path)
-    except Exception as token_exc:  # pylint: disable=broad-except
+    except Exception as token_exc:  # noqa: BLE001
         if args.tenx_cloud_token_path is not None:
             martian.exit(
                 f"Could not read token information from {args.tenx_cloud_token_path}: {token_exc}. "
@@ -196,7 +201,7 @@ def main(args, _outs):  # pylint: disable=too-many-branches
             _, num_bcs, _ = cr_matrix.CountMatrix.load_dims_from_h5(
                 args.cr_annotate_filtered_matrix
             )
-        except Exception as matrix_exc:  # pylint: disable=broad-except
+        except Exception as matrix_exc:  # noqa: BLE001
             martian.exit(
                 f"Could not validate the matrix.h5 {args.cr_annotate_filtered_matrix}: {matrix_exc}. "
                 "Please check that the path and is valid and ensure the permissions are correct "
@@ -222,7 +227,7 @@ def main(args, _outs):  # pylint: disable=too-many-branches
 
         # check if the cloupe file is valid
         ## Check the path is valid
-        if args.cr_annotate_sample_cloupe:
+        if args.cr_annotate_sample_cloupe:  # noqa: SIM102
             if not os.path.exists(args.cr_annotate_sample_cloupe):
                 martian.exit(
                     f"Cloupe file not found at {args.cr_annotate_sample_cloupe}. "

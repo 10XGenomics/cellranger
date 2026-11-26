@@ -1,26 +1,19 @@
 //! Probe set reference CSV
-#![deny(missing_docs)]
 
 use crate::probe_set::{Probe, ProbeRegion, ProbeType};
 use crate::reference::feature_reference::get_genome_from_feature_id;
 use crate::reference::reference_info::ReferenceInfo;
-use crate::{FeatureID, FeatureName};
-use anyhow::{Context, Result, bail, ensure};
+use crate::{FeatureID, FeatureName, GenomeName, martian_universal_path_type};
+use anyhow::{Context, Result, ensure};
 use itertools::Itertools;
 use metric::TxHashMap;
 use std::path::Path;
 use transcriptome::{Gene, Transcriptome};
 
-/// Workaround martian_filetype not being document-able
-pub mod filetypes {
-    #![expect(missing_docs)]
-    use martian_derive::martian_filetype;
-    use serde::{Deserialize, Serialize};
-    martian_filetype! { TargetSetFile, "csv" }
+martian_universal_path_type! {
+    /// Path to a probe set CSV file.
+    pub TargetSetPath, "csv"
 }
-
-/// Target probe set CSV file
-pub use filetypes::TargetSetFile;
 
 /// The probe set reference CSV file format version.
 pub const PROBE_SET_FILE_FORMAT: &str = "3.0";
@@ -39,19 +32,23 @@ pub const PROBE_SET_HEADER: [&str; 6] = [
 pub const VALID_PROBE_SEQ_CHARS: [char; 5] = ['A', 'C', 'G', 'T', '-'];
 
 #[derive(thiserror::Error, Debug, PartialEq)]
-enum ProbeSetError {
-    #[error("Invalid character '{c}' in probe sequence of probe {probe_id}: {probe_seq}")]
+pub(crate) enum ProbeSetError {
+    #[error(
+        "TXRNGR10051: Invalid character '{c}' in probe sequence of probe {probe_id}: {probe_seq}"
+    )]
     InvalidSeqChar {
         c: char,
         probe_id: String,
         probe_seq: String,
     },
-    #[error("Too many hyphens in sequence of probe {probe_id}: {probe_seq}")]
+    #[error("TXRNGR10131: Too many hyphens in sequence of probe {probe_id}: {probe_seq}")]
     TooManyHyphens { probe_id: String, probe_seq: String },
-    #[error("An unpaired probe must have exactly one hyphen for probe {probe_id}: {probe_seq}")]
+    #[error(
+        "TXRNGR10132: An unpaired probe must have exactly one hyphen for probe {probe_id}: {probe_seq}"
+    )]
     UnpairedProbeWrongHyphens { probe_id: String, probe_seq: String },
     #[error(
-        "Incorrect header in probe set CSV. Column {column} must be '{expected}' but saw '{actual}'"
+        "TXRNGR10046: Incorrect header in probe set CSV. Column {column} must be '{expected}' but saw '{actual}'"
     )]
     IncorrectHeaderColumn {
         column: usize,
@@ -60,10 +57,43 @@ enum ProbeSetError {
     },
 }
 
-impl TargetSetFile {
-    /// Read a probe set reference CSV.
-    pub fn read(&self, transcriptome_reference_path: Option<&Path>) -> Result<Vec<Probe>> {
-        // Read the transcriptome GTF to map gene IDs to gene names.
+impl TargetSetPath {
+    /// Return the number of probes in the probe set CSV without parsing or validating them.
+    pub fn count_probes(&self) -> Result<usize> {
+        csv::ReaderBuilder::new()
+            .comment(Some(b'#'))
+            .from_reader(self.open_maybe_compressed()?)
+            .into_records()
+            .process_results(|records| records.count())
+            .with_context(|| self.to_string())
+    }
+
+    /// Return true when the probe set CSV contains any gap-align probes.
+    ///
+    /// A gap-align probe is one whose sequence has a hyphen pattern denoting
+    /// a paired or unpaired gap, as opposed to an RTL probe.
+    pub fn has_gap_align_probes(&self) -> Result<bool> {
+        self.probes(None)?
+            .process_results(|mut probes| {
+                probes.any(|probe| {
+                    matches!(
+                        probe.probe_type,
+                        ProbeType::PairedGapAlign | ProbeType::UnpairedGapAlign
+                    )
+                })
+            })
+            .with_context(|| self.to_string())
+    }
+
+    /// Return an iterator over the probes in the probe set CSV.
+    ///
+    /// Gene names are taken from the transcriptome GTF at
+    /// `transcriptome_reference_path`, falling back to the CSV's `gene_name` column
+    /// and then the gene ID.
+    pub fn probes(
+        &self,
+        transcriptome_reference_path: Option<&Path>,
+    ) -> Result<impl Iterator<Item = Result<Probe>>> {
         let gene_id_to_name: TxHashMap<_, _> =
             if let Some(reference_path) = transcriptome_reference_path {
                 Transcriptome::from_reference_path(reference_path)?
@@ -79,21 +109,51 @@ impl TargetSetFile {
         } else {
             ReferenceInfo::from_probe_set_csv(self)?.genomes
         };
+        self.probes_with_gene_names(genomes, gene_id_to_name)
+    }
 
-        // Read the probe set reference CSV file.
+    /// Read a probe set reference CSV.
+    ///
+    /// Gene names are taken from the transcriptome GTF at
+    /// `transcriptome_reference_path`, falling back to the CSV's `gene_name` column
+    /// and then the gene ID.
+    pub fn read(&self, transcriptome_reference_path: Option<&Path>) -> Result<Vec<Probe>> {
+        self.probes(transcriptome_reference_path)?.try_collect()
+    }
+
+    /// Return an iterator over the probes, resolving gene names against a caller-supplied map.
+    ///
+    /// Equivalent to `probes` but skips parsing the transcriptome GTF, which is
+    /// the dominant cost of building a probe set reference. The map must
+    /// resolve every gene ID in the CSV to the same name the GTF would yield,
+    /// or the resulting probes will not compare equal to those built elsewhere
+    /// (the gene hashes over both ID and name). A gene absent from the map
+    /// falls back to the CSV's `gene_name` column and then the gene ID, as in
+    /// `probes`. Taking the arguments by value lets the returned iterator
+    /// outlive its locals.
+    pub fn probes_with_gene_names(
+        &self,
+        genomes: Vec<GenomeName>,
+        gene_id_to_name: TxHashMap<String, String>,
+    ) -> Result<impl Iterator<Item = Result<Probe>>> {
         let mut reader = csv::ReaderBuilder::new()
             .comment(Some(b'#'))
-            .from_path(self)
-            .with_context(|| self.display().to_string())?;
+            .from_reader(self.open_maybe_compressed()?);
 
-        // Ensure that the headers are correct.
-        let header: Vec<_> = reader.headers().unwrap().iter().collect();
+        // Collect headers as owned strings so the header borrows do not keep
+        // the reader alive once into_records() consumes it below.
+        let header: Vec<String> = reader
+            .headers()
+            .unwrap()
+            .iter()
+            .map(str::to_string)
+            .collect();
         ensure!(
             header[0] == "gene_id",
             ProbeSetError::IncorrectHeaderColumn {
                 column: 0,
                 expected: "gene_id".to_string(),
-                actual: header[0].to_string(),
+                actual: header[0].clone(),
             }
         );
         ensure!(
@@ -101,7 +161,7 @@ impl TargetSetFile {
             ProbeSetError::IncorrectHeaderColumn {
                 column: 1,
                 expected: "probe_seq".to_string(),
-                actual: header[1].to_string(),
+                actual: header[1].clone(),
             }
         );
         ensure!(
@@ -109,162 +169,151 @@ impl TargetSetFile {
             ProbeSetError::IncorrectHeaderColumn {
                 column: 2,
                 expected: "probe_id".to_string(),
-                actual: header[2].to_string(),
+                actual: header[2].clone(),
             }
         );
-        if let Some(&included_header) = header.get(3) {
+        if let Some(included_header) = header.get(3) {
             ensure!(
                 included_header == "included",
                 ProbeSetError::IncorrectHeaderColumn {
                     column: 3,
                     expected: "included".to_string(),
-                    actual: included_header.to_string(),
+                    actual: included_header.clone(),
                 }
             );
         }
-        if let Some(&region_header) = header.get(4) {
+        if let Some(region_header) = header.get(4) {
             ensure!(
                 region_header == "region",
                 ProbeSetError::IncorrectHeaderColumn {
                     column: 4,
                     expected: "region".to_string(),
-                    actual: region_header.to_string(),
+                    actual: region_header.clone(),
                 }
             );
         }
-        if let Some(&gene_name_header) = header.get(5) {
+        if let Some(gene_name_header) = header.get(5) {
             ensure!(
                 gene_name_header == "gene_name",
                 ProbeSetError::IncorrectHeaderColumn {
                     column: 5,
                     expected: "gene_name".to_string(),
-                    actual: gene_name_header.to_string(),
+                    actual: gene_name_header.clone(),
                 }
             );
         }
-        if let Some(&ref_name_header) = header.get(6) {
+        if let Some(ref_name_header) = header.get(6) {
             ensure!(
                 ref_name_header == "ref_name",
                 ProbeSetError::IncorrectHeaderColumn {
                     column: 6,
                     expected: "ref_name".to_string(),
-                    actual: ref_name_header.to_string(),
+                    actual: ref_name_header.clone(),
                 }
             );
         }
-        if let Some(&ref_pos_header) = header.get(7) {
+        if let Some(ref_pos_header) = header.get(7) {
             ensure!(
                 ref_pos_header == "ref_pos",
                 ProbeSetError::IncorrectHeaderColumn {
                     column: 7,
                     expected: "ref_pos".to_string(),
-                    actual: ref_pos_header.to_string(),
+                    actual: ref_pos_header.clone(),
                 }
             );
         }
-        if let Some(&cigar_header) = header.get(8) {
+        if let Some(cigar_header) = header.get(8) {
             ensure!(
                 cigar_header == "cigar",
                 ProbeSetError::IncorrectHeaderColumn {
                     column: 8,
                     expected: "cigar".to_string(),
-                    actual: cigar_header.to_string(),
+                    actual: cigar_header.clone(),
                 }
             );
         }
 
-        reader
-            .records()
-            .map(|record| {
-                let record = record?;
-                let gene_id = record[0].to_string();
-                let genome = get_genome_from_feature_id(&gene_id, &genomes);
-                let probe_seq = record[1].to_string();
-                let probe_id = record[2].to_string();
-                let included = record.get(3).map_or(Ok(true), |x| {
-                    x.to_lowercase().parse().with_context(|| {
-                        format!(r#"The column "included" must be "true" or "false" but saw "{x}""#)
-                    })
-                })?;
-                let region = record.get(4).and_then(|r| {
-                    if r.is_empty() {
-                        None
-                    } else {
-                        Some(ProbeRegion::new(r))
-                    }
-                });
-
-                // Validate the probe sequence characters.
-                for c in probe_seq.chars() {
-                    ensure!(
-                        VALID_PROBE_SEQ_CHARS.contains(&c),
-                        ProbeSetError::InvalidSeqChar {
-                            c,
-                            probe_id: probe_id.clone(),
-                            probe_seq: probe_seq.clone(),
-                        }
-                    );
-                }
-                // The transcriptome gene name, or the probe set gene name, or the gene ID.
-                let gene_name = gene_id_to_name
-                    .get(&gene_id)
-                    .map(String::as_str)
-                    .or_else(|| record.get(5))
-                    .unwrap_or(&gene_id)
-                    .to_string();
-
-                let ref_sequence_name = record.get(6).unwrap_or("").to_string();
-                let ref_sequence_pos: Option<usize> = record
-                    .get(7)
-                    .map(|pos| {
-                        pos.parse().with_context(|| {
-                            format!(r#"The column "ref_pos" must be an integer but saw "{pos}""#)
-                        })
-                    })
-                    .transpose()?;
-                let cigar_string = record.get(8).unwrap_or("").to_string();
-
-                let num_hyphens = probe_seq.chars().filter(|&x| x == '-').count();
-                let probe_type = if probe_seq.starts_with('-') || probe_seq.ends_with('-') {
-                    ensure!(
-                        num_hyphens == 1,
-                        ProbeSetError::UnpairedProbeWrongHyphens {
-                            probe_id: probe_id.clone(),
-                            probe_seq: probe_seq.clone(),
-                        }
-                    );
-                    ProbeType::UnpairedGapAlign
-                } else {
-                    match num_hyphens {
-                        0 | 1 => ProbeType::RTL,
-                        2 => ProbeType::PairedGapAlign,
-                        3.. => {
-                            bail!(ProbeSetError::TooManyHyphens {
-                                probe_id: probe_id.clone(),
-                                probe_seq: probe_seq.clone(),
-                            })
-                        }
-                    }
-                };
-
-                Ok(Probe {
-                    probe_id,
-                    gene: Gene {
-                        id: gene_id,
-                        name: gene_name,
-                    },
-                    probe_seq,
-                    included,
-                    region,
-                    probe_type,
-                    ref_sequence_name,
-                    ref_sequence_pos,
-                    cigar_string,
-                    genome: genome.clone(),
+        Ok(reader.into_records().map(move |record| {
+            let record = record?;
+            let gene_id = record[0].to_string();
+            let genome = get_genome_from_feature_id(&gene_id, &genomes);
+            let probe_seq = record[1].to_string();
+            let probe_id = record[2].to_string();
+            let included = record.get(3).map_or(Ok(true), |x| {
+                x.to_lowercase().parse().with_context(|| {
+                    format!(r#"The column "included" must be "true" or "false" but saw "{x}""#)
                 })
+            })?;
+            let region = record.get(4).and_then(|r| {
+                if r.is_empty() {
+                    None
+                } else {
+                    Some(ProbeRegion::new(r))
+                }
+            });
+
+            // Validate the probe sequence characters.
+            for c in probe_seq.chars() {
+                ensure!(
+                    VALID_PROBE_SEQ_CHARS.contains(&c),
+                    ProbeSetError::InvalidSeqChar {
+                        c,
+                        probe_id: probe_id.clone(),
+                        probe_seq: probe_seq.clone(),
+                    }
+                );
+            }
+            // The transcriptome gene name, or the probe set gene name, or the gene ID.
+            let gene_name = gene_id_to_name
+                .get(&gene_id)
+                .map(String::as_str)
+                .or_else(|| record.get(5))
+                .unwrap_or(&gene_id)
+                .to_string();
+
+            let ref_sequence_name = record.get(6).unwrap_or("").to_string();
+            let ref_sequence_pos: Option<usize> = record
+                .get(7)
+                .map(|pos| {
+                    pos.parse().with_context(|| {
+                        format!(r#"The column "ref_pos" must be an integer but saw "{pos}""#)
+                    })
+                })
+                .transpose()?;
+            let cigar_string = record.get(8).unwrap_or("").to_string();
+
+            let probe_type = ProbeType::from_probe_seq(&probe_id, &probe_seq)?;
+
+            Ok(Probe {
+                probe_id,
+                gene: Gene {
+                    id: gene_id,
+                    name: gene_name,
+                },
+                probe_seq,
+                included,
+                region,
+                probe_type,
+                ref_sequence_name,
+                ref_sequence_pos,
+                cigar_string,
+                genome: genome.clone(),
             })
+        }))
+    }
+
+    /// Read a probe set reference CSV, resolving gene names against a caller-supplied map.
+    ///
+    /// Equivalent to `read` but skips parsing the transcriptome GTF, which is
+    /// the dominant cost of building a probe set reference. See
+    /// `probes_with_gene_names` for the requirements the map must satisfy.
+    pub fn read_with_gene_names(
+        &self,
+        genomes: &[GenomeName],
+        gene_id_to_name: &TxHashMap<String, String>,
+    ) -> Result<Vec<Probe>> {
+        self.probes_with_gene_names(genomes.to_vec(), gene_id_to_name.clone())?
             .try_collect()
-            .with_context(|| self.display().to_string())
     }
 
     /// Return the gene ID, gene name, and their `included` status.
@@ -296,7 +345,9 @@ impl TargetSetFile {
 mod tests {
     use super::*;
     use crate::probe_set::merge_probe_set_csvs;
+    use crate::reference::reference_info::ReferenceGenomes;
     use insta::assert_json_snapshot;
+    use std::io::Write;
     use tempfile::NamedTempFile;
 
     const HUMAN_PANEL_A: &str = "test/probe_set_merge/GRCh38-fmt3-refv24_a.csv";
@@ -310,9 +361,93 @@ mod tests {
         "test/probe_set_merge/GRCh38-fmt3-refv24_incorrect_header_col.csv";
     const HUMAN_MOUSE_REF: &str = "test/reference/GRCh38-and-mm10_ref_tiny";
     const HUMAN_REF: &str = "test/reference/GRCh38_ref_tiny";
+
+    #[test]
+    fn test_count_probes() -> Result<()> {
+        let contents = "#probe_set_file_format=3.0\n#panel_name=test\n\
+            gene_id,probe_seq,probe_id,included,region\n\
+            G1,ACGT,G1|p1,TRUE,\n\
+            G2,ACGT,G2|p2,TRUE,\n\
+            G3,ACGT,G3|p3,FALSE,\n";
+        let dir = tempfile::tempdir()?;
+
+        let plain_path = dir.path().join("probes.csv");
+        std::fs::write(&plain_path, contents)?;
+        let plain = TargetSetPath::from(plain_path);
+        assert_eq!(plain.count_probes()?, 3);
+
+        let gz_path = dir.path().join("probes.csv.gz");
+        let gz = TargetSetPath::from(gz_path.clone());
+        let mut encoder = flate2::write::GzEncoder::new(
+            std::fs::File::create(&gz_path)?,
+            flate2::Compression::default(),
+        );
+        encoder.write_all(contents.as_bytes())?;
+        encoder.finish()?;
+        assert_eq!(gz.count_probes()?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn test_has_gap_align_probes_rtl_only() -> Result<()> {
+        let contents = "#probe_set_file_format=3.0\n#panel_name=test\n\
+            #reference_genome=GRCh38\n#reference_version=2024-A\n\
+            gene_id,probe_seq,probe_id,included,region\n\
+            G1,ACGTACGT,G1|p1,TRUE,\n\
+            G2,ACGT-ACGT,G2|p2,TRUE,\n";
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("probes.csv");
+        std::fs::write(&path, contents)?;
+        assert!(!TargetSetPath::from(path).has_gap_align_probes()?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_has_gap_align_probes_paired_gapfill() -> Result<()> {
+        let contents = "#probe_set_file_format=3.0\n#panel_name=test\n\
+            #reference_genome=GRCh38\n#reference_version=2024-A\n\
+            gene_id,probe_seq,probe_id,included,region\n\
+            G1,ACGTACGT,G1|p1,TRUE,\n\
+            G2,ACGT-ACGT-ACGT,G2|p2,TRUE,\n";
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("probes.csv");
+        std::fs::write(&path, contents)?;
+        assert!(TargetSetPath::from(path).has_gap_align_probes()?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_has_gap_align_probes_unpaired_gapfill() -> Result<()> {
+        let contents = "#probe_set_file_format=3.0\n#panel_name=test\n\
+            #reference_genome=GRCh38\n#reference_version=2024-A\n\
+            gene_id,probe_seq,probe_id,included,region\n\
+            G1,ACGTACGT,G1|p1,TRUE,\n\
+            G2,ACGT-,G2|p2,TRUE,\n";
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("probes.csv");
+        std::fs::write(&path, contents)?;
+        assert!(TargetSetPath::from(path).has_gap_align_probes()?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_has_gap_align_probes_fixture_rtl_only() -> Result<()> {
+        assert!(!TargetSetPath::from(HUMAN_PANEL_A).has_gap_align_probes()?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_has_gap_align_probes_fixture_with_gapfill() -> Result<()> {
+        assert!(
+            TargetSetPath::from("../cr_lib/test/target_panels/mock_probe_set_file_format_3.csv")
+                .has_gap_align_probes()?
+        );
+        Ok(())
+    }
+
     #[test]
     fn test_read_one_panel_with_ref() -> Result<()> {
-        let human_panel_a = TargetSetFile::from(HUMAN_PANEL_A);
+        let human_panel_a = TargetSetPath::from(HUMAN_PANEL_A);
         let human_ref = Path::new(HUMAN_REF);
 
         assert_json_snapshot!(human_panel_a.read(Some(human_ref))?);
@@ -321,7 +456,7 @@ mod tests {
 
     #[test]
     fn test_read_one_panel_no_ref() -> Result<()> {
-        let human_panel_a = TargetSetFile::from(HUMAN_PANEL_A);
+        let human_panel_a = TargetSetPath::from(HUMAN_PANEL_A);
 
         assert_json_snapshot!(human_panel_a.read(None)?);
         Ok(())
@@ -329,17 +464,20 @@ mod tests {
 
     #[test]
     fn test_read_two_panels_with_ref() -> Result<()> {
-        let human_panel_a = TargetSetFile::from(HUMAN_PANEL_A);
-        let mouse_panel_a = TargetSetFile::from(MOUSE_PANEL_A);
+        let human_panel_a = TargetSetPath::from(HUMAN_PANEL_A);
+        let mouse_panel_a = TargetSetPath::from(MOUSE_PANEL_A);
         let human_mouse_ref = Path::new(HUMAN_MOUSE_REF);
 
         let mut merged_panel_file = NamedTempFile::with_suffix(".csv")?;
         merge_probe_set_csvs(
             &[human_panel_a, mouse_panel_a],
             &mut merged_panel_file,
-            Some(human_mouse_ref),
+            Some((
+                &Transcriptome::from_reference_path(human_mouse_ref)?,
+                &ReferenceGenomes::from_reference_path(&human_mouse_ref.into())?,
+            )),
         )?;
-        let merged_panel = TargetSetFile::from(merged_panel_file.path());
+        let merged_panel = TargetSetPath::from(merged_panel_file.path());
 
         assert_json_snapshot!(merged_panel.read(Some(human_mouse_ref))?);
         Ok(())
@@ -347,8 +485,8 @@ mod tests {
 
     #[test]
     fn test_read_two_panels_no_ref() -> Result<()> {
-        let human_panel_a = TargetSetFile::from(HUMAN_PANEL_A);
-        let mouse_panel_a = TargetSetFile::from(MOUSE_PANEL_A);
+        let human_panel_a = TargetSetPath::from(HUMAN_PANEL_A);
+        let mouse_panel_a = TargetSetPath::from(MOUSE_PANEL_A);
 
         let mut merged_panel_file = NamedTempFile::with_suffix(".csv")?;
         merge_probe_set_csvs(
@@ -356,7 +494,7 @@ mod tests {
             &mut merged_panel_file,
             None,
         )?;
-        let merged_panel = TargetSetFile::from(merged_panel_file.path());
+        let merged_panel = TargetSetPath::from(merged_panel_file.path());
 
         assert_json_snapshot!(merged_panel.read(None)?);
         Ok(())
@@ -364,8 +502,8 @@ mod tests {
 
     #[test]
     fn test_read_two_panels_with_ref_at_read() -> Result<()> {
-        let human_panel_a = TargetSetFile::from(HUMAN_PANEL_A);
-        let mouse_panel_a = TargetSetFile::from(MOUSE_PANEL_A);
+        let human_panel_a = TargetSetPath::from(HUMAN_PANEL_A);
+        let mouse_panel_a = TargetSetPath::from(MOUSE_PANEL_A);
         let human_mouse_ref = Path::new(HUMAN_MOUSE_REF);
 
         let mut merged_panel_file = NamedTempFile::with_suffix(".csv")?;
@@ -374,7 +512,7 @@ mod tests {
             &mut merged_panel_file,
             None,
         )?;
-        let merged_panel = TargetSetFile::from(merged_panel_file.path());
+        let merged_panel = TargetSetPath::from(merged_panel_file.path());
 
         assert_json_snapshot!(merged_panel.read(Some(human_mouse_ref))?);
         Ok(())
@@ -383,7 +521,7 @@ mod tests {
     #[test]
     #[should_panic]
     fn test_read_one_panel_wrong_ref_at_read_error() {
-        let human_panel_a = TargetSetFile::from(HUMAN_PANEL_A);
+        let human_panel_a = TargetSetPath::from(HUMAN_PANEL_A);
         let human_mouse_ref = Path::new(HUMAN_MOUSE_REF);
 
         let _ = human_panel_a.read(Some(human_mouse_ref));
@@ -391,7 +529,7 @@ mod tests {
 
     #[test]
     fn test_read_lowercase() {
-        let human_panel_lowercase = TargetSetFile::from(HUMAN_PANEL_LOWERCASE);
+        let human_panel_lowercase = TargetSetPath::from(HUMAN_PANEL_LOWERCASE);
 
         let act_err = human_panel_lowercase
             .read(None)
@@ -408,7 +546,7 @@ mod tests {
 
     #[test]
     fn test_read_too_many_hyphens() {
-        let human_panel_too_many_hyphens = TargetSetFile::from(HUMAN_PANEL_TOO_MANY_HYPHENS);
+        let human_panel_too_many_hyphens = TargetSetPath::from(HUMAN_PANEL_TOO_MANY_HYPHENS);
         let act_err = human_panel_too_many_hyphens
             .read(None)
             .unwrap_err()
@@ -424,7 +562,7 @@ mod tests {
     #[test]
     fn test_read_unpaired_wrong_hyphens() {
         let human_panel_unpaired_wrong_hyphens =
-            TargetSetFile::from(HUMAN_PANEL_UNPAIRED_WRONG_HYPHENS);
+            TargetSetPath::from(HUMAN_PANEL_UNPAIRED_WRONG_HYPHENS);
         let act_err = human_panel_unpaired_wrong_hyphens
             .read(None)
             .unwrap_err()
@@ -438,9 +576,48 @@ mod tests {
     }
 
     #[test]
+    fn test_read_gzipped_probe_set() -> Result<()> {
+        let plain = TargetSetPath::from(HUMAN_PANEL_A);
+        let bytes = std::fs::read(HUMAN_PANEL_A)?;
+        let mut f = NamedTempFile::with_suffix(".csv.gz")?;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&bytes)?;
+        f.write_all(&enc.finish()?)?;
+        let gzipped = TargetSetPath::from(f.path());
+        assert_eq!(gzipped.read(None)?, plain.read(None)?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_read_zstd_probe_set() -> Result<()> {
+        let plain = TargetSetPath::from(HUMAN_PANEL_A);
+        let bytes = std::fs::read(HUMAN_PANEL_A)?;
+        let mut f = NamedTempFile::with_suffix(".csv.zst")?;
+        f.write_all(&zstd::encode_all(bytes.as_slice(), 3)?)?;
+        let zstded = TargetSetPath::from(f.path());
+        assert_eq!(zstded.read(None)?, plain.read(None)?);
+        Ok(())
+    }
+
+    /// A `file://` URL is classified as remote by `UniversalPath` and read
+    /// through `object_store`'s local-filesystem backend rather than
+    /// `std::fs` directly, exercising the same code path an `s3://` probe set
+    /// would take.
+    #[test]
+    fn test_read_probe_set_over_object_store() -> Result<()> {
+        let plain = TargetSetPath::from(HUMAN_PANEL_A);
+        let remote = TargetSetPath::from(format!(
+            "file://{}",
+            std::fs::canonicalize(HUMAN_PANEL_A)?.display()
+        ));
+        assert_eq!(remote.read(None)?, plain.read(None)?);
+        Ok(())
+    }
+
+    #[test]
     fn test_read_incorrect_header_column() {
         let human_panel_incorrect_header_column =
-            TargetSetFile::from(HUMAN_PANEL_INCORRECT_HEADER_COLUMN);
+            TargetSetPath::from(HUMAN_PANEL_INCORRECT_HEADER_COLUMN);
         let act_err = human_panel_incorrect_header_column
             .read(None)
             .unwrap_err()

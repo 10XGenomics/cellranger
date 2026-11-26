@@ -1,5 +1,4 @@
 //! cr_types::reference
-#![deny(missing_docs)]
 
 pub mod feature_checker;
 pub mod feature_extraction;

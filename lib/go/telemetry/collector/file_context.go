@@ -45,6 +45,9 @@ type FileContext struct {
 	cgroups map[string][]cgroupRequest
 
 	files multiFileResultMap
+	// Listeners for the document passed on stdin, and how to get it.
+	stdin    *fileSink
+	getStdin func() []byte
 	// We don't want to walk the directory structure more than once.
 	stageRelFiles multiFileResultMap
 	errorFiles    []chan<- errorFile
@@ -61,6 +64,16 @@ func (fc *FileContext) stageRelative(p []string) *fileSink {
 		fc.stageRelFiles = make(multiFileResultMap)
 	}
 	return fc.stageRelFiles.getSink(p)
+}
+
+// stdinSink returns the sink for the document passed on stdin, which is shared
+// by all of the metrics that read it so that it is converted only once.
+func (fc *FileContext) stdinSink(get func() []byte) *fileSink {
+	if fc.stdin == nil {
+		fc.stdin = new(fileSink)
+		fc.getStdin = get
+	}
+	return fc.stdin
 }
 
 func (fc *FileContext) statFs(p string) <-chan unix.Statfs_t {
@@ -121,4 +134,10 @@ func (fc *FileContext) Close(ctx context.Context, pipestance string) {
 		go findFiles(ctx, pipestance, fc.files)
 	}
 	fc.files = nil
+	if fc.stdin != nil {
+		// Read in a goroutine, because the caller may be slow to close stdin.
+		go readStdin(ctx, fc.stdin, fc.getStdin)
+	}
+	fc.stdin = nil
+	fc.getStdin = nil
 }

@@ -38,26 +38,25 @@ struct CellCallingParam(
 )
 
 stage DISABLE_FEATURE_STAGES(
-    in  map[]               sample_def,
-    in  bool                disable_multi,
-    in  bool                disable_count,
-    in  bool                is_pd,
-    in  bool                in_disable_targeted,
-    in  bool                no_secondary_analysis,
-    in  map<SampleSlfeOuts> sample_outs,
-    in  json                multi_graph,
-    in  ReferenceInfo       reference_info,
-    out bool                disable_crispr,
-    out bool                disable_antibody,
-    out bool                disable_antigen,
-    out bool                disable_multiplexing,
-    out bool                disable_targeted,
-    out bool                disable_legacy_stages,
-    out bool                disable_library_cloupe,
-    out bool                disable_library_crispr,
-    out bool                disable_library_rna,
-    out bool                disable_gex,
-    src py                  "stages/common/disable_feature_stages",
+    in  map[]                sample_def,
+    in  bool                 disable_multi,
+    in  bool                 disable_count,
+    in  bool                 is_pd,
+    in  bool                 in_disable_targeted,
+    in  bool                 no_secondary_analysis,
+    in  StaticPipelineConfig static_config,
+    out bool                 disable_crispr_secondary_analysis,
+    out bool                 disable_antibody,
+    out bool                 disable_antigen,
+    out bool                 disable_multiplexing,
+    out bool                 disable_targeted,
+    out bool                 disable_calculate_targeted_metrics,
+    out string               gex_all_reads_subsampling,
+    out bool                 disable_legacy_stages,
+    out bool                 disable_library_cloupe,
+    out bool                 disable_library_crispr_secondary_analysis,
+    out bool                 disable_gex,
+    src py                   "stages/common/disable_feature_stages",
 ) using (
     volatile = strict,
 )
@@ -92,6 +91,26 @@ stage PARSE_TARGET_FEATURES(
     out tps.json target_panel_summary,
     src py       "stages/common/parse_target_features",
 ) using (
-    mem_gb   = 4,
+    mem_gb   = 3,
+    volatile = strict,
+)
+
+stage ADD_H5_METRICS(
+    in  h5 molecule_info,
+    in  h5 raw_matrix,
+    in  h5 filtered_matrix,
+    out h5 raw_matrix,
+    out h5 filtered_matrix,
+    src py "stages/common/add_h5_metrics",
+) using (
+    volatile = strict,
+)
+
+stage ADD_H5_METRICS_TO_SAMPLE_MATRICES(
+    in  SampleMatrices[]     sample_matrices,
+    in  SampleMoleculeInfo[] molecule_infos,
+    out SampleMatrices[]     sample_matrices,
+    src py                   "stages/common/add_h5_metrics_to_sample_matrices",
+) using (
     volatile = strict,
 )

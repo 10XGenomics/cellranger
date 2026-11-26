@@ -1,9 +1,5 @@
-// Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
+//! Build info about clonotypes.
 
-// This file provides the single function build_info.
-
-use self::refx::RefData;
 use crate::core::barcode_fate::BarcodeFate;
 use crate::core::defs::{CloneInfo, ExactClonotype};
 use crate::core::enclone_structs::BarcodeFates;
@@ -12,7 +8,7 @@ use debruijn::Mer;
 use debruijn::dna_string::DnaString;
 use rayon::prelude::*;
 use std::convert::TryInto;
-use vdj_ann::refx;
+use vdj_ann::RefData;
 use vector_utils::unique_sort;
 
 struct Result {

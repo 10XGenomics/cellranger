@@ -1,13 +1,15 @@
 #
 # Copyright (c) 2023 10X Genomics, Inc. All rights reserved.
 #
+"""Numeric encoding helpers for websummary plot data."""
+
 from __future__ import annotations
 
 import base64
 import struct
 
 
-def array_to_float32_base64(vals):
+def array_to_float32_base64(vals):  # noqa: ANN001, ANN201
     """Convert an array of doubles to a little endian base64 encoded ASCII string.
 
     Args:
@@ -33,6 +35,6 @@ def _round_float(x: float) -> float:
     return float(f"{x:.4g}")
 
 
-def round_floats_in_list(x):
+def round_floats_in_list(x):  # noqa: ANN001, ANN201
     """Lower the precision for a whole bunch of floats."""
     return [_round_float(x) for x in x]

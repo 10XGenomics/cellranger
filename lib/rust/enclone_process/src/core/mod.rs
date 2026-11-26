@@ -1,6 +1,5 @@
 //! enclone_core
 // Copyright (c) 2021 10x Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 pub(crate) mod align_to_vdj_ref;
 mod alignment;

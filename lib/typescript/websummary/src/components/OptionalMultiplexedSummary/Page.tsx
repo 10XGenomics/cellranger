@@ -1,6 +1,7 @@
 import React, { ReactNode } from "react";
 
 import ExternalLink from "../../shared/websummary/components/icons/ExternalLink";
+import SentiraBanner from "./SentiraBanner";
 
 interface Props {
   children: ReactNode;
@@ -18,7 +19,7 @@ const Page = ({ children }: Props) => {
               "https://cdn.10xgenomics.com/image/upload/v1694905936/logos/10x-genomics/10x_Logo_Horizontal_Reverse.svg"
             }
           />
-          <h3>Cell Ranger multi QC Report</h3>
+          <h3>Cell Ranger QC Report</h3>
         </div>
         <a
           className={"support-button"}
@@ -31,6 +32,7 @@ const Page = ({ children }: Props) => {
         </a>
       </header>
       <section className={`optional-multiplexed-summary content`}>
+        <SentiraBanner />
         {children}
       </section>
     </div>

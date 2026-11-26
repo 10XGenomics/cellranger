@@ -1,10 +1,9 @@
-//! WriteAggrAnn stage code
-#![expect(missing_docs)]
+//! Martian stage WRITE_AGGR_ANN
 
 use crate::parse_aggr_csv::{DONOR_HEADER, ORIGIN_HEADER};
 use crate::setup_vdj_aggr::EncloneProtoMetaFormat;
 use anyhow::Result;
-use enclone_proto::types::Metadata;
+use enclone_proto::Metadata;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::FileTypeRead;
@@ -45,9 +44,10 @@ pub struct WriteAggrAnnStageOutputs {
     augmented_annotation_csv: CsvFile<()>,
 }
 
+/// Martian stage WRITE_AGGR_ANN
 pub struct WriteAggrAnn;
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for WriteAggrAnn {
     type StageInputs = WriteAggrAnnStageInputs;
     type StageOutputs = WriteAggrAnnStageOutputs;

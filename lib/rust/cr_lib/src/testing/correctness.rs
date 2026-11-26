@@ -1,74 +1,18 @@
 #![cfg(test)]
-#![deny(missing_docs)]
 
 use crate::aligner::BarcodeSummary;
-use crate::testing::diff_metrics;
 use anyhow::{Context, Result};
-use cr_bam::bam::BamPosSort;
-use cr_types::{FeatureBarcodeType, MetricsFile};
+use cr_bam::BamPosSort;
 use itertools::{Itertools, zip_eq};
+use martian_filetypes::LazyFileTypeIO;
 use martian_filetypes::tabular_file::CsvFile;
-use martian_filetypes::{FileTypeRead, LazyFileTypeIO};
-use metric::join_metric_name;
-use rust_htslib::bam::record::Aux;
-use rust_htslib::bam::{self, Read, Record};
-use serde_json::value::Value;
+use rust_htslib::bam::record::{Aux, CigarStringView};
+use rust_htslib::bam::{Read, Reader, Record};
 use shardio::SortKey;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::Path;
 use std::process::Command;
-
-/// Correctness checks for the metric summary json
-#[expect(dead_code)]
-fn check_metrics_correctness(actual: &MetricsFile, expected: &MetricsFile) -> Result<()> {
-    let mut actual_metrics: HashMap<_, _> = actual.read()?;
-    let mut expected_metrics: HashMap<_, _> = expected.read()?;
-
-    // Remap these absurdly named metrics to their new equivalents
-    let remapped_metrics = [
-        (
-            "multi_transcriptome_conf_mapped_reads_frac",
-            Some("recognized_feature_bc_frac"),
-        ),
-        ("multi_transcriptome_conf_mapped_barcoded_reads_frac", None),
-    ];
-    for feature_barcode_type in [
-        FeatureBarcodeType::Antibody,
-        FeatureBarcodeType::Crispr,
-        FeatureBarcodeType::Custom,
-        FeatureBarcodeType::Multiplexing,
-    ] {
-        for (old, new) in remapped_metrics {
-            if let Some(v) = expected_metrics.remove(&join_metric_name(feature_barcode_type, old))
-                && let Some(new) = new
-            {
-                expected_metrics.insert(join_metric_name(feature_barcode_type, new), v);
-            }
-        }
-    }
-
-    // This metric was only computed for 3' on master
-    if expected_metrics.get("tso_frac") == Some(&Value::Null) {
-        actual_metrics.remove("tso_frac");
-    }
-
-    // This metric is not always present
-    if !expected_metrics.contains_key("top_read_prefixes") {
-        actual_metrics.remove("top_read_prefixes");
-    }
-
-    // Retain only keys present in actual_metrics
-    expected_metrics.retain(|k, _| actual_metrics.contains_key(k));
-
-    // Filter keys in actual_metrics which are not there in expected_metrics
-    // and equal to "NaN"
-    actual_metrics
-        .retain(|k, v| expected_metrics.contains_key(k) || v != &Value::String("NaN".into()));
-
-    diff_metrics(actual_metrics, expected_metrics);
-    Ok(())
-}
 
 /// Correctness checks for the barcode_correction.csv
 #[expect(dead_code)]
@@ -214,7 +158,7 @@ fn bam_tag_display(tags: &[(String, Option<Aux<'_>>)]) -> Result<String> {
     Ok(result)
 }
 
-fn fold_cigar_operations(cigar_view: bam::record::CigarStringView) -> HashMap<char, u32> {
+fn fold_cigar_operations(cigar_view: CigarStringView) -> HashMap<char, u32> {
     cigar_view
         .iter()
         .map(|c| (c.char(), c.len()))
@@ -247,12 +191,6 @@ fn check_bam_record_correctness(slfe_rec: &Record, master_rec: &Record) -> Resul
     let slfe_display = format!("SLFE TAGS\n{}", bam_tag_display(&slfe_tags)?);
     let master_display = format!("MASTER TAGS\n{}", bam_tag_display(&master_tags)?);
     for (s, m) in zip_eq(slfe_tags, master_tags) {
-        // Master sets inconsistent UMIs for primary and secondary alignments
-        // of a read with a low support UMI. So ignore the UMI correctness check for
-        // secondary alignments.
-        if slfe_rec.is_secondary() && s.0.as_bytes() == cr_bam::bam_tags::PROC_UMI_SEQ_TAG {
-            continue;
-        }
         assert_eq!(
             s,
             m,
@@ -266,14 +204,10 @@ fn check_bam_record_correctness(slfe_rec: &Record, master_rec: &Record) -> Resul
 pub(crate) fn check_bam_file_correctness(actual_bam: &Path, expected_bam: &Path) -> Result<()> {
     check_bam_header_correctness(actual_bam, expected_bam)?;
 
-    let mut slfe_records: Vec<_> = bam::Reader::from_path(actual_bam)?
-        .records()
-        .try_collect()?;
+    let mut slfe_records: Vec<_> = Reader::from_path(actual_bam)?.records().try_collect()?;
     slfe_records.sort_by_key(|x| BamPosSort::sort_key(x).into_owned());
 
-    let mut master_records: Vec<_> = bam::Reader::from_path(expected_bam)?
-        .records()
-        .try_collect()?;
+    let mut master_records: Vec<_> = Reader::from_path(expected_bam)?.records().try_collect()?;
     master_records.sort_by_key(|x| BamPosSort::sort_key(x).into_owned());
 
     for (slfe_rec, master_rec) in slfe_records
@@ -291,16 +225,12 @@ fn check_bam_header_correctness(actual_bam: &Path, expected_bam: &Path) -> Resul
     let tags_to_check = ["@HD", "@SQ", "@RG", "@CO\t10x_bam_to_fastq:R"];
     let pred = |x: &&str| -> bool { tags_to_check.iter().any(|tag| x.starts_with(tag)) };
 
-    let actual_header = String::from_utf8(
-        bam::Reader::from_path(actual_bam)?
-            .header()
-            .as_bytes()
-            .to_vec(),
-    )?;
+    let actual_header =
+        String::from_utf8(Reader::from_path(actual_bam)?.header().as_bytes().to_vec())?;
     let actual_lines: HashSet<_> = actual_header.lines().filter(pred).collect();
 
     let expected_header = String::from_utf8(
-        bam::Reader::from_path(expected_bam)?
+        Reader::from_path(expected_bam)?
             .header()
             .as_bytes()
             .to_vec(),

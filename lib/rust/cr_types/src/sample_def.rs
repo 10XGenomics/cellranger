@@ -1,20 +1,19 @@
-#![expect(missing_docs)]
+//! Find sequencing data.
+
 use crate::rna_read::AdapterTrimmingParameters;
-use crate::{AlignerParam, LibraryType};
+use crate::{AlignerParam, LibraryType, MinimapPreset, SequencingPlatform};
 use anyhow::{Ok, Result, bail, ensure};
-use fastq_set::SSeq;
-use fastq_set::filenames::bcl_processor::SampleIndexSpec;
-use fastq_set::filenames::bcl2fastq::{self, SampleNameSpec};
-use fastq_set::filenames::fastq_dir::{BclProcessorDir, FastqChecker};
-use fastq_set::filenames::{LaneSpec, bcl_processor, sbx};
-use fastq_set::read_pair_iter::FastqSet;
-use fastq_set::sample_index_map::SAMPLE_INDEX_MAP;
+use fastq_set::{
+    BclProcessorDir, FastqChecker, FastqSet, LaneSpec, SAMPLE_INDEX_MAP, SSeq, SampleIndexSpec,
+    SampleNameSpec, bcl_processor, bcl2fastq, ont, pacbio, sbx,
+};
 use itertools::Itertools;
 use martian_derive::{MartianStruct, MartianType};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use universal_io::UniversalPath;
 
+/// Help text for count command when no FASTQs are found.
 pub const COUNT_HELP: &str = r#"No input FASTQs were found for the requested parameters.
 
 If your files came from bcl2fastq or mkfastq:
@@ -27,19 +26,52 @@ Refer to the "Specifying Input FASTQs" page at https://support.10xgenomics.com/ 
 
 "#;
 
-#[allow(non_camel_case_types)]
+/// FASTQ input mode.
+#[expect(non_camel_case_types)]
 #[derive(
     Serialize, Deserialize, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Hash, Debug, MartianType,
 )]
 pub enum FastqMode {
+    /// BCL processor output format.
     BCL_PROCESSOR,
+    /// Illumina bcl2fastq output format.
     ILMN_BCL2FASTQ,
+    /// Oxford Nanopore Technologies format.
     ONT,
+    /// PacBio format.
     PACBIO,
+    /// SBX format.
     SBX,
 }
 
 impl FastqMode {
+    /// Default aligner choice
+    pub fn default_aligner(self) -> AlignerParam {
+        match self {
+            FastqMode::BCL_PROCESSOR | FastqMode::ILMN_BCL2FASTQ => AlignerParam::Star,
+            FastqMode::SBX | FastqMode::ONT | FastqMode::PACBIO => AlignerParam::Minimap2,
+        }
+    }
+
+    /// Default minimap preset choice
+    pub fn default_minimap_preset(self) -> MinimapPreset {
+        match self {
+            FastqMode::BCL_PROCESSOR | FastqMode::ILMN_BCL2FASTQ => MinimapPreset::SpliceSr,
+            FastqMode::SBX | FastqMode::ONT => MinimapPreset::Splice,
+            FastqMode::PACBIO => MinimapPreset::SpliceHq,
+        }
+    }
+
+    /// Return the sequencing platform this FASTQ mode implies.
+    pub fn sequencing_platform(self) -> SequencingPlatform {
+        match self {
+            FastqMode::BCL_PROCESSOR | FastqMode::ILMN_BCL2FASTQ => SequencingPlatform::Illumina,
+            FastqMode::ONT => SequencingPlatform::OxfordNanopore,
+            FastqMode::PACBIO => SequencingPlatform::PacBio,
+            FastqMode::SBX => SequencingPlatform::Sbx,
+        }
+    }
+
     /// Return the adapter trimming parameters required for this mode.
     pub fn adapter_trimming_parameters(
         self,
@@ -49,17 +81,18 @@ impl FastqMode {
             FastqMode::BCL_PROCESSOR | FastqMode::ILMN_BCL2FASTQ => None,
             FastqMode::SBX => Some(AdapterTrimmingParameters {
                 is_directional: true,
-                aligner: aligner.unwrap_or(AlignerParam::Minimap2),
+                aligner: aligner.unwrap_or_else(|| FastqMode::SBX.default_aligner()),
             }),
             FastqMode::ONT | FastqMode::PACBIO => Some(AdapterTrimmingParameters {
                 is_directional: false,
-                aligner: aligner.unwrap_or(AlignerParam::Minimap2),
+                aligner: aligner.unwrap_or_else(|| FastqMode::ONT.default_aligner()),
             }),
         }
     }
 }
 
 /// Pointer to one logical set of sequencing files from a unique (library, gem_group) tuple
+#[expect(missing_docs)]
 #[derive(Serialize, Deserialize, Clone, PartialOrd, PartialEq, Debug, MartianStruct)]
 pub struct SampleDef {
     pub fastq_mode: FastqMode,
@@ -69,25 +102,27 @@ pub struct SampleDef {
     pub r1_length: Option<usize>,
     pub r2_length: Option<usize>,
     // Path to raw sequencing files in any allowed format
-    pub read_path: PathBuf,
+    pub read_path: UniversalPath,
     pub sample_indices: Option<Vec<String>>,
     pub sample_names: Option<Vec<String>>,
     pub subsample_rate: Option<f64>,
     pub fastq_id: Option<String>,
+    /// The sequencing platform the user explicitly declared for this library, if any.
+    /// `None` when the platform is only implied by `fastq_mode`.
+    pub declared_platform: Option<SequencingPlatform>,
 }
 
 impl SampleDef {
     /// Check for missing input sequencing data files.
     pub fn check_input_reads(&self, help_text: &str) -> Result<()> {
-        let read_path = self.read_path.display();
+        let read_path = &self.read_path;
         match self.fastq_mode {
             FastqMode::BCL_PROCESSOR => {
                 let dir = BclProcessorDir::new(&self.read_path)?;
-                if dir.is_empty() {
-                    bail!(
-                        "The directory {read_path} contains no 10X bcl processor compatible fastqs."
-                    );
-                }
+                ensure!(
+                    !dir.is_empty(),
+                    "The directory {read_path} contains no 10X bcl processor compatible fastqs."
+                );
 
                 let lane_spec = self.lane_spec();
 
@@ -110,7 +145,7 @@ impl SampleDef {
                         ensure!(
                             missing_sample_indices.is_empty(),
                             "No input FASTQs were found for the sample indices \
-                                {missing_sample_indices} in the path: {read_path}"
+                             {missing_sample_indices} in the path: {read_path}"
                         );
 
                         if let LaneSpec::Lanes(lanes) = &lane_spec {
@@ -118,11 +153,11 @@ impl SampleDef {
                                 ensure!(
                                     lanes
                                         .iter()
-                                        .any(|lane| dir
-                                            .contains_index_with_lane(sample_index, *lane)),
-                                    "No input FASTQs were found for the sample index {sample_index} \
-                                    and lanes {:?} in the path: {read_path}",
-                                    lanes.iter().sorted().join(",")
+                                        .any(|&lane| dir
+                                            .contains_index_with_lane(sample_index, lane)),
+                                    "No input FASTQs were found for the sample index \
+                                     {sample_index} and lanes {:?} in the path: {read_path}",
+                                    lanes.iter().sorted().format(",")
                                 );
                             }
                         }
@@ -143,36 +178,44 @@ impl SampleDef {
             }
 
             FastqMode::ILMN_BCL2FASTQ => {
-                if matches!(self.sample_names.as_deref(), None | Some([])) {
-                    bail!(
-                        "Expected non empty 'sample_names' entry in sample_def when fastq_mode is ILMN_BCL2FASTQ"
-                    );
-                }
+                ensure!(
+                    !matches!(self.sample_names.as_deref(), None | Some([])),
+                    "Expected non empty 'sample_names' entry in sample_def when fastq_mode is ILMN_BCL2FASTQ"
+                );
                 let samples_found = FastqChecker::bcl2fastq_check_and_infer_sample_names(
                     &self.read_path,
-                    dbg!(&self.parse_sample_names()),
-                    &self.lanes,
+                    self.parse_sample_names().as_deref(),
+                    self.lanes.as_deref(),
                     help_text,
                 )?;
                 match self.sample_name_spec() {
                     SampleNameSpec::Any => {}
                     SampleNameSpec::Names(names) => {
                         let missing = names.difference(&samples_found).join("\n");
-                        if !missing.is_empty() {
-                            bail!(
-                                "The following sample(s) are not found in path {read_path}:\n{missing}"
-                            );
-                        }
+                        ensure!(
+                            missing.is_empty(),
+                            "The following sample(s) are not found in path {read_path}:\n{missing}"
+                        );
                     }
                 }
             }
             FastqMode::SBX => {
-                if sbx::find_fastqs(&self.read_path)?.is_empty() {
-                    bail!("The directory {read_path} contains no FASTQs.");
-                }
+                ensure!(
+                    !sbx::find_fastqs(&self.read_path)?.is_empty(),
+                    "The directory {read_path} contains no FASTQs."
+                );
             }
-            FastqMode::ONT | FastqMode::PACBIO => {
-                todo!()
+            FastqMode::ONT => {
+                ensure!(
+                    !ont::find_bams(&self.read_path)?.is_empty(),
+                    "The directory {read_path} contains no BAMs."
+                );
+            }
+            FastqMode::PACBIO => {
+                ensure!(
+                    !pacbio::find_bams(&self.read_path, self.fastq_id.as_deref())?.is_empty(),
+                    "The directory {read_path} contains no BAMs."
+                );
             }
         }
 
@@ -233,8 +276,8 @@ impl SampleDef {
         }
     }
 
-    // Validates input reads and constructs FASTQ definitions if FASTQ paths are present.
-    // Used in DETECT_CHEMISTRY
+    /// Validate input reads and construct FASTQ definitions if FASTQ paths are present.
+    /// Used in DETECT_CHEMISTRY.
     pub fn per_group_fastq_def(&self) -> Result<Vec<(Option<String>, Vec<FastqSet>)>> {
         self.check_input_reads(COUNT_HELP)?;
         let mut result = Vec::new();
@@ -281,9 +324,9 @@ impl SampleDef {
                         ));
                     } else {
                         panic!(
-                            "Sample index '{index}' is not valid. Must be one of: any, SI-<number>, \
-                     SI-<plate>-<well-coordinate>, 220<part-number>, or \
-                     a nucleotide sequence."
+                            "Sample index '{index}' is not valid. Must be one of: any, \
+                             SI-<number>, SI-<plate>-<well-coordinate>, 220<part-number>, or a \
+                             nucleotide sequence."
                         );
                     }
                 }
@@ -317,7 +360,15 @@ impl SampleDef {
                 // TODO: how should we break these up?
                 result.push((None, sbx::find_fastqs(&self.read_path)?));
             }
-            FastqMode::ONT | FastqMode::PACBIO => todo!(),
+            FastqMode::ONT => {
+                result.push((None, ont::find_bams(&self.read_path)?));
+            }
+            FastqMode::PACBIO => {
+                result.push((
+                    None,
+                    pacbio::find_bams(&self.read_path, self.fastq_id.as_deref())?,
+                ));
+            }
         }
         Ok(result)
     }
@@ -326,11 +377,10 @@ impl SampleDef {
     pub fn find_fastqs(&self) -> Result<Vec<FastqSet>> {
         let fastqs = match self.fastq_mode {
             FastqMode::BCL_PROCESSOR => {
-                if self.sample_indices.is_none() {
-                    bail!(
-                        "Expected 'sample_indices' entry in sample_def when fastq_mode is BCL_PROCESSOR"
-                    );
-                }
+                ensure!(
+                    self.sample_indices.is_some(),
+                    "Expected 'sample_indices' entry in sample_def when fastq_mode is BCL_PROCESSOR"
+                );
 
                 bcl_processor::find_fastqs(
                     &self.read_path,
@@ -344,33 +394,48 @@ impl SampleDef {
                 &self.lane_spec(),
             )?,
             FastqMode::SBX => sbx::find_fastqs(&self.read_path)?,
-            FastqMode::ONT | FastqMode::PACBIO => {
-                todo!()
-            }
+            FastqMode::ONT => ont::find_bams(&self.read_path)?,
+            FastqMode::PACBIO => pacbio::find_bams(&self.read_path, self.fastq_id.as_deref())?,
         };
-        if fastqs.is_empty() {
-            bail!("No input FASTQs were found for the sample def: {self:#?}");
-        }
+        ensure!(
+            !fastqs.is_empty(),
+            "No input FASTQs were found for the sample def: {self:#?}"
+        );
         Ok(fastqs)
     }
 }
 
+/// Builder for constructing SampleDef instances.
 pub struct SampleDefBuilder {
+    /// FASTQ input mode.
     pub fastq_mode: FastqMode,
+    /// GEM group number.
     pub gem_group: Option<u16>,
+    /// Lanes to process.
     pub lanes: Option<Vec<usize>>,
+    /// Library type.
     pub library_type: Option<LibraryType>,
+    /// Read 1 length override.
     pub r1_length: Option<usize>,
+    /// Read 2 length override.
     pub r2_length: Option<usize>,
-    pub read_path: PathBuf,
+    /// Path to raw sequencing files.
+    pub read_path: UniversalPath,
+    /// Sample indices.
     pub sample_indices: Option<Vec<String>>,
+    /// Sample names.
     pub sample_names: Option<Vec<String>>,
+    /// Subsample rate.
     pub subsample_rate: Option<f64>,
+    /// FASTQ ID.
     pub fastq_id: Option<String>,
+    /// Sequencing platform explicitly declared by the user.
+    pub declared_platform: Option<SequencingPlatform>,
 }
 
 impl SampleDefBuilder {
-    pub fn new(fastq_mode: FastqMode, read_path: PathBuf) -> Self {
+    /// Create a new SampleDefBuilder.
+    pub fn new(fastq_mode: FastqMode, read_path: UniversalPath) -> Self {
         Self {
             fastq_mode,
             gem_group: None,
@@ -383,29 +448,41 @@ impl SampleDefBuilder {
             sample_names: None,
             subsample_rate: None,
             fastq_id: None,
+            declared_platform: None,
         }
     }
 
+    /// Set the sequencing platform the user explicitly declared.
+    pub fn declared_platform(mut self, platform: Option<SequencingPlatform>) -> Self {
+        self.declared_platform = platform;
+        self
+    }
+
+    /// Set the lanes.
     pub fn lanes(mut self, lanes: Vec<usize>) -> Self {
         self.lanes = Some(lanes);
         self
     }
 
+    /// Set the library type.
     pub fn library_type(mut self, library_type: LibraryType) -> Self {
         self.library_type = Some(library_type);
         self
     }
 
+    /// Set the R1 length.
     pub fn r1_length(mut self, length: usize) -> Self {
         self.r1_length = Some(length);
         self
     }
 
+    /// Set the R2 length.
     pub fn r2_length(mut self, length: usize) -> Self {
         self.r2_length = Some(length);
         self
     }
 
+    /// Set the sample indices.
     pub fn sample_indices<T: AsRef<str>>(mut self, indices: Vec<T>) -> Self {
         self.sample_indices = Some(
             indices
@@ -416,11 +493,13 @@ impl SampleDefBuilder {
         self
     }
 
+    /// Set the sample names.
     pub fn sample_names<T: AsRef<str>>(mut self, names: Vec<T>) -> Self {
         self.sample_names = Some(names.into_iter().map(|s| s.as_ref().to_string()).collect());
         self
     }
 
+    /// Build the SampleDef.
     pub fn build(self) -> SampleDef {
         match self.fastq_mode {
             FastqMode::BCL_PROCESSOR | FastqMode::ILMN_BCL2FASTQ => SampleDef {
@@ -435,6 +514,7 @@ impl SampleDefBuilder {
                 sample_names: self.sample_names,
                 subsample_rate: self.subsample_rate,
                 fastq_id: self.fastq_id,
+                declared_platform: self.declared_platform,
             },
             FastqMode::ONT | FastqMode::PACBIO | FastqMode::SBX => SampleDef {
                 fastq_mode: self.fastq_mode,
@@ -448,6 +528,7 @@ impl SampleDefBuilder {
                 sample_names: self.sample_names,
                 subsample_rate: self.subsample_rate,
                 fastq_id: self.fastq_id,
+                declared_platform: self.declared_platform,
             },
         }
     }
@@ -555,7 +636,7 @@ mod invalid_bcl2fastq_sample_def {
         sample_names: Vec<&str>,
     ) {
         let mut builder =
-            SampleDefBuilder::new(FastqMode::ILMN_BCL2FASTQ, fastq_path.as_ref().to_path_buf())
+            SampleDefBuilder::new(FastqMode::ILMN_BCL2FASTQ, fastq_path.as_ref().into())
                 .sample_names(sample_names);
         if let Some(lanes) = lanes {
             builder = builder.lanes(lanes);
@@ -628,7 +709,7 @@ mod invalid_bcl_proc_sample_def {
         sample_indices: Option<Vec<&str>>,
     ) {
         let mut builder =
-            SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, fastq_path.as_ref().to_path_buf());
+            SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, fastq_path.as_ref().into());
         if let Some(lanes) = lanes {
             builder = builder.lanes(lanes);
         };

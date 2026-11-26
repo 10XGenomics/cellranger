@@ -1,5 +1,4 @@
 //! This file contains code to process a barcode.
-#![expect(missing_docs)]
 #![expect(clippy::many_single_char_names)]
 
 use crate::barcode_data::BarcodeData;
@@ -29,14 +28,12 @@ use std::iter::zip;
 use std::mem::swap;
 use std::str::FromStr;
 use string_utils::TextUtils;
-use vdj_ann::align::affine_align;
-use vdj_ann::annotate::{
-    Annotation, ContigAnnotation, JunctionSupport, annotate_seq, annotate_seq_core, chain_type,
-    get_cdr3, get_cdr3_using_ann, print_annotations, print_cdr3, print_cdr3_using_ann,
-    print_some_annotations, print_start_codon_positions,
+use vdj_ann::{
+    Annotation, ContigAnnotation, ContigStatus, JunctionSupport, JunctionSupportCore, RefData,
+    affine_align, annotate_seq, annotate_seq_core, chain_type, get_cdr3, get_cdr3_using_ann,
+    print_annotations, print_cdr3, print_cdr3_using_ann, print_some_annotations,
+    print_start_codon_positions,
 };
-use vdj_ann::refx::RefData;
-use vdj_ann::transcript::{ContigStatus, JunctionSupportCore};
 use vdj_types::VdjChain;
 use vector_utils::{
     bin_member, intersection, lower_bound1_3, meet_size, next_diff, position, unique_sort,
@@ -149,7 +146,7 @@ fn pop_bubbles_using_reference(x: &mut Hyper, umi_id: &[i32], refdata: &RefData)
 //
 // 3. Maximum perfect match to any reference sequence must be < 60 bases.
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn analyze_vscore(
     label: &str,
     tig: &DnaString,
@@ -293,7 +290,7 @@ fn analyze_vscore(
 // PRINT CONTIG INFO
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn print_contig_info(
     tigname: &str,
     label: &str,
@@ -349,7 +346,7 @@ fn print_contig_info(
 
     // Report umi and read assignments.
 
-    let cumi_short = cumi.iter().take(10).copied().collect::<Vec<_>>();
+    let cumi_short: Vec<_> = cumi.iter().take(10).copied().collect();
     fwrite!(log, "umis assigned: {:?}", cumi_short);
     if cumi.len() > cumi_short.len() {
         fwrite!(log, " and {} others", cumi.len() - cumi_short.len());
@@ -560,7 +557,9 @@ fn print_contig_info(
 // PROCESS A BARCODE
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
+/// The result of processing the reads for a single barcode into contigs
 pub struct ProcessBarcodeResult {
+    /// The sequences of the good contigs followed by the reject contigs
     pub conx: Vec<DnaString>,
     /// qual score for all contigs
     pub conxq: Vec<Vec<u8>>,
@@ -568,15 +567,18 @@ pub struct ProcessBarcodeResult {
     pub cids: Vec<Vec<i32>>,
     /// umis assigned to each contig
     pub cumi: Vec<Vec<i32>>,
+    /// The junction support for each contig, if any
     pub junction_support: Vec<Option<JunctionSupport>>,
+    /// Whether each contig is a good (productive) contig, in the non-denovo case
     pub productive: Vec<bool>,
+    /// The number of edges in the final assembly graph
     pub nedges: usize,
+    /// Data about each UMI in this barcode
     pub umi_info: Vec<UmiInfo>,
 }
 
-// Note that this trims the reads.
-
-#[allow(clippy::too_many_arguments)]
+/// Assemble the reads for a single barcode into contigs. Note that this trims the reads.
+#[expect(clippy::too_many_arguments)]
 pub fn process_barcode(
     // INPUTS:
     label: &str,
@@ -597,7 +599,7 @@ pub fn process_barcode(
     refdata_full: &RefData,
     rkmers_plus_full_20: &[(Kmer20, i32, i32)],
     refdatax: &RefData,
-    min_contig_length: Option<usize>,
+    min_contig_length: usize,
     // OUTPUTS:
     barcode_data: &mut BarcodeData,
     log: &mut Vec<u8>,
@@ -669,14 +671,14 @@ pub fn process_barcode(
     // Compute primer stats.
     // ◼ The code duplication here for inner/outer is really ugly.
 
-    let rc_outer_primers_bytes = outer_primers
+    let rc_outer_primers_bytes: Vec<_> = outer_primers
         .iter()
         .map(|p| {
             let mut p = p.clone();
             reverse_complement(&mut p);
             p
         })
-        .collect::<Vec<_>>();
+        .collect();
     barcode_data.inner_hit = vec![0; inner_primers.len()];
     barcode_data.inner_hit_good = vec![0; inner_primers.len()];
     barcode_data.outer_hit = vec![0; outer_primers.len()];
@@ -1162,7 +1164,7 @@ pub fn process_barcode(
     uber_strong_paths(&x, umi_id, &mut strong);
     let mut es = Vec::<i32>::new();
     let mut have_v = false;
-    let mut strongx = strong.iter().map(|i| &i.1).collect::<Vec<_>>();
+    let mut strongx = strong.iter().map(|i| &i.1).collect();
     unique_sort(&mut strongx);
     for p in strongx {
         let c = x.cat(p);
@@ -1230,7 +1232,7 @@ pub fn process_barcode(
     let mut us = es
         .iter()
         .flat_map(|&e| x.ids[e as usize].iter().map(|&id| umi_id[id as usize]))
-        .collect::<Vec<_>>();
+        .collect();
     unique_sort(&mut us);
     let mut xucounts2 = Vec::<(i32, i32)>::new();
     let mut id = 0;
@@ -1408,6 +1410,7 @@ pub fn process_barcode(
         con2,
         jsupp,
         cumi,
+        umi_tie_categories,
     } = make_contigs(
         single_end,
         is_gd,
@@ -1596,9 +1599,19 @@ pub fn process_barcode(
         }
     }
 
+    // Update tie category and prior diagnostics in umi_map.
+    // make_contigs returns tie data indexed by UMI index (position in uu), but umi_map is keyed
+    // by UMI sequence string. This loop bridges the two: for each UMI index, look up the
+    // corresponding UmiInfo by sequence and write in the tie data computed by make_contigs.
+    for (u_idx, category) in umi_tie_categories.iter().enumerate() {
+        if let Some(info) = umi_map.get_mut(&uu[u_idx]) {
+            info.tie_category = category.clone();
+        }
+    }
+
     // Generate a sorted umi_info into a vector
     let mut umi_info: Vec<UmiInfo> = umi_map.into_values().collect();
-    umi_info.sort_by(|a, b| a.umi_id.cmp(&b.umi_id));
+    umi_info.sort_by_key(|a| a.umi_id);
 
     Ok(ProcessBarcodeResult {
         conx,

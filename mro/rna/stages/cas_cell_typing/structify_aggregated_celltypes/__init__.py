@@ -23,11 +23,9 @@ stage STRUCTIFY_AGGREGATED_CELLTYPES(
 """
 
 
-def main(args, outs):
-    all_methods = (
-        args.all_cell_types
-        if args.all_cell_types
-        else {} | args.all_cell_annotation_results if args.all_cell_annotation_results else {}
+def main(args, outs):  # noqa: ANN001, ANN201
+    all_methods = args.all_cell_types or (
+        {} | args.all_cell_annotation_results if args.all_cell_annotation_results else {}
     )
 
     library_cell_types = {}

@@ -1,5 +1,5 @@
 //! Module for storing adapter sequences.
-#![deny(missing_docs)]
+
 use crate::WhichEnd;
 use crate::adapter_trimmer::{Adapter, AdapterLoc};
 use martian::{AsMartianPrimaryType, MartianPrimaryType};
@@ -11,12 +11,6 @@ pub const SPACER: &str = "TTTCTTATATGGG";
 
 /// Reverse complement of the Fiveprime TSO sequence.
 pub const SPACER_RC: &str = "CCCATATAAGAAA";
-
-/// Non-poly(dT) reverse primer used in FivePrime chemistries post GEM-RT.
-pub const NON_POLYDT: &str = "AAGCAGTGGTATCAACGCAGAGTAC";
-
-/// Reverse complement of non-poly(dT) reverse primer used in FivePrime chemistries post GEM-RT.
-pub const NON_POLYDT_RC: &str = "GTACTCTGCGTTGATACCACTGCTT";
 
 /// TSO sequence used in Threeprime chemistries.
 pub const RT_PRIMER: &str = "AAGCAGTGGTATCAACGCAGAGTACAT";
@@ -35,6 +29,18 @@ pub const X12_CAPTURE_SEQ: &str = "TTGCTAGGACCG";
 
 /// Reverse complement of the flex capture sequence.
 pub const X12_CAPTURE_SEQ_RC: &str = "CGGTCCTAGCAA";
+
+/// Flex v1 splint adapter that bridges the probe barcode to the RHS probe.
+pub const FLEX_V1_SPLINT_SEQ: &str = "TACGTGCTAACCGCGT";
+
+/// Reverse complement of the Flex v1 splint adapter.
+pub const FLEX_V1_SPLINT_SEQ_RC: &str = "ACGCGGTTAGCACGTA";
+
+/// Reverse complement of the RocheSmart adapter.
+pub const ROCHE_SMART_SEQ: &str = "CAGTGGTATCAACGCAGAGTA";
+
+/// RocheSmart adapter: shared 21-bp core of RT_PRIMER_RC and NON_POLYDT_RC.
+pub const ROCHE_SMART_SEQ_RC: &str = "TACTCTGCGTTGATACCACTG";
 
 /// Full Illumina R1 adapter sequence.
 pub const ILLUMINA_R1_RC: &str = "AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGT";
@@ -116,14 +122,6 @@ pub enum AdapterKind {
     NexteraR2Bp12,
     /// Nextera R2 last 12 bp (reverse complement).
     NexteraR2Bp12Rc,
-    /// Template Switch Oligo (TSO) (forward orientation).
-    RtPrimer,
-    /// Template Switch Oligo (TSO) (reverse complement).
-    RtPrimerRc,
-    /// Non-poly(dT) reverse primer (forward orientation).
-    NonPolydt,
-    /// Non-poly(dT) reverse primer (reverse complement).
-    NonPolydtRc,
     /// Poly(dT) primer (forward orientation).
     PolyT,
     /// Poly(dT) primer (reverse complement).
@@ -136,6 +134,14 @@ pub enum AdapterKind {
     X12Capture,
     /// Flex capture sequence (reverse complement).
     X12CaptureRc,
+    /// Flex v1 splint adapter bridging probe barcode to RHS probe (forward orientation).
+    SplintV1,
+    /// Flex v1 splint adapter bridging probe barcode to RHS probe (reverse complement).
+    SplintV1Rc,
+    /// RocheSmart adapter unifying 3' and 5' GEX terminal adapters (forward orientation).
+    RocheSmart,
+    /// RocheSmart adapter (reverse complement).
+    RocheSmartRc,
     /// 5-bp truncated truseq R2 (forward orientation).
     TruncatedR2,
     /// 5-bp truncated truseq R2 reverse-complement (reverse complement).
@@ -203,16 +209,16 @@ impl AdapterKind {
             AdapterKind::SmallRnaR2Bp12Rc => SMALL_RNA_R2_BP12_RC,
             AdapterKind::NexteraR2Bp12 => NEXTERA_R2_BP12,
             AdapterKind::NexteraR2Bp12Rc => NEXTERA_R2_BP12_RC,
-            AdapterKind::RtPrimer => RT_PRIMER,
-            AdapterKind::RtPrimerRc => RT_PRIMER_RC,
-            AdapterKind::NonPolydt => NON_POLYDT,
-            AdapterKind::NonPolydtRc => NON_POLYDT_RC,
             AdapterKind::PolyT => POLY_T,
             AdapterKind::PolyA => POLY_A,
             AdapterKind::Spacer => SPACER,
             AdapterKind::SpacerRc => SPACER_RC,
             AdapterKind::X12Capture => X12_CAPTURE_SEQ,
             AdapterKind::X12CaptureRc => X12_CAPTURE_SEQ_RC,
+            AdapterKind::SplintV1 => FLEX_V1_SPLINT_SEQ,
+            AdapterKind::SplintV1Rc => FLEX_V1_SPLINT_SEQ_RC,
+            AdapterKind::RocheSmart => ROCHE_SMART_SEQ,
+            AdapterKind::RocheSmartRc => ROCHE_SMART_SEQ_RC,
             AdapterKind::TruncatedR2 => TRUNCATED_R2,
             AdapterKind::TruncatedR2Rc => TRUNCATED_R2_RC,
             AdapterKind::End => "",
@@ -234,16 +240,16 @@ impl AdapterKind {
             AdapterKind::SmallRnaR2Bp12Rc => AdapterKind::SmallRnaR2Bp12,
             AdapterKind::NexteraR2Bp12 => AdapterKind::NexteraR2Bp12Rc,
             AdapterKind::NexteraR2Bp12Rc => AdapterKind::NexteraR2Bp12,
-            AdapterKind::RtPrimer => AdapterKind::RtPrimerRc,
-            AdapterKind::RtPrimerRc => AdapterKind::RtPrimer,
-            AdapterKind::NonPolydt => AdapterKind::NonPolydtRc,
-            AdapterKind::NonPolydtRc => AdapterKind::NonPolydt,
             AdapterKind::PolyT => AdapterKind::PolyA,
             AdapterKind::PolyA => AdapterKind::PolyT,
             AdapterKind::Spacer => AdapterKind::SpacerRc,
             AdapterKind::SpacerRc => AdapterKind::Spacer,
             AdapterKind::X12Capture => AdapterKind::X12CaptureRc,
             AdapterKind::X12CaptureRc => AdapterKind::X12Capture,
+            AdapterKind::SplintV1 => AdapterKind::SplintV1Rc,
+            AdapterKind::SplintV1Rc => AdapterKind::SplintV1,
+            AdapterKind::RocheSmart => AdapterKind::RocheSmartRc,
+            AdapterKind::RocheSmartRc => AdapterKind::RocheSmart,
             AdapterKind::TruncatedR2 => AdapterKind::TruncatedR2Rc,
             AdapterKind::TruncatedR2Rc => AdapterKind::TruncatedR2,
             AdapterKind::End => AdapterKind::End,

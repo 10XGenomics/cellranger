@@ -1,6 +1,6 @@
 //! ReadPair wrapper object for RNA reads from Single Cell 3' and Single Cell 5' / VDJ ibraries.
 //! Provides access to the barcode and allows for dynamic trimming.
-#![expect(missing_docs)]
+
 use crate::chemistry::{
     BarcodeExtraction, BarcodeReadComponent, ChemistryDef, ChemistryName, UmiReadComponent,
 };
@@ -10,18 +10,18 @@ use crate::types::{AlignerParam, LibraryType};
 use anyhow::{Result, ensure};
 use arrayvec::ArrayVec;
 use barcode::{
-    Barcode, BarcodeConstruct, BarcodeSegment, BcQual, BcSegQual, BcSegSeq, BcSeq,
-    SegmentedBarcode, Segments, Whitelist,
+    Barcode, BarcodeConstruct, BarcodeSegment, BcSegQual, BcSegSeq, RawBcQual, RawBcSeq,
+    SegmentedBarcode, Whitelist,
 };
-use fastq_set::ProcessResult;
-use fastq_set::adapter_trimmer::{AdapterTrimmer, ReadAdapterCatalog, intersect_ranges};
-use fastq_set::adapters::X12_CAPTURE_SEQ;
-use fastq_set::long_read_adapter_trimmer::TrimmerConfig;
-use fastq_set::read_pair::{ReadHeader, ReadPair, ReadPart, RpRange, TrimLengths, WhichRead};
-use fastq_set::read_pair_iter::{FastqReadPairIter, FastqSet};
+use fastq_set::{
+    AdapterTrimmer, BamReadMetrics, FastqSet, ILLUMINA_QUAL_OFFSET, ProcessResult,
+    ReadAdapterCatalog, ReadHeader, ReadPair, ReadPairSourceIter, ReadPart, RpRange, TrimLengths,
+    TrimmerConfig, WhichRead, X12_CAPTURE_SEQ, intersect_ranges,
+};
 use itertools::{Itertools, chain, zip_eq};
 use martian_derive::MartianType;
 use metric::TxHashMap;
+use rust_htslib::bam::Record;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::{max, min};
 use std::ops::Range;
@@ -73,15 +73,25 @@ pub struct AdapterTrimmingParameters {
 ///   VDJ R2-only chemistry with non-interleaved reads.
 #[derive(Serialize, Deserialize, Clone, Debug, MartianType)]
 pub struct RnaChunk {
+    /// The adapter trimmer configuration.
     pub adapter_trimmer_config: Option<TrimmerConfig>,
+    /// The GEM group ID.
     pub gem_group: u16,
+    /// The FASTQ file set.
     pub fastqs: FastqSet,
+    /// The read group identifier.
     pub read_group: String,
+    /// The subsampling rate.
     pub subsample_rate: Option<f64>,
+    /// The library type.
     pub library_type: LibraryType,
+    /// The read lengths keyed by read type.
     pub read_lengths: TxHashMap<WhichRead, usize>,
+    /// The chunk ID.
     pub chunk_id: u16,
+    /// The library ID.
     pub library_id: u16,
+    /// The FASTQ ID.
     pub fastq_id: Option<String>,
     /// NOTE: this is only here for downstream use in getting bamtofast headers.
     /// DO NOT use this to load up a chemistry, get it from the defs.
@@ -112,14 +122,18 @@ impl RnaChunk {
     ///
     /// If allowed_bgzf_threads is Some(N), allow using multi-threaded bgzf
     /// decompression with N worker threads.
-    pub fn read_iter(
+    ///
+    /// `bam_metrics` must be `Some` when the chunk's input is a BAM file.
+    /// For FASTQ chunks it is ignored and may be `None`.
+    pub fn read_iter<'metrics>(
         &self,
         header_handling: ReadHeader,
-        allowed_bgzf_threads: Option<usize>,
-    ) -> Result<FastqReadPairIter> {
+        num_reader_threads: Option<usize>,
+        bam_metrics: Option<&'metrics mut BamReadMetrics>,
+    ) -> Result<ReadPairSourceIter<'metrics>> {
         Ok(self
             .fastq_files()?
-            .read_iter(header_handling, allowed_bgzf_threads)?
+            .read_iter(header_handling, num_reader_threads, None, bam_metrics)?
             .subsample_rate(self.subsample_rate.unwrap_or(1.0)))
     }
 
@@ -179,7 +193,7 @@ impl RnaChunk {
         chunk_id: u16,
     ) -> Result<RnaChunk> {
         let gem_group = sample_def.gem_group.unwrap_or(1);
-        let (flowcell, lane) = if fastqs.r1.is_empty() {
+        let (flowcell, lane) = if fastqs.r1.to_string().is_empty() {
             // For testing.
             (String::default(), 0)
         } else {
@@ -229,6 +243,7 @@ impl RnaChunk {
         self.subsample_rate = Some(value);
         self
     }
+
     /// Set the length to hard trim the read1 in the input fastq.
     ///
     /// # Test
@@ -238,6 +253,7 @@ impl RnaChunk {
         self.read_lengths.insert(WhichRead::R1, value);
         self
     }
+
     /// Set the length to hard trim the read2 in the input fastq
     ///
     /// # Test
@@ -248,20 +264,24 @@ impl RnaChunk {
         self
     }
 
+    /// Return the GEM group.
     pub fn gem_group(&self) -> u16 {
         self.gem_group
     }
 
+    /// Return the library type.
     pub fn library_type(&self) -> LibraryType {
         self.library_type
     }
 
+    /// Return the library ID.
     pub fn library_id(&self) -> u16 {
         self.library_id
     }
 
-    pub fn library_info(&self, target_set_name: Option<String>) -> LibraryInfo {
-        LibraryInfo {
+    /// Return the library info for this chunk.
+    pub fn library_info(&self, target_set_name: Option<String>) -> RnaLibraryInfo {
+        RnaLibraryInfo {
             library_id: self.library_id,
             library_type: self.library_type(),
             gem_group: self.gem_group(),
@@ -270,12 +290,17 @@ impl RnaChunk {
     }
 }
 
+/// Information about an RNA library.
 #[derive(Deserialize, Serialize, Debug, PartialOrd, Ord, PartialEq, Eq)]
-pub struct LibraryInfo {
+pub struct RnaLibraryInfo {
+    /// The library ID.
     #[serde(deserialize_with = "deserialize_number_or_parse_string")]
     pub library_id: u16,
+    /// The library type.
     pub library_type: LibraryType,
+    /// The GEM group.
     pub gem_group: u16,
+    /// The target set name.
     #[serde(default)]
     pub target_set_name: Option<String>,
 }
@@ -295,7 +320,7 @@ where
 pub fn make_library_info(
     read_chunks: &[RnaChunk],
     target_set_name: Option<&str>,
-) -> Vec<LibraryInfo> {
+) -> Vec<RnaLibraryInfo> {
     read_chunks
         .iter()
         .unique_by(|chunk| chunk.library_id())
@@ -304,6 +329,7 @@ pub fn make_library_info(
         .collect()
 }
 
+/// RNA read processor for applying chemistry definitions to raw reads.
 pub struct RnaProcessor {
     chunk: RnaChunk,
     chem: ChemistryDef,
@@ -312,6 +338,7 @@ pub struct RnaProcessor {
 }
 
 impl RnaProcessor {
+    /// Create a new processor for the given chunk and chemistry.
     pub fn new(chunk: RnaChunk, chem: ChemistryDef) -> Result<Self> {
         let whitelist = chem.barcode_whitelist()?;
         Ok(RnaProcessor {
@@ -357,16 +384,14 @@ pub fn extract_barcode(
             min_offset,
             max_offset,
         }) => {
-            // Ensure that we are actually dealing with 2 part barcodes
-            // It's more convenient to work with arrays for these two
-            let component_segments = barcode_components.segments().array_vec();
-            let length_segments = barcode_lengths.segments().array_vec();
+            let lengths_product = barcode_lengths.segments()[0]
+                .clone()
+                .cartesian_product(barcode_lengths.segments()[1].clone());
 
             // Bunch of sanity checks
             assert!(max_offset >= min_offset);
-            assert_eq!(component_segments.len(), 2);
-            let which_read = component_segments[0].read_type;
-            assert_eq!(which_read, component_segments[1].read_type);
+            let which_read = barcode_components.segments()[0].read_type;
+            assert_eq!(which_read, barcode_components.segments()[1].read_type);
 
             let read_len = read.len(which_read).unwrap();
 
@@ -378,18 +403,15 @@ pub fn extract_barcode(
                     // For the given bc1 start position (offset), find the possible ranges for bc1 and bc2
                     // that could give us an exact match. To find this, consider all combinations of
                     // the lengths of both bc1 and bc2.
-                    length_segments[0]
-                        .clone()
-                        .cartesian_product(length_segments[1].clone())
-                        .filter_map(move |(len1, len2)| {
-                            // Skip cases where the end of bc2 goes past the end of read
-                            (offset + len1 + len2 <= read_len).then_some(
-                                BarcodeConstruct::SpatialSegmented(Segments::from_iter([
-                                    RpRange::new(which_read, offset, Some(len1)),
-                                    RpRange::new(which_read, offset + len1, Some(len2)),
-                                ])),
-                            )
-                        })
+                    lengths_product.clone().filter_map(move |(len1, len2)| {
+                        // Skip cases where the end of bc2 goes past the end of read
+                        (offset + len1 + len2 <= read_len).then_some(
+                            BarcodeConstruct::SpatialSegmented([
+                                RpRange::new(which_read, offset, Some(len1)),
+                                RpRange::new(which_read, offset + len1, Some(len2)),
+                            ]),
+                        )
+                    })
                 })
                 // Chain the default option. `max_by_key` would pick the last element if there
                 // are several maximums. So we will get the default range if there are no
@@ -600,56 +622,110 @@ impl RnaProcessor {
     }
 }
 
+/// A part of a UMI sequence.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UmiPart {
+    /// The range in the read pair from which this UMI part was extracted.
     pub range: RpRange,
 }
 
+/// An RNA read with extracted barcode, UMI, and other metadata.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct RnaRead {
+    /// The underlying read pair.
     pub read: ReadPair,
+    /// The segmented barcode.
     pub segmented_barcode: SegmentedBarcode,
+    /// The barcode range(s) in the read pair.
     pub bc_range: BarcodeConstruct<RpRange>,
+    /// The UMI sequence.
     pub umi: Umi,
+    /// The UMI parts.
     pub umi_parts: ArrayVec<UmiPart, MAX_UMI_PARTS>,
+    /// The R1 range.
     pub r1_range: RpRange,
+    /// The R2 range, if present.
     pub r2_range: Option<RpRange>,
+    /// The library type.
     pub library_type: LibraryType,
+    /// The chunk ID.
     pub chunk_id: u16,
 }
 
 impl RnaRead {
+    /// Build a minimal single-end gene-expression read for use in tests.
+    ///
+    /// R1 holds `seq` and `qual`, which must be the same length and at least three bases long.
+    /// The gel bead barcode is the first base of R1, marked valid before correction, the UMI
+    /// is the next two bases, and there is no R2. The UMI is valid only if those two bases
+    /// are different.
+    pub fn for_testing(seq: &[u8], qual: &[u8]) -> RnaRead {
+        assert!(seq.len() >= 3 && seq.len() == qual.len());
+        let record = fastq::OwnedRecord {
+            head: b"read".to_vec(),
+            seq: seq.to_vec(),
+            qual: qual.to_vec(),
+            sep: None,
+        };
+        RnaRead {
+            read: ReadPair::new([Some(record), None, None, None], ReadHeader::KeepId),
+            segmented_barcode: SegmentedBarcode::gel_bead_only(
+                0,
+                &seq[..1],
+                barcode::BarcodeSegmentState::ValidBeforeCorrection,
+            ),
+            bc_range: BarcodeConstruct::GelBeadOnly(RpRange::new(WhichRead::R1, 0, Some(1))),
+            umi: Umi::new(&seq[1..3]),
+            umi_parts: ArrayVec::from_iter([UmiPart {
+                range: RpRange::new(WhichRead::R1, 1, Some(2)),
+            }]),
+            r1_range: RpRange::new(WhichRead::R1, 3, Some(seq.len() - 3)),
+            r2_range: None,
+            library_type: LibraryType::GeneExpression,
+            chunk_id: 0,
+        }
+    }
+
+    /// Return the barcode.
     pub fn barcode(&self) -> Barcode {
         self.segmented_barcode.into()
     }
 
+    /// Return whether the barcode is valid.
     pub fn barcode_is_valid(&self) -> bool {
         self.segmented_barcode.is_valid()
     }
 
+    /// Return whether the barcode is spatial.
     pub fn barcode_is_spatial(&self) -> bool {
         self.segmented_barcode.is_spatial()
     }
 
-    pub fn raw_bc_seq(&self) -> BcSeq {
-        let mut seq = BcSeq::new();
+    /// Return the raw barcode sequence.
+    pub fn raw_bc_seq(&self) -> RawBcSeq {
+        let mut seq = RawBcSeq::new();
         for s in self.raw_bc_construct_seq() {
             seq.push_unchecked(s.as_bytes());
         }
         seq
     }
 
-    pub fn raw_bc_qual(&self) -> BcQual {
-        let mut qual = BcQual::new();
+    /// Return the raw barcode quality scores.
+    pub fn raw_bc_qual(&self) -> RawBcQual {
+        let mut qual = RawBcQual::new();
         for q in self.raw_bc_construct_qual() {
             qual.push_unchecked(q.as_bytes());
         }
         qual
     }
+
+    /// Return the raw barcode construct sequence.
     pub fn raw_bc_construct_seq(&self) -> BarcodeConstruct<BcSegSeq> {
         self.bc_range
             .map(|r| BcSegSeq::from_bytes_unchecked(self.read.get_range(r, ReadPart::Seq).unwrap()))
     }
+
+    /// Return the raw barcode construct quality scores.
     pub fn raw_bc_construct_qual(&self) -> BarcodeConstruct<BcSegQual> {
         self.bc_range.map(|r| {
             BcSegQual::from_bytes_unchecked(self.read.get_range(r, ReadPart::Qual).unwrap())
@@ -661,37 +737,57 @@ impl RnaRead {
         matches!(self.bc_range, BarcodeConstruct::GelBeadAndProbe(_))
     }
 
+    /// Return whether this segmented barcode is `SpatialSegmented`.
+    pub fn is_spatial_segmented(&self) -> bool {
+        matches!(self.bc_range, BarcodeConstruct::SpatialSegmented(_))
+    }
+
+    /// Return the UMI sequence.
     pub fn umi(&self) -> Umi {
         self.umi
     }
+
+    /// Return the raw UMI sequence.
     pub fn raw_umi(&self) -> Umi {
         self.raw_umi_seq().into()
     }
+
+    /// Correct the UMI to the given sequence.
     pub fn correct_umi(&mut self, corrected: &[u8]) {
         self.umi = Umi::new(corrected);
     }
+
+    /// Return the barcode range.
     pub fn bc_range(&self) -> BarcodeConstruct<RpRange> {
         self.bc_range
     }
-    pub fn has_two_part_barcode(&self) -> bool {
-        matches!(self.bc_range, BarcodeConstruct::SpatialSegmented(s) if s.is_two_part())
-    }
+
+    /// Return an iterator over the UMI ranges.
     pub fn umi_ranges(&self) -> impl Iterator<Item = RpRange> + '_ {
         self.umi_parts.iter().map(|part| part.range)
     }
+
+    /// Return the R1 range.
     pub fn r1_range(&self) -> RpRange {
         self.r1_range
     }
+
+    /// Return the R2 range.
     pub fn r2_range(&self) -> Option<RpRange> {
         self.r2_range
     }
+
+    /// Return the underlying read pair.
     pub fn readpair(&self) -> &ReadPair {
         &self.read
     }
+
+    /// Return whether R2 exists.
     pub fn r2_exists(&self) -> bool {
         self.r2_range.is_some()
     }
 
+    /// Return whether this read is gene expression.
     pub fn is_gene_expression(&self) -> bool {
         self.library_type == LibraryType::Gex
     }
@@ -897,6 +993,42 @@ impl RnaRead {
         }
         result
     }
+
+    /// Create an unmapped BAM record.
+    /// `qual` is ASCII-encoded PHRED quality scores.
+    fn new_bam_record(qname: &[u8], seq: &[u8], qual: &[u8]) -> Record {
+        let qual: Vec<_> = qual.iter().map(|&x| x - ILLUMINA_QUAL_OFFSET).collect();
+        let mut record = Record::new();
+        record.set(qname, None, seq, &qual);
+        record
+    }
+
+    /// Create an unmapped BAM record from R1.
+    pub fn to_bam_record(&self) -> Record {
+        Self::new_bam_record(
+            self.id().unwrap_or(b"<EMPTY>"),
+            self.r1_seq(),
+            self.r1_qual(),
+        )
+    }
+
+    /// Create unmapped BAM records from R1 and R2.
+    pub fn to_bam_records(&self) -> (Record, Option<Record>) {
+        let mut rec1 = Self::to_bam_record(self);
+        let Some(r2_seq) = self.r2_seq() else {
+            return (rec1, None);
+        };
+
+        rec1.set_paired();
+        rec1.set_mate_unmapped();
+        rec1.set_first_in_template();
+
+        let mut rec2 = Self::new_bam_record(rec1.qname(), r2_seq, self.r2_qual().unwrap());
+        rec2.set_paired();
+        rec2.set_mate_unmapped();
+        rec2.set_last_in_template();
+        (rec1, Some(rec2))
+    }
 }
 
 #[cfg(test)]
@@ -904,13 +1036,11 @@ mod tests {
     use super::*;
     use crate::chemistry::{BarcodeKind, ChemistryName};
     use BarcodeConstruct::GelBeadOnly;
-    use barcode::whitelist::ReqStrand;
-    use barcode::{BarcodeSegmentState, Segments, WhitelistSpec};
+    use barcode::{BarcodeSegmentState, ReqStrand, WhitelistSpec};
     use itertools::assert_equal;
-    use metric::{Histogram, TxHashSet, set};
+    use metric::{TxHashSet, set};
     use proptest::arbitrary::any;
     use proptest::proptest;
-    use serde_json;
     use std::borrow::Cow;
     use std::fs::File;
     use std::path::Path;
@@ -926,9 +1056,9 @@ mod tests {
         chunk: RnaChunk,
         chem: ChemistryDef,
     ) -> Result<impl Iterator<Item = Result<ProcessResult<RnaRead>>>> {
-        use fastq_set::length_trim_iter::trim_read_lengths;
+        use fastq_set::trim_read_lengths;
         let trim = chunk.trim_lengths();
-        let base_iter = chunk.read_iter(ReadHeader::KeepId, None)?;
+        let base_iter = chunk.read_iter(ReadHeader::KeepId, None, None)?;
         let iter: Box<dyn Iterator<Item = Result<ReadPair>>> = if trim.is_noop() {
             Box::new(base_iter)
         } else {
@@ -1059,7 +1189,7 @@ mod tests {
             );
             assert_eq!(
                 rna_read.raw_bc_seq(),
-                BcSeq::from_bytes(expected_bc[i].as_slice())
+                RawBcSeq::from_bytes(expected_bc[i].as_slice())
             );
             assert_eq!(
                 rna_read.raw_bc_construct_qual(),
@@ -1067,7 +1197,7 @@ mod tests {
             );
             assert_eq!(
                 rna_read.raw_bc_qual(),
-                BcQual::from_bytes(expected_bc_qual[i].as_slice())
+                RawBcQual::from_bytes(expected_bc_qual[i].as_slice())
             );
 
             // Check that the UMI data is correct
@@ -1146,7 +1276,7 @@ mod tests {
             );
             assert_eq!(
                 rna_read.raw_bc_seq(),
-                BcSeq::from_bytes(expected_bc[i].as_slice())
+                RawBcSeq::from_bytes(expected_bc[i].as_slice())
             );
             assert_eq!(
                 rna_read.raw_bc_construct_qual(),
@@ -1154,7 +1284,7 @@ mod tests {
             );
             assert_eq!(
                 rna_read.raw_bc_qual(),
-                BcQual::from_bytes(expected_bc_qual[i].as_slice())
+                RawBcQual::from_bytes(expected_bc_qual[i].as_slice())
             );
 
             // Check that the UMI data is correct
@@ -1232,7 +1362,7 @@ mod tests {
             );
             assert_eq!(
                 rna_read.raw_bc_seq(),
-                BcSeq::from_bytes(expected_bc[i].as_slice())
+                RawBcSeq::from_bytes(expected_bc[i].as_slice())
             );
             assert_eq!(
                 rna_read.raw_bc_construct_qual(),
@@ -1240,7 +1370,7 @@ mod tests {
             );
             assert_eq!(
                 rna_read.raw_bc_qual(),
-                BcQual::from_bytes(expected_bc_qual[i].as_slice())
+                RawBcQual::from_bytes(expected_bc_qual[i].as_slice())
             );
 
             // Check that the UMI data is correct
@@ -1319,7 +1449,7 @@ mod tests {
             );
             assert_eq!(
                 rna_read.raw_bc_seq(),
-                BcSeq::from_bytes(expected_bc[i].as_slice())
+                RawBcSeq::from_bytes(expected_bc[i].as_slice())
             );
             assert_eq!(
                 rna_read.raw_bc_construct_qual(),
@@ -1327,7 +1457,7 @@ mod tests {
             );
             assert_eq!(
                 rna_read.raw_bc_qual(),
-                BcQual::from_bytes(expected_bc_qual[i].as_slice())
+                RawBcQual::from_bytes(expected_bc_qual[i].as_slice())
             );
 
             // Check that the UMI data is correct
@@ -1497,8 +1627,8 @@ mod tests {
         // trimmed using cutadapt and saved in `test/rna_read/interleaved_trimmed_2k.fastq` (See `test/rna_read/run_cutadapt.sh`). This
         // test makes sure that the trimming that we produce exactly matches the cutadapt outputs. There are 2000 read pairs in total and 85
         // read pairs are trimmed in total.
-        use fastq_set::adapter_trimmer::{Adapter, ReadAdapterCatalog};
-        use metric::SimpleHistogram;
+        use fastq_set::{Adapter, ReadAdapterCatalog};
+        use metric::TxHasher;
 
         let vdj_adapters: TxHashMap<WhichRead, Vec<Adapter>> =
             serde_json::from_reader(File::open("test/rna_read/vdj_adapters.json").unwrap())
@@ -1517,7 +1647,9 @@ mod tests {
 
         // SCVDJ Chemistry
         {
-            let rp_iter = fastqs.read_iter(ReadHeader::KeepId, None).unwrap();
+            let rp_iter = fastqs
+                .read_iter(ReadHeader::KeepId, None, None, None)
+                .unwrap();
 
             let chemistry = ChemistryDef::named(ChemistryName::VdjPE);
             let chunk = RnaChunk {
@@ -1541,45 +1673,50 @@ mod tests {
             };
 
             let mut n_trimmed = 0;
-            let mut adapter_counts: SimpleHistogram<String> = SimpleHistogram::default();
-            for (rna_read_result, rp_result) in proc_reads(chunk, chemistry).unwrap().zip(rp_iter) {
-                let ProcessResult::Processed(mut rna_read) = rna_read_result.unwrap() else {
-                    unreachable!();
-                };
-                adapter_counts.extend_owned(rna_read.trim_adapters(&ad_catalog).into_keys());
-                let rp = rp_result.unwrap();
-                assert_eq!(
-                    rna_read.r1_seq(),
-                    rp.get(WhichRead::R1, ReadPart::Seq).unwrap()
-                );
-                assert_eq!(
-                    rna_read.r2_seq().unwrap(),
-                    rp.get(WhichRead::R2, ReadPart::Seq).unwrap()
-                );
-                if rna_read.r1_seq().len() != 109 || rna_read.r2_seq().unwrap().len() != 150 {
-                    n_trimmed += 1;
-                }
-            }
-            println!("Trimmed {n_trimmed} sequences");
-            println!("Counts {adapter_counts:#?}");
+            let adapter_counts = proc_reads(chunk, chemistry)
+                .unwrap()
+                .zip(rp_iter)
+                .flat_map(|(rna_read_result, rp_result)| {
+                    let ProcessResult::Processed(mut rna_read) = rna_read_result.unwrap() else {
+                        unreachable!();
+                    };
+                    let adapters = rna_read.trim_adapters(&ad_catalog);
+                    let rp = rp_result.unwrap();
+                    assert_eq!(
+                        rna_read.r1_seq(),
+                        rp.get(WhichRead::R1, ReadPart::Seq).unwrap()
+                    );
+                    assert_eq!(
+                        rna_read.r2_seq().unwrap(),
+                        rp.get(WhichRead::R2, ReadPart::Seq).unwrap()
+                    );
+                    if rna_read.r1_seq().len() != 109 || rna_read.r2_seq().unwrap().len() != 150 {
+                        n_trimmed += 1;
+                    }
+                    adapters.into_keys()
+                })
+                .counts_with_hasher(TxHasher);
+            println!("Trimmed {n_trimmed} sequences\nCounts {adapter_counts:#?}");
 
             // The counts returned by cutadapt does not completely agree with this, because they count things
             // differently when multiple adapters are found for a read.
-            assert_eq!(adapter_counts.get("R2_rc"), 27);
-            assert_eq!(adapter_counts.get("P7_rc"), 8);
-            assert_eq!(adapter_counts.get("polyA"), 8);
-            assert_eq!(adapter_counts.get("rt_primer_rc"), 2);
-            assert_eq!(adapter_counts.get("spacer"), 0);
-            assert_eq!(adapter_counts.get("spacer_rc"), 66);
-            assert_eq!(adapter_counts.get("R1_rc"), 29);
-            assert_eq!(adapter_counts.get("P5_rc"), 14);
-            assert_eq!(adapter_counts.get("polyT"), 4);
-            assert_eq!(adapter_counts.get("rt_primer"), 1);
+            assert_eq!(adapter_counts["P5_rc"], 14);
+            assert_eq!(adapter_counts["P7_rc"], 8);
+            assert_eq!(adapter_counts["polyA"], 8);
+            assert_eq!(adapter_counts["polyT"], 4);
+            assert_eq!(adapter_counts["R1_rc"], 29);
+            assert_eq!(adapter_counts["R2_rc"], 27);
+            assert_eq!(adapter_counts["rt_primer_rc"], 2);
+            assert_eq!(adapter_counts["rt_primer"], 1);
+            assert_eq!(adapter_counts["spacer_rc"], 66);
+            assert_eq!(adapter_counts.get("spacer"), None);
         }
 
         // SC-VDJ R2 chemistry
         {
-            let rp_iter = fastqs.read_iter(ReadHeader::KeepId, None).unwrap();
+            let rp_iter = fastqs
+                .read_iter(ReadHeader::KeepId, None, None, None)
+                .unwrap();
 
             let chemistry = ChemistryDef::named(ChemistryName::VdjR2);
             let chunk = RnaChunk {
@@ -1620,7 +1757,7 @@ mod tests {
     #[test]
     fn test_library_info() {
         assert_eq!(
-            serde_json::to_string(&LibraryInfo {
+            serde_json::to_string(&RnaLibraryInfo {
                 library_id: 0,
                 library_type: LibraryType::Antibody,
                 gem_group: 1,
@@ -1687,7 +1824,7 @@ mod tests {
 
     #[test]
     fn test_library_info_deserialize() {
-        let library_info: LibraryInfo = serde_json::from_str(
+        let library_info: RnaLibraryInfo = serde_json::from_str(
             r#"{"gem_group": 1, "library_id": "0", "library_type": "Gene Expression"}"#,
         )
         .unwrap();
@@ -1803,28 +1940,27 @@ mod tests {
         };
         let read = make_read(&format!("{prefix}{bc1_fill}{bc2_fill}TTCAGGT"));
 
-        let whitelist = make_seqs_into_whitelists(BarcodeConstruct::SpatialSegmented(
-            [bc1.as_str(), bc2.as_str()].into_iter().collect(),
-        ));
+        let whitelist = make_seqs_into_whitelists(BarcodeConstruct::SpatialSegmented([
+            bc1.as_str(),
+            bc2.as_str(),
+        ]));
 
-        let components = BarcodeConstruct::SpatialSegmented(Segments {
-            segment1: BarcodeReadComponent {
+        let components = BarcodeConstruct::SpatialSegmented([
+            BarcodeReadComponent {
                 read_type: WhichRead::R1,
                 kind: BarcodeKind::SpotSegment,
                 offset: 9,
-                length: 19,
+                length: 18,
                 whitelist: dummy_whitelist_spec(),
             },
-            segment2: BarcodeReadComponent {
+            BarcodeReadComponent {
                 read_type: WhichRead::R1,
                 kind: BarcodeKind::SpotSegment,
                 offset: 28,
                 length: 18,
                 whitelist: dummy_whitelist_spec(),
             },
-            segment3: None,
-            segment4: None,
-        });
+        ]);
         let (bc_range, barcode) = extract_barcode(
             &read,
             components.as_ref(),
@@ -1844,7 +1980,7 @@ mod tests {
             (true, true) => {
                 assert_eq!(
                     barcode.segments(),
-                    BarcodeConstruct::SpatialSegmented(Segments::from_iter([
+                    BarcodeConstruct::SpatialSegmented([
                         BarcodeSegment::with_sequence(
                             bc1.as_bytes(),
                             BarcodeSegmentState::ValidBeforeCorrection
@@ -1853,21 +1989,15 @@ mod tests {
                             bc2.as_bytes(),
                             BarcodeSegmentState::ValidBeforeCorrection
                         )
-                    ]))
+                    ])
                 );
 
                 assert_eq!(
                     bc_range,
-                    BarcodeConstruct::SpatialSegmented(Segments {
-                        segment1: RpRange::new(WhichRead::R1, prefix.len(), Some(bc1.len())),
-                        segment2: RpRange::new(
-                            WhichRead::R1,
-                            prefix.len() + bc1.len(),
-                            Some(bc2.len())
-                        ),
-                        segment3: None,
-                        segment4: None
-                    })
+                    BarcodeConstruct::SpatialSegmented([
+                        RpRange::new(WhichRead::R1, prefix.len(), Some(bc1.len())),
+                        RpRange::new(WhichRead::R1, prefix.len() + bc1.len(), Some(bc2.len())),
+                    ])
                 );
             }
             (false, false) => {
@@ -1882,35 +2012,35 @@ mod tests {
             }
             (true, false) => {
                 assert_eq!(
-                    bc_range.segments().segment1,
+                    bc_range.segments()[0],
                     RpRange::new(WhichRead::R1, prefix.len(), Some(bc1.len()))
                 );
                 assert_eq!(
-                    barcode.segments().segments().segment1,
+                    barcode.segments().segments()[0],
                     BarcodeSegment::with_sequence(
                         bc1.as_bytes(),
                         BarcodeSegmentState::ValidBeforeCorrection
                     ),
                 );
                 assert_eq!(
-                    barcode.segments().segments().segment2.state,
+                    barcode.segments().segments()[1].state,
                     BarcodeSegmentState::Invalid,
                 );
             }
             (false, true) => {
                 assert_eq!(
-                    bc_range.segments().segment2,
+                    bc_range.segments()[1],
                     RpRange::new(WhichRead::R1, prefix.len() + bc1.len(), Some(bc2.len()))
                 );
                 assert_eq!(
-                    barcode.segments().segments().segment2,
+                    barcode.segments().segments()[1],
                     BarcodeSegment::with_sequence(
                         bc2.as_bytes(),
                         BarcodeSegmentState::ValidBeforeCorrection
                     ),
                 );
                 assert_eq!(
-                    barcode.segments().segments().segment1.state,
+                    barcode.segments().segments()[0].state,
                     BarcodeSegmentState::Invalid,
                 );
             }
@@ -1921,18 +2051,12 @@ mod tests {
         #[test]
         fn prop_test_join_barcode_extraction(
             umi in "[ACGT]{8, 11}",
-            bc1 in "[ACGT]{15, 16}",
-            bc2 in "[ACGT]{15, 16}",
+            bc1 in "[ACGT]{14, 16}GG",
+            bc2 in "[ACGT]{14, 16}GG",
             use_bc1 in any::<bool>(),
             use_bc2 in any::<bool>(),
         ) {
-            test_barcode_extraction_joint(
-                umi,
-                format!("{bc1}GGG"),
-                format!("{bc2}GGG"),
-                use_bc1,
-                use_bc2,
-            );
+            test_barcode_extraction_joint(umi, bc1, bc2, use_bc1, use_bc2);
         }
     }
 }

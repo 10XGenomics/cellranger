@@ -21,9 +21,10 @@ from cellranger.cell_typing.common_cell_typing import (
 
 __MRO__ = """
 stage GET_CELL_TYPES_BARCHART(
-    in  csv  cell_types,
-    out json cell_type_interactive_bar_chart,
-    src py   "stages/cas_cell_typing/get_cell_types_barchart",
+    in  csv    cell_types,
+    in  string model_used,
+    out json   cell_type_interactive_bar_chart,
+    src py     "stages/cas_cell_typing/get_cell_types_barchart",
 ) using (
     volatile = strict,
 )
@@ -62,7 +63,7 @@ cell_typing_csv_schema = {
 }
 
 
-def main(args, outs):  # pylint: disable=too-many-locals
+def main(args, outs):  # pylint: disable=too-many-locals  # noqa: ANN001, ANN201
     if not args.cell_types:
         martian.clear(outs)
         return
@@ -292,9 +293,7 @@ def main(args, outs):  # pylint: disable=too-many-locals
             "frac_barcodes_in_subtype:O",
             format="0.02%",
         ),
-    ).properties(
-        width=RIGHT_CHART_FRAC_BCS_WIDTH
-    )
+    ).properties(width=RIGHT_CHART_FRAC_BCS_WIDTH)
     text = alt.vconcat(
         heading,
         alt.hconcat(cell_type_name, num_subtype_bcs, spacing=10).resolve_axis(x="independent"),

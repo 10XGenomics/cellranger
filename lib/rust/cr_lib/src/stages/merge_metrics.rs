@@ -1,6 +1,5 @@
 //! Martian stage MERGE_METRICS
 //! Merge metrics JSON files.
-#![deny(missing_docs)]
 
 use anyhow::Result;
 use cr_types::MetricsFile;
@@ -13,6 +12,8 @@ use serde::{Deserialize, Serialize};
 /// The Martian stage inputs.
 #[derive(Clone, Deserialize, MartianStruct)]
 pub struct MergeMetricsStageInputs {
+    /// Metrics JSON files, including a `tps.json` target-panel summary.
+    #[mro_type = "file[]"]
     pub summaries: Vec<Option<MetricsFile>>,
 }
 
@@ -26,7 +27,7 @@ pub struct MergeMetricsStageOutputs {
 pub struct MergeMetrics;
 
 /// Combine the summary.json files of the MatrixComputer substages.
-#[make_mro(volatile = strict)]
+#[make_mro(vmem_gb = 32, volatile = strict)]
 impl MartianMain for MergeMetrics {
     type StageInputs = MergeMetricsStageInputs;
     type StageOutputs = MergeMetricsStageOutputs;

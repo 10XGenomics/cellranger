@@ -1,5 +1,4 @@
 // Specify inner primers.
-#![expect(missing_docs)]
 //
 // Usage: inner_primers( species, class )
 //        - where species is either "human" or "mouse"
@@ -24,9 +23,11 @@
 
 use crate::constants::PRIMER_EXT_LEN;
 use crate::reverse_complement;
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 use vector_utils::{contains_at, unique_sort};
 
+/// Return the inner enrichment primers for the given species ("human" or "mouse") and
+/// receptor class ("tcr" or "bcr")
 pub fn inner_primers(species: &str, class: &str) -> Vec<Vec<u8>> {
     match (species, class) {
         ("human", "tcr") => {
@@ -74,6 +75,8 @@ pub fn inner_primers(species: &str, class: &str) -> Vec<Vec<u8>> {
     }
 }
 
+/// Return the outer enrichment primers for the given species ("human" or "mouse") and
+/// receptor class ("tcr" or "bcr")
 pub fn outer_primers(species: &str, class: &str) -> Vec<Vec<u8>> {
     match (species, class) {
         ("human", "tcr") => {
@@ -121,10 +124,9 @@ pub fn outer_primers(species: &str, class: &str) -> Vec<Vec<u8>> {
     }
 }
 
-// For each enrichment primer, find each 40-mer on a constant region that ends with
-// the reverse complement of the given primer.  You can call this on the inner or
-// outer enrichment primers.  The 40-mers are represented as Vec<u8>s.
-
+/// For each enrichment primer, find each 40-mer on a constant region that ends with
+/// the reverse complement of the given primer.  You can call this on the inner or
+/// outer enrichment primers.  The 40-mers are represented as Vec<u8>s.
 pub fn get_primer_exts(list_of_primers: &[Vec<u8>], refdata: &RefData) -> Vec<Vec<Vec<u8>>> {
     let mut exts = Vec::<Vec<Vec<u8>>>::with_capacity(list_of_primers.len());
     for primer in list_of_primers {

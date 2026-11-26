@@ -1,4 +1,5 @@
-#![expect(missing_docs)]
+//! BAM record utilities.
+
 use crate::bam_tags::{
     EXTRA_FLAGS_TAG, ExtraFlags, FEATURE_IDS_TAG, PROC_BC_SEQ_TAG, PROC_UMI_SEQ_TAG,
     RAW_BARCODE_SEQ_TAG, RAW_UMI_SEQ_TAG, SPATIAL_BC_TAG,
@@ -6,7 +7,8 @@ use crate::bam_tags::{
 use crate::constants::{ALN_BC_DISK_CHUNK_SZ, ALN_BC_GIB};
 use barcode::{Barcode, BarcodeContent};
 use metric::TxHasher;
-use rust_htslib::bam::record::{Aux, Cigar, Record};
+use rust_htslib::bam::Read;
+use rust_htslib::bam::record::{Aux, Record};
 use serde::{Deserialize, Serialize};
 use shardio::{ShardReader, SortKey};
 use std::borrow::Cow;
@@ -17,33 +19,13 @@ use umi::UmiSeq;
 
 /* BAM */
 
-pub fn set_primary(record: &mut Record) {
-    // NOTE: rust_htslib doesn't have a method for marking an alignment as primary :/
-    if record.is_secondary() {
-        record.inner_mut().core.flag -= 256u16;
-    }
-}
-
-pub fn alen(read: &Record) -> i64 {
-    // NOTE: end_pos in rust_htslib was recently fixed to account for deletions, we could update to that instead
-    let mut alen = 0;
-
-    for c in &read.cigar() {
-        match *c {
-            Cigar::Match(l)
-            | Cigar::Del(l)
-            | Cigar::RefSkip(l)
-            | Cigar::Equal(l)
-            | Cigar::Diff(l) => alen += l as i64,
-            _ => (),
-        }
-    }
-    alen
-}
-
+/// Extension trait for BAM auxiliary data.
 pub trait AuxExt {
+    /// Get the value as an integer.
     fn integer(&self) -> i32;
+    /// Get the value as a string.
     fn str(&self) -> &str;
+    /// Get the value as bytes.
     fn str_bytes(&self) -> &[u8] {
         self.str().as_bytes()
     }
@@ -53,9 +35,9 @@ impl AuxExt for Aux<'_> {
     fn integer(&self) -> i32 {
         // From the spec: <https://samtools.github.io/hts-specs/SAMv1.pdf>
         // While all single (i.e., non-array) integer types are stored in SAM
-        // as ‘i’, in BAM any of ‘cCsSiI’ may be used together with the
+        // as 'i', in BAM any of 'cCsSiI' may be used together with the
         // correspondingly-sized binary integer value, chosen according to
-        // the field value’s magnitude
+        // the field value's magnitude
         //
         // So the type we set need not be equal to the type we read :/
         match self {
@@ -76,15 +58,23 @@ impl AuxExt for Aux<'_> {
     }
 }
 
+/// Extension trait for Cell Ranger BAM record operations.
 pub trait CrRecord {
+    /// Get the raw barcode content.
     fn raw_barcode(&self) -> Option<BarcodeContent>;
+    /// Get the processed barcode.
     fn processed_barcode(&self, is_visium_hd: bool) -> Option<Barcode>;
 
+    /// Get the raw UMI sequence.
     fn raw_umi(&self) -> Option<UmiSeq>;
+    /// Get the processed UMI sequence.
     fn processed_umi(&self) -> Option<UmiSeq>;
+    /// Check if this record represents a UMI count.
     fn is_umi_count(&self) -> bool;
 
+    /// Get the Cell Ranger extra flags.
     fn cr_extra_flags(&self) -> ExtraFlags;
+    /// Check if this record is a duplicate candidate.
     fn is_dup_candidate(&self) -> bool;
 }
 
@@ -202,4 +192,23 @@ pub fn estimate_memory_for_range_gib(
     // shard iter + 1KB record
     let n_blocks = (reader.est_len_range(range) as f64 / ALN_BC_DISK_CHUNK_SZ as f64).ceil();
     (reader.shard_iter_size() + 1_024) as f64 * n_blocks / ALN_BC_GIB
+}
+
+/// Extension trait for `rust_htslib::bam::Reader`.
+pub trait BamReaderExt {
+    /// Return an iterator over the records of this reader, which it owns.
+    /// Unlike `Reader::records`, the iterator does not borrow the reader.
+    fn into_records(self) -> impl Iterator<Item = rust_htslib::errors::Result<Record>>;
+}
+
+impl BamReaderExt for rust_htslib::bam::Reader {
+    fn into_records(mut self) -> impl Iterator<Item = rust_htslib::errors::Result<Record>> {
+        std::iter::from_fn(move || {
+            let mut record = Record::new();
+            match self.read(&mut record)? {
+                Ok(()) => Some(Ok(record)),
+                Err(err) => Some(Err(err)),
+            }
+        })
+    }
 }

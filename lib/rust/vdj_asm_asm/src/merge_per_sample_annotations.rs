@@ -1,92 +1,83 @@
-//! MergePerSampleAnnotations stage code
-#![expect(missing_docs)]
+//! Martian stage MERGE_PER_SAMPLE_ANNOTATIONS
+
 use anyhow::Result;
-use cr_h5::count_matrix::BarcodeWithGemGroup;
+use barcode::BarcodeId;
 use cr_lib::map_multiplexing_seq_to_id;
-use cr_types::chemistry::ChemistryDef;
-use cr_types::{BarcodeMultiplexingType, ReadLevel};
-use hdf5::types::FixedAscii;
-use itertools::Itertools;
-use martian::prelude::*;
+use cr_types::{BarcodeMultiplexingType, ChemistryDef};
+use itertools::{Itertools, chain};
+use martian::{MartianMain, MartianRover};
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::{FileTypeRead, FileTypeWrite, LazyFileTypeIO, LazyWrite};
-use metric::TxHashMap;
+use metric::{TxHashMap, TxHashSet, TxHasher};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use vdj_ann::annotate::ContigAnnotation;
-#[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+use vdj_ann::ContigAnnotation;
+
+#[derive(Deserialize, MartianStruct)]
 pub struct MergePerSampleAnnotationsStageInputs {
-    pub per_sample_annotations: HashMap<String, JsonFile<Vec<ContigAnnotation>>>,
+    pub per_sample_annotations: TxHashMap<String, JsonFile<Vec<ContigAnnotation>>>,
     pub asm_contig_annotations: JsonFile<Vec<ContigAnnotation>>,
     pub multiplexing_method: Option<BarcodeMultiplexingType>,
-    pub gex_cells_per_tag: Option<JsonFile<TxHashMap<String, HashSet<String>>>>,
+    pub gex_cells_per_tag: Option<JsonFile<TxHashMap<String, TxHashSet<String>>>>,
     pub vdj_chemistry_def: ChemistryDef,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+#[derive(Serialize, Deserialize, MartianStruct)]
 pub struct MergePerSampleAnnotationsStageOutputs {
     pub contig_annotations: JsonFile<Vec<ContigAnnotation>>,
-    pub vdj_cells_per_tag_json: Option<JsonFile<HashMap<String, usize>>>,
+    pub vdj_cells_per_tag_json: Option<JsonFile<TxHashMap<String, usize>>>,
 }
 
+/// Martian stage MERGE_PER_SAMPLE_ANNOTATIONS
 pub struct MergePerSampleAnnotations;
 
-fn get_vdj_cells_per_tag_cell_level_multiplexing(
-    gex_cells_per_tag: Option<JsonFile<TxHashMap<String, HashSet<String>>>>,
-    cell_bcs: &HashSet<String>,
-) -> HashMap<String, usize> {
-    gex_cells_per_tag
-        .unwrap()
-        .read()
-        .unwrap()
+fn get_vdj_cells_per_tag_cell_multiplexing(
+    gex_cells_per_tag: JsonFile<TxHashMap<String, TxHashSet<String>>>,
+    cell_bcs: &TxHashSet<String>,
+) -> Result<TxHashMap<String, usize>> {
+    Ok(gex_cells_per_tag
+        .read()?
         .into_iter()
         .map(|(tag_id, gex_cells_set)| {
             (tag_id.clone(), gex_cells_set.intersection(cell_bcs).count())
         })
-        .collect()
+        .collect())
 }
 
-fn get_vdj_cells_per_tag_overhang_multiplexing(
+fn get_vdj_cells_per_tag_read_multiplexing(
     vdj_chemistry_def: ChemistryDef,
-    cell_bcs: &HashSet<String>,
-) -> HashMap<String, usize> {
-    let overhang_barcodes = vdj_chemistry_def.overhang_read_barcode().unwrap();
+    cell_bcs: &TxHashSet<String>,
+) -> Result<TxHashMap<String, usize>> {
+    let sample_barcode_range = vdj_chemistry_def.sample_barcode_range();
+    let sample_barcode_seq_to_id = vdj_chemistry_def
+        .sample_barcode()
+        .unwrap()
+        .build_seq_to_id_map()?;
 
-    let overhang_offset = overhang_barcodes.offset();
-    let overhang_length = overhang_barcodes.length();
-    let overhang_range = overhang_offset..(overhang_offset + overhang_length);
+    // Handle sample barcode IDs with no barcodes.
+    let cells_per_sample_barcode_id_zeros: TxHashMap<BarcodeId, usize> =
+        sample_barcode_seq_to_id.values().map(|&x| (x, 0)).collect();
 
-    // this contains a path to a text file with information about the overhang sequence to overhang ID map.
-    let whitelist_sources = overhang_barcodes.whitelist().as_source().unwrap();
-
-    let overhang_seq_to_id: TxHashMap<_, _> = whitelist_sources.as_translation_seq_to_id().unwrap();
-
-    // Do this initialization. that way even if no barcodes are assigned to a particular overhang, we will still populate it in the table.
-    let vdj_cells_per_tag_initial: HashMap<String, usize> = overhang_seq_to_id
-        .values()
-        .map(|v| (v.to_string().clone(), 0))
-        .collect();
-
-    cell_bcs
+    let cells_per_sample_barcode_id_counts: TxHashMap<BarcodeId, usize> = cell_bcs
         .iter()
         .map(|barcode| {
-            map_multiplexing_seq_to_id(
-                &BarcodeWithGemGroup::from(FixedAscii::from_ascii(barcode.as_bytes()).unwrap()),
-                &overhang_seq_to_id,
-                &overhang_range,
-            )
+            map_multiplexing_seq_to_id(barcode, &sample_barcode_seq_to_id, &sample_barcode_range)
         })
-        .fold(vdj_cells_per_tag_initial, |mut acc, overhang_id| {
-            *acc.entry(overhang_id.to_string()).or_insert(0) += 1;
-            acc
-        })
+        .counts_with_hasher(TxHasher);
+
+    Ok(chain(
+        cells_per_sample_barcode_id_zeros,
+        cells_per_sample_barcode_id_counts,
+    )
+    .map(|(id, count)| (id.to_string(), count))
+    .collect())
 }
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for MergePerSampleAnnotations {
     type StageInputs = MergePerSampleAnnotationsStageInputs;
     type StageOutputs = MergePerSampleAnnotationsStageOutputs;
+
     fn main(&self, args: Self::StageInputs, rover: MartianRover) -> Result<Self::StageOutputs> {
         // In case of CMO & HASHTAG multiplexing sample-level assignments can only be made for cell bcs
         let only_cell_bcs_in_samples = matches!(
@@ -97,17 +88,15 @@ impl MartianMain for MergePerSampleAnnotations {
         let contig_annotations: JsonFile<Vec<ContigAnnotation>> =
             rover.make_path("contig_annotations");
         let mut ann_writer = contig_annotations.lazy_writer()?;
-        let mut cell_bcs: HashSet<String> = HashSet::new();
+        let mut cell_bcs: TxHashSet<String> = TxHashSet::default();
         for (sample, annot) in args
             .per_sample_annotations
             .into_iter()
-            .sorted_by_key(|(sample_id, _)| sample_id.clone())
+            .sorted_by(|(a, _), (b, _)| a.cmp(b))
         {
             let contig_reader = annot.lazy_reader()?;
             for ann in contig_reader {
                 let mut ann: ContigAnnotation = ann?;
-                // ann.clonotype = None;
-                // ann.info = Default::default();
                 ann.sample = Some(sample.clone());
                 ann_writer.write_item(&ann)?;
                 if ann.is_cell {
@@ -117,37 +106,28 @@ impl MartianMain for MergePerSampleAnnotations {
         }
 
         let vdj_cells_per_tag = if let Some(multiplexing_method) = args.multiplexing_method {
-            match multiplexing_method {
-                BarcodeMultiplexingType::CellLevel(_) => {
-                    Some(get_vdj_cells_per_tag_cell_level_multiplexing(
-                        args.gex_cells_per_tag,
-                        &cell_bcs,
-                    ))
+            Some(match multiplexing_method {
+                BarcodeMultiplexingType::CellLevel(_) => get_vdj_cells_per_tag_cell_multiplexing(
+                    args.gex_cells_per_tag.unwrap(),
+                    &cell_bcs,
+                )?,
+                BarcodeMultiplexingType::ReadLevel(_) => {
+                    get_vdj_cells_per_tag_read_multiplexing(args.vdj_chemistry_def, &cell_bcs)?
                 }
-                BarcodeMultiplexingType::ReadLevel(ReadLevel::OH) => Some(
-                    get_vdj_cells_per_tag_overhang_multiplexing(args.vdj_chemistry_def, &cell_bcs),
-                ),
-                BarcodeMultiplexingType::ReadLevel(ReadLevel::RTL) => {
-                    panic!("Unsupported vdj multiplexing method!")
-                }
-                BarcodeMultiplexingType::ReadLevel(ReadLevel::CMX) => {
-                    panic!("Unsupported vdj multiplexing method!")
-                }
-            }
+            })
         } else {
             None
         };
 
-        let vdj_cells_per_tag_json: Option<JsonFile<HashMap<String, usize>>> =
-            if let Some(vdj_cells_per_tag) = vdj_cells_per_tag {
-                Some(
-                    rover
-                        .make_path::<JsonFile<HashMap<String, usize>>>("vdj_cells_per_tag")
-                        .with_content(&vdj_cells_per_tag)?,
-                )
-            } else {
-                None
-            };
+        let vdj_cells_per_tag_json = if let Some(vdj_cells_per_tag) = vdj_cells_per_tag {
+            Some(
+                rover
+                    .make_path::<JsonFile<TxHashMap<String, usize>>>("vdj_cells_per_tag")
+                    .with_content(&vdj_cells_per_tag)?,
+            )
+        } else {
+            None
+        };
 
         // Add non-cell bcs
         if only_cell_bcs_in_samples {

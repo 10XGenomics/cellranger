@@ -1,14 +1,13 @@
 //! Crate for dealing with UMI related types and functionalities.
 #![deny(missing_docs)]
 
-use fastq_set::squality::SQualityGen;
-use fastq_set::sseq::{HammingIterOpt, SSeqGen, SSeqOneHammingIter};
+use fastq_set::{HammingIterOpt, SQualityGen, SSeqGen, SSeqOneHammingIter};
 use serde::{Deserialize, Serialize};
 use std::fmt::{Display, Formatter};
 
 mod info;
 
-pub use info::UmiInfo;
+pub use self::info::UmiInfo;
 
 /// The maximum length of a UMI.
 pub const MAX_UMI_LENGTH: usize = 16;
@@ -64,11 +63,16 @@ impl Umi {
         self.sequence
     }
 
-    /// Return true if the UMI is valid.
+    /// Return true if the provided UMI sequence is valid.
     ///
-    /// The qual scores are required to determine this.
-    pub fn is_valid(self, qual: &UmiQual) -> bool {
-        is_valid(&self.sequence, qual)
+    /// A valid UMI has no Ns and is not a homopolymer.
+    pub fn is_valid_seq(seq: &UmiSeq) -> bool {
+        !seq.has_n() && !seq.is_homopolymer()
+    }
+
+    /// Return true if the UMI is valid.
+    pub fn is_valid(&self) -> bool {
+        Self::is_valid_seq(&self.sequence)
     }
 
     /// Create an iterator over UMIs one Hamming distance away from this one.
@@ -77,19 +81,6 @@ impl Umi {
             inner: self.sequence.one_hamming_iter(opt),
         }
     }
-}
-
-/// Return true if the provided sequence and qual are a valid UMI.
-///
-/// A valid UMI has no Ns, is not a homopolymer, and has no bases with a qual
-/// score less than a minimum threshold.
-pub fn is_valid(seq: &UmiSeq, qual: &UmiQual) -> bool {
-    let has_n = seq.has_n();
-    let is_homopolymer = seq.is_homopolymer();
-
-    const UMI_MIN_QV: u8 = 10;
-    let low_min_qual = qual.min_qual() < UMI_MIN_QV;
-    !(has_n || is_homopolymer || low_min_qual)
 }
 
 /// An iterator over UMIs one Hamming distance away from a given UMI.
@@ -139,10 +130,9 @@ impl UmiType {
         match value {
             0 => UmiType::NonTxomic,
             1 => UmiType::Txomic,
-            v => unimplemented!(
-                "Invalid value {} encountered while parsing the molecule
-info. Valid values are 0 for non-transcriptomic and 1 for transcriptomic UMIs.",
-                v
+            x => unimplemented!(
+                "Invalid value {x} encountered while parsing the molecule info. \
+                 Valid values are 0 for non-transcriptomic and 1 for transcriptomic UMIs."
             ),
         }
     }

@@ -1,4 +1,4 @@
-@import '../../shared/websummary/styles/styles.scss';
+@use '../../shared/websummary/styles/styles.scss' as *;
 
 .page-layout {
   background-color: rgb(247, 249, 252);
@@ -62,6 +62,26 @@
   article {
     max-width: 1280px;
     width: 100%;
+  }
+
+  .page-banner {
+    align-items: center;
+    background-color: #ebf4fc;
+    border: 2px solid #0071d9;
+    border-radius: 6px;
+    box-sizing: border-box;
+    display: grid;
+    gap: 10px;
+    grid-template-columns: 20px 1fr;
+    margin-bottom: 2rem;
+    max-width: 1280px;
+    padding: 12px 16px;
+    width: 100%;
+
+    p {
+      color: #0a2347;
+      margin: 0;
+    }
   }
 
   .callout {
@@ -223,6 +243,11 @@
 
     code {
       white-space: pre;
+    }
+
+    .command-line code {
+      white-space: pre-wrap;
+      word-break: break-all;
     }
   }
 

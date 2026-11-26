@@ -1,4 +1,3 @@
-#![deny(missing_docs)]
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till};
 use nom::character::complete::char;
@@ -94,10 +93,10 @@ impl<'a, T: Display> Section<'a, T> {
             rows: rows
                 .into_iter()
                 .filter_map(|row| {
-                    let row = row.into_iter().collect::<Vec<_>>();
+                    let row: Vec<_> = row.into_iter().collect();
                     if row.is_empty() { None } else { Some(row) }
                 })
-                .collect::<Vec<_>>(),
+                .collect(),
         }
     }
 }
@@ -337,8 +336,8 @@ mod tests {
                 rows: s
                     .rows
                     .into_iter()
-                    .map(|row| row.into_iter().map(|v| *v.fragment()).collect::<Vec<_>>())
-                    .collect::<Vec<_>>(),
+                    .map(|row| row.into_iter().map(|v| *v.fragment()).collect())
+                    .collect(),
             }
         }
     }

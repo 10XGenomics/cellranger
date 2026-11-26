@@ -1,11 +1,11 @@
 //! Mappings from symbol sample index set names to sample index sequences
 //! for official 10x sample index plate products.
-#![expect(missing_docs)]
 
 use lazy_static::lazy_static;
 use std::collections::HashMap;
 
 lazy_static! {
+    /// Map from sample index set names to sample index sequences.
     pub static ref SAMPLE_INDEX_MAP: HashMap<&'static str, [&'static str; 4]> = {
         let mut m = HashMap::default();
         m.insert("220027", ["TCGCCATA", "GTATACAC", "AATGGTGG", "CGCATGCT"]);

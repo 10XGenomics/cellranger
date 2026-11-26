@@ -1,25 +1,25 @@
 //! Utilities for finding groups of FASTQ produced by the legacy `demux` pipeline from 10x Genomics.
-#![expect(missing_docs)]
 
 use crate::filenames::{LaneMode, LaneSpec};
 use crate::read_pair_iter::FastqSet;
 use crate::sseq::SSeq;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use itertools::Itertools;
-use regex;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use universal_io::UniversalPath;
 
 /// Different ways to specify the sample index for `BclProcessorFastqDef`.
 #[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Debug)]
 pub enum SampleIndexSpec {
     /// Allow all the sample indices **including X** irrespective of the number of N's in the SI
     Any,
-    /// Allow sample indices from the given list of sequences. `indices` stores the list of allowed
-    /// sequences and require that the SI match to within `max_n` Ns
+    /// Allow sample indices from the given list of sequences.
     Sequences {
+        /// The list of allowed sequences.
         indices: HashSet<SSeq>,
+        /// Maximum number of Ns allowed when matching.
         max_n: usize,
     },
 }
@@ -55,7 +55,7 @@ impl SampleIndexSpec {
 /// select the set of FASTQs in `fastq_path` with the matching
 /// sample index and lane values.
 pub fn find_fastqs(
-    read_path: &Path,
+    read_path: &UniversalPath,
     sample_index_spec: &SampleIndexSpec,
     lane_spec: &LaneSpec,
 ) -> Result<Vec<FastqSet>> {
@@ -91,24 +91,33 @@ fn match_seqs_with_n(target: &[u8], observed: &[u8], ns_allowed: usize) -> bool 
     num_ns <= ns_allowed
 }
 
+/// A group of FASTQ files from the BCL processor.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BclProcessorFileGroup {
+    /// The sample index.
     pub si: String,
+    /// The lane number.
     pub lane: usize,
+    /// The chunk number.
     pub chunk: usize,
 }
 
 impl BclProcessorFileGroup {
+    /// Get the lane mode for this file group.
     pub fn lane_mode(&self) -> LaneMode {
         LaneMode::SingleLane(self.lane)
     }
 }
 
+/// A single FASTQ file from the BCL processor.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BclProcessorFile {
+    /// The file group this file belongs to.
     pub group: BclProcessorFileGroup,
+    /// The read type (R1, R2, I1, I2).
     pub read: String,
-    pub full_path: PathBuf,
+    /// The full path to the file.
+    pub full_path: UniversalPath,
 }
 
 impl BclProcessorFile {
@@ -116,29 +125,29 @@ impl BclProcessorFile {
     ///
     /// Returns `None` if the path is not a file or the filename does not
     /// match the expected pattern.
-    fn new(full_path: &Path) -> Option<Self> {
-        let re = "^read-([RI][A0-9])_si-([^_]+)_lane-([0-9]+)-chunk-([0-9]+).fastq(.gz|.lz4)?$";
-        let re = regex::Regex::new(re).unwrap();
+    fn new(full_path: &UniversalPath) -> Option<Self> {
+        let regex = Regex::new(
+            r"^read-([RI][A0-9])_si-([^_]+)_lane-([0-9]+)-chunk-([0-9]+)\.fastq(\.gz|\.lz4|\.zst)?$"
+        ).unwrap();
         full_path.file_name().and_then(|filename| {
-            re.captures(filename.to_str().unwrap())
+            regex
+                .captures(filename.to_str().unwrap())
                 .map(|caps| BclProcessorFile {
-                    full_path: full_path.into(),
-                    read: caps.get(1).unwrap().as_str().to_string(),
+                    full_path: full_path.clone(),
+                    read: caps[1].to_string(),
                     group: BclProcessorFileGroup {
-                        si: caps.get(2).unwrap().as_str().to_string(),
-                        lane: caps.get(3).unwrap().as_str().parse().unwrap(),
-                        chunk: caps.get(4).unwrap().as_str().parse().unwrap(),
+                        si: caps[2].to_string(),
+                        lane: caps[3].parse().unwrap(),
+                        chunk: caps[4].parse().unwrap(),
                     },
                 })
         })
     }
-
-    fn path_string(&self) -> String {
-        self.full_path.to_str().unwrap().to_string()
-    }
 }
 
-pub(crate) fn find_flowcell_fastqs(path: &Path) -> Result<Vec<(BclProcessorFileGroup, FastqSet)>> {
+pub(crate) fn find_flowcell_fastqs(
+    path: &UniversalPath,
+) -> Result<Vec<(BclProcessorFileGroup, FastqSet)>> {
     let mut files = get_demux_files(path)?;
     files.sort();
     Ok(files
@@ -153,10 +162,10 @@ pub(crate) fn find_flowcell_fastqs(path: &Path) -> Result<Vec<(BclProcessorFileG
                     let i2 = group_files.iter().find(|info| info.read == "I2");
 
                     let fastqs = FastqSet {
-                        r1: ra.path_string(),
+                        r1: ra.full_path.clone(),
                         r2: None,
-                        i1: i1.map(BclProcessorFile::path_string),
-                        i2: i2.map(BclProcessorFile::path_string),
+                        i1: i1.map(|f| f.full_path.clone()),
+                        i2: i2.map(|f| f.full_path.clone()),
                         r1_interleaved: true,
                     };
                     (group_files[0].group.clone(), fastqs)
@@ -165,26 +174,26 @@ pub(crate) fn find_flowcell_fastqs(path: &Path) -> Result<Vec<(BclProcessorFileG
         .collect())
 }
 
-fn get_demux_files(path: &Path) -> Result<Vec<BclProcessorFile>> {
-    std::fs::read_dir(path)
-        .with_context(|| path.display().to_string())?
-        .filter_map_ok(|x| BclProcessorFile::new(&x.path()))
-        .try_collect()
-        .with_context(|| path.display().to_string())
+fn get_demux_files(path: &UniversalPath) -> Result<Vec<BclProcessorFile>> {
+    Ok(path
+        .list_dir()?
+        .filter_map(|child| BclProcessorFile::new(&child))
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::filenames::test_util::{file_url, file_url_prefix};
 
     #[test]
     fn bcl_fn() {
         let f1 = "read-RA_si-TTAGCGAT_lane-002-chunk-001.fastq.gz";
 
-        let bcl = BclProcessorFile::new(Path::new(f1)).unwrap();
+        let bcl = BclProcessorFile::new(&UniversalPath::from(f1)).unwrap();
 
         let truth = BclProcessorFile {
-            full_path: PathBuf::from(f1),
+            full_path: f1.into(),
             read: "RA".to_string(),
             group: BclProcessorFileGroup {
                 si: "TTAGCGAT".to_string(),
@@ -196,19 +205,47 @@ mod tests {
         assert_eq!(bcl, truth);
     }
 
+    /// A remote path is parsed from the same trailing file name a local one is.
+    #[test]
+    fn bcl_fn_remote() {
+        let path =
+            UniversalPath::from("s3://bucket/run/read-RA_si-TTAGCGAT_lane-002-chunk-001.fastq.gz");
+        assert!(path.is_remote());
+        let bcl = BclProcessorFile::new(&path).unwrap();
+        assert_eq!(bcl.read, "RA");
+        assert_eq!(bcl.group.si, "TTAGCGAT");
+        assert_eq!(bcl.group.lane, 2);
+        assert_eq!(bcl.full_path, path);
+    }
+
     #[test]
     fn load_dir() -> Result<()> {
-        let path = Path::new("tests/filenames/bcl_processor");
-        let fastqs = find_flowcell_fastqs(path)?;
+        let fastqs = find_flowcell_fastqs(&UniversalPath::from("tests/filenames/bcl_processor"))?;
         assert_eq!(fastqs.len(), 44);
+        Ok(())
+    }
+
+    /// The same scan as `load_dir`, but reaching the directory through
+    /// `object_store` rather than `std::fs`.
+    #[test]
+    fn load_dir_over_the_object_store() -> Result<()> {
+        let path = "tests/filenames/bcl_processor";
+        let fastqs = find_flowcell_fastqs(&file_url(path))?;
+        assert_eq!(fastqs.len(), 44);
+        assert!(fastqs[0].1.r1.is_remote());
+        assert!(
+            fastqs
+                .iter()
+                .all(|(_, set)| set.r1.to_string().starts_with(&file_url_prefix(path)))
+        );
         Ok(())
     }
 
     #[test]
     fn query_all_lanes() -> Result<()> {
-        let path = Path::new("tests/filenames/bcl_processor");
+        let path = UniversalPath::from("tests/filenames/bcl_processor");
 
-        let fqs = find_fastqs(path, &"TCGAATGATC".into(), &LaneSpec::Any)?;
+        let fqs = find_fastqs(&path, &"TCGAATGATC".into(), &LaneSpec::Any)?;
 
         assert_eq!(fqs.len(), 2);
         Ok(())
@@ -219,14 +256,36 @@ mod tests {
         let path = "tests/filenames/bcl_processor";
 
         let fqs = find_fastqs(
-            Path::new(path),
+            &UniversalPath::from(path),
             &"TCGAATGATC".into(),
             &LaneSpec::Lanes(vec![2].into_iter().collect()),
         )?;
         assert_eq!(fqs.len(), 1);
         assert_eq!(
-            fqs[0].r1,
+            fqs[0].r1.to_string(),
             "tests/filenames/bcl_processor/read-RA_si-TCGAATGATC_lane-002-chunk-001.fastq.gz"
+        );
+        Ok(())
+    }
+
+    /// The same query as `query_one_lane`, over the object store.
+    #[test]
+    fn query_one_lane_over_the_object_store() -> Result<()> {
+        let path = "tests/filenames/bcl_processor";
+
+        let fqs = find_fastqs(
+            &file_url(path),
+            &"TCGAATGATC".into(),
+            &LaneSpec::Lanes(vec![2].into_iter().collect()),
+        )?;
+        assert_eq!(fqs.len(), 1);
+        assert!(fqs[0].r1.is_remote());
+        assert_eq!(
+            fqs[0].r1.to_string(),
+            format!(
+                "{}/read-RA_si-TCGAATGATC_lane-002-chunk-001.fastq.gz",
+                file_url_prefix(path)
+            )
         );
         Ok(())
     }
@@ -234,7 +293,7 @@ mod tests {
     #[test]
     fn test_si_any() {
         let fqs = find_fastqs(
-            Path::new("tests/filenames/bcl_processor/"),
+            &UniversalPath::from("tests/filenames/bcl_processor/"),
             &SampleIndexSpec::Any,
             &LaneSpec::Any,
         )
@@ -254,32 +313,24 @@ mod tests_from_tenkit {
         let path = "tests/filenames/bcl_processor_2";
 
         let fqs = find_fastqs(
-            Path::new(path),
+            &UniversalPath::from(path),
             &"ACAGCAAC".into(),
             &LaneSpec::Lanes(vec![1, 2].into_iter().collect()),
         )?;
 
         let expected = vec![
             FastqSet {
-                r1: format!("{path}/read-RA_si-ACAGCAAC_lane-001-chunk-001.fastq.gz"),
+                r1: format!("{path}/read-RA_si-ACAGCAAC_lane-001-chunk-001.fastq.gz").into(),
                 r2: None,
-                i1: Some(format!(
-                    "{path}/read-I1_si-ACAGCAAC_lane-001-chunk-001.fastq.gz"
-                )),
-                i2: Some(format!(
-                    "{path}/read-I2_si-ACAGCAAC_lane-001-chunk-001.fastq.gz"
-                )),
+                i1: Some(format!("{path}/read-I1_si-ACAGCAAC_lane-001-chunk-001.fastq.gz").into()),
+                i2: Some(format!("{path}/read-I2_si-ACAGCAAC_lane-001-chunk-001.fastq.gz").into()),
                 r1_interleaved: true,
             },
             FastqSet {
-                r1: format!("{path}/read-RA_si-ACAGCAAC_lane-002-chunk-000.fastq.gz"),
+                r1: format!("{path}/read-RA_si-ACAGCAAC_lane-002-chunk-000.fastq.gz").into(),
                 r2: None,
-                i1: Some(format!(
-                    "{path}/read-I1_si-ACAGCAAC_lane-002-chunk-000.fastq.gz"
-                )),
-                i2: Some(format!(
-                    "{path}/read-I2_si-ACAGCAAC_lane-002-chunk-000.fastq.gz"
-                )),
+                i1: Some(format!("{path}/read-I1_si-ACAGCAAC_lane-002-chunk-000.fastq.gz").into()),
+                i2: Some(format!("{path}/read-I2_si-ACAGCAAC_lane-002-chunk-000.fastq.gz").into()),
                 r1_interleaved: true,
             },
         ];
@@ -293,19 +344,15 @@ mod tests_from_tenkit {
     fn test_ra_missing() -> Result<()> {
         let path = "tests/filenames/bcl_processor_3";
         let fastqs = find_fastqs(
-            Path::new(path),
+            &UniversalPath::from(path),
             &"ACAGCAAC".into(),
             &LaneSpec::Lanes(vec![1, 2].into_iter().collect()),
         )?;
         let expected = vec![FastqSet {
-            r1: format!("{path}/read-RA_si-ACAGCAAC_lane-001-chunk-001.fastq.gz"),
+            r1: format!("{path}/read-RA_si-ACAGCAAC_lane-001-chunk-001.fastq.gz").into(),
             r2: None,
-            i1: Some(format!(
-                "{path}/read-I1_si-ACAGCAAC_lane-001-chunk-001.fastq.gz"
-            )),
-            i2: Some(format!(
-                "{path}/read-I2_si-ACAGCAAC_lane-001-chunk-001.fastq.gz"
-            )),
+            i1: Some(format!("{path}/read-I1_si-ACAGCAAC_lane-001-chunk-001.fastq.gz").into()),
+            i2: Some(format!("{path}/read-I2_si-ACAGCAAC_lane-001-chunk-001.fastq.gz").into()),
             r1_interleaved: true,
         }];
         assert_eq!(fastqs, expected);

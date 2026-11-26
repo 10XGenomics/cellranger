@@ -1,9 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 #
-# pylint: disable=too-few-public-methods
-
+"""Build the count/multi web summary HTML and JSON data from sample analysis results."""
 
 from __future__ import annotations
 
@@ -15,9 +12,14 @@ import cellranger.websummary.sample_properties as wsp
 import cellranger.websummary.violin_plots as violin_plots
 from cellranger.analysis.singlegenome import UMAP_NAME, Projection
 from cellranger.rna.library import GENE_EXPRESSION_LIBRARY_TYPE
+from cellranger.sample_def import display_q30_scores
 from cellranger.targeted.targeted_constants import TARGETING_METHOD_HC, TARGETING_METHOD_TL
 from cellranger.webshim.common import load_sample_data
-from cellranger.webshim.constants.shared import CELLRANGER_COMMAND_NAME, PIPELINE_AGGR
+from cellranger.webshim.constants.shared import (
+    CELLRANGER_COMMAND_NAME,
+    PIPELINE_AGGR,
+    PIPELINE_REANALYZE,
+)
 from cellranger.websummary.analysis_tab_aux import (
     antibody_histogram_plot,
     antibody_qc_plot,
@@ -32,6 +34,7 @@ from cellranger.websummary.analysis_tab_aux import (
 )
 from cellranger.websummary.analysis_tab_core import analysis_by_clustering, umi_on_projection_plot
 from cellranger.websummary.cell_barcode_dataset import build_cell_barcode_dataset
+from cellranger.websummary.deprecation import deprecation_alarm
 from cellranger.websummary.metrics import (
     INFO_THRESHOLD,
     MetricAnnotations,
@@ -60,6 +63,7 @@ from cellranger.websummary.summary_tab import (
     mapping_table,
     normalization_summary_table,
     pipeline_info_table,
+    reads_preprocessing_table,
     sequencing_table,
     summary_image_table,
 )
@@ -69,15 +73,15 @@ if TYPE_CHECKING:
     from cellranger.websummary.react_components import BarnyardPanel
 
 
-def _build_summary_tab_common(
+def _build_summary_tab_common(  # noqa: ANN202, PLR0913, PLR0917
     metadata: TargetedMetricAnnotations | MetricAnnotations,
     sample_data: SampleData,
     species_list: list[str],
     sample_properties: CountSampleProperties,
     pipeline: str,
-    ws_data,
-    zoom_images,
-    regist_images,
+    ws_data,  # noqa: ANN001
+    zoom_images,  # noqa: ANN001
+    regist_images,  # noqa: ANN001
     sample_defs: list[dict] | None = None,
 ):
     """Code to create summary tab shared by spatial and single cell, updates ws_data."""
@@ -101,18 +105,32 @@ def _build_summary_tab_common(
         add_data(
             summary_tab,
             alarm_list,
+            mapping_table(metadata, sample_data, species_list),
+        )
+        platform = (
+            sample_properties.sequencing_platform()
+            if isinstance(sample_properties, wsp.ExtendedCountSampleProperties)
+            else None
+        )
+        add_data(
+            summary_tab,
+            alarm_list,
+            reads_preprocessing_table(metadata, sample_data, species_list, platform=platform),
+        )
+        show_q30 = display_q30_scores(
+            platform, sample_data.summary.get("inferred_platform") if sample_data.summary else None
+        )
+        add_data(
+            summary_tab,
+            alarm_list,
             sequencing_table(
                 metadata,
                 sample_data,
                 species_list,
                 is_targeted=sample_data.is_targeted(),
                 is_hd=sample_data.is_visium_hd,
+                display_q30_scores=show_q30,
             ),
-        )
-        add_data(
-            summary_tab,
-            alarm_list,
-            mapping_table(metadata, sample_data, species_list),
         )
     # TODO: Detecting antibody-only/GEX-Less was done by two different conditions in two different
     # stages before.  In `count` the check was if 'cells' not in web_sum_data.summary_tab
@@ -204,12 +222,12 @@ def _add_gdna_to_websummary(ws_data: WebSummaryData, g_table: BarnyardPanel) -> 
     ws_data.analysis_tab["gdna"] = g_table
 
 
-def _build_analysis_tab_common(
-    metadata,
+def _build_analysis_tab_common(  # noqa: ANN202
+    metadata,  # noqa: ANN001
     sample_data: SampleData,
-    species_list,
-    sample_properties,
-    ws_data,
+    species_list,  # noqa: ANN001
+    sample_properties,  # noqa: ANN001
+    ws_data,  # noqa: ANN001
     *,
     projection: Projection,
 ):
@@ -254,8 +272,12 @@ def _build_analysis_tab_common(
         )
 
 
-def _build_antibody_tab_common(
-    sample_data: SampleData, sample_properties, ws_data, *, projection: Projection
+def _build_antibody_tab_common(  # noqa: ANN202
+    sample_data: SampleData,
+    sample_properties,  # noqa: ANN001
+    ws_data,  # noqa: ANN001
+    *,
+    projection: Projection,
 ):
     """Code to create antibody tab shared by spatial and single cell."""
     alarm_list = ws_data.alarms
@@ -295,7 +317,7 @@ def _build_antibody_tab_common(
     )
 
 
-def _build_antigen_tab_common(sample_data, ws_data):
+def _build_antigen_tab_common(sample_data, ws_data):  # noqa: ANN001, ANN202
     """Code to create antibody tab shared by spatial and single cell."""
     alarm_list = ws_data.alarms
     antigen_tab = ws_data.antigen_tab
@@ -307,7 +329,7 @@ def _build_antigen_tab_common(sample_data, ws_data):
 
 
 def _build_cell_annotation_tabs(
-    ws_data,
+    ws_data,  # noqa: ANN001
     cell_type_websummary_bundle_value: list[dict | None] | None,
 ) -> None:
     """Populate cell annotation tabs on ws_data from a list of CellTypeWebSummaryBundleValue dicts.
@@ -325,7 +347,7 @@ def _build_cell_annotation_tabs(
             ws_data.add_cell_annotation_tab(tab_data)
 
 
-def _build_diagnostic_values(sample_data, ws_data):
+def _build_diagnostic_values(sample_data, ws_data):  # noqa: ANN001, ANN202
     """Some metrics are useful for debugging but not yet ready to be displayed to the customer,.
 
     we hide these in the web summary json inside a "diagnostics" field if we encounter them.
@@ -347,14 +369,14 @@ def _build_diagnostic_values(sample_data, ws_data):
     ws_data.diagnostics = mets
 
 
-def build_web_summary_data_common(
+def build_web_summary_data_common(  # noqa: ANN201, PLR0913
     sample_properties: CountSampleProperties,
     sample_data: SampleData,
     pipeline: str,
     metadata: TargetedMetricAnnotations | MetricAnnotations,
     command: str,
-    zoom_images=None,
-    regist_images=None,
+    zoom_images=None,  # noqa: ANN001
+    regist_images=None,  # noqa: ANN001
     sample_defs: list[dict] | None = None,
     *,
     projection: Projection,
@@ -395,11 +417,30 @@ def build_web_summary_data_common(
     for fb in FEATURE_BARCODINGS:
         # Not all three of theses will be present
 
+        # feature barcoding reads pre-processing (long-read chemistries only)
+        fb_platform = None
+        if fb == rna_library.ANTIBODY_METRIC_PREFIX and isinstance(
+            sample_properties, wsp.ExtendedCountSampleProperties
+        ):
+            fb_platform = sample_properties.sequencing_platform(rna_library.ANTIBODY_LIBRARY_TYPE)
+        add_data(
+            wsd.summary_tab,
+            wsd.alarms,
+            reads_preprocessing_table(
+                metadata, sample_data, species_list, feature_barcode=fb, platform=fb_platform
+            ),
+        )
+        fb_show_q30 = display_q30_scores(
+            fb_platform,
+            sample_data.summary.get(f"{fb}_inferred_platform") if sample_data.summary else None,
+        )
         # feature barcoding sequencing info (Count)
         add_data(
             wsd.summary_tab,
             wsd.alarms,
-            feature_barcode_sequencing_table(metadata, sample_data, species_list, fb),
+            feature_barcode_sequencing_table(
+                metadata, sample_data, species_list, fb, display_q30_scores=fb_show_q30
+            ),
         )
         # feature barcoding application metric (Count)
         if sample_properties.is_spatial or pipeline != PIPELINE_AGGR:
@@ -430,7 +471,7 @@ def build_web_summary_data_common(
     return wsd
 
 
-def build_web_summary_html_sc_and_aggr(
+def build_web_summary_html_sc_and_aggr(  # noqa: ANN201, PLR0913
     sample_properties: CountSampleProperties,
     sample_data_paths: wsp.SampleDataPaths,
     pipeline: str,
@@ -440,11 +481,21 @@ def build_web_summary_html_sc_and_aggr(
     projection: Projection,
     sample_defs: list[dict] | None = None,
     cell_type_websummary_bundle_value: list[dict] | None = None,
+    sample_data: SampleData | None = None,
 ):
-    """Produce the main websummary."""
+    """Produce the main websummary.
+
+    If `sample_data` is provided it must have been loaded from `sample_properties` and
+    `sample_data_paths` with the same `projection`; otherwise it is loaded here. Callers
+    that already hold a loaded `SampleData` should pass it in, because the loaded
+    analysis (in particular its differential expression tables) can be large.
+    """
     assert isinstance(sample_properties, CountSampleProperties)
     assert isinstance(sample_data_paths, SampleDataPaths)
-    sample_data = load_sample_data(sample_properties, sample_data_paths, projections=(projection,))
+    if sample_data is None:
+        sample_data = load_sample_data(
+            sample_properties, sample_data_paths, projections=(projection,)
+        )
 
     species_list = sample_properties.genomes
     web_sum_data = build_web_summary_data_common(
@@ -520,14 +571,20 @@ def build_web_summary_html_sc_and_aggr(
     return web_sum_data
 
 
-def build_web_summary_html_sc(
+def build_web_summary_html_sc(  # noqa: ANN201
     filename: str,
     sample_properties: CountSampleProperties,
     sample_data_paths: SampleDataPaths,
     pipeline: str,
-    sample_defs=None,
+    sample_defs=None,  # noqa: ANN001
     cell_type_websummary_bundle_value: list[dict] | None = None,
+    sample_data: SampleData | None = None,
 ):
+    """Build and write the single-sample count web summary HTML to `filename`.
+
+    If `sample_data` is provided it must have been loaded from `sample_properties` and
+    `sample_data_paths` with the UMAP projection; otherwise it is loaded here.
+    """
     if sample_properties.is_targeted:
         metadata = TargetedMetricAnnotations()
     else:
@@ -543,7 +600,10 @@ def build_web_summary_html_sc(
         projection=UMAP_NAME,
         sample_defs=sample_defs,
         cell_type_websummary_bundle_value=cell_type_websummary_bundle_value,
+        sample_data=sample_data,
     )
+    if pipeline == PIPELINE_REANALYZE:
+        web_sum_data.alarms.append(deprecation_alarm("cellranger reanalyze"))
     # to circumvent self._check_valid
     data = copy.deepcopy(web_sum_data)
     data = data.to_dict_for_json()

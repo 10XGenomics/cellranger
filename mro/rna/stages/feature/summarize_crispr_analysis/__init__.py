@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved
 #
+"""Stage SUMMARIZE_CRISPR_ANALYSIS: package CRISPR protospacer-calling outputs and metrics."""
 
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ if TYPE_CHECKING:
 
 __MRO__ = """
 stage SUMMARIZE_CRISPR_ANALYSIS(
-    in  csv  feature_reference,
     in  csv  protospacer_calls_summary,
     in  csv  protospacer_calls_per_cell,
     in  json cells_per_protospacer,
@@ -36,38 +34,36 @@ stage SUMMARIZE_CRISPR_ANALYSIS(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """SUMMARIZE_CRISPR_ANALYSIS stage inputs."""
 
-    feature_reference: None | mro_filetypes.csv
-    protospacer_calls_summary: None | mro_filetypes.csv
-    protospacer_calls_per_cell: None | mro_filetypes.csv
-    cells_per_protospacer: None | mro_filetypes.json
-    protospacer_umi_thresholds_csv: None | mro_filetypes.csv
-    protospacer_umi_thresholds_json: None | mro_filetypes.json
-    perturbation_efficiencies_by_feature: None | mro_filetypes.csv
-    perturbations_efficiencies_by_target: None | mro_filetypes.csv
-    perturbation_effects_by_feature: None | mro_filetypes.path
-    perturbation_effects_by_target: None | mro_filetypes.path
+    protospacer_calls_summary: mro_filetypes.csv | None
+    protospacer_calls_per_cell: mro_filetypes.csv | None
+    cells_per_protospacer: mro_filetypes.json | None
+    protospacer_umi_thresholds_csv: mro_filetypes.csv | None
+    protospacer_umi_thresholds_json: mro_filetypes.json | None
+    perturbation_efficiencies_by_feature: mro_filetypes.csv | None
+    perturbations_efficiencies_by_target: mro_filetypes.csv | None
+    perturbation_effects_by_feature: mro_filetypes.path | None
+    perturbation_effects_by_target: mro_filetypes.path | None
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """SUMMARIZE_CRISPR_ANALYSIS stage outputs."""
 
     crispr_analysis: mro_filetypes.path
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """SUMMARIZE_CRISPR_ANALYSIS chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """SUMMARIZE_CRISPR_ANALYSIS chunk outputs."""
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
     list_of_files = [
-        args.feature_reference,
         args.protospacer_calls_summary,
         args.protospacer_calls_per_cell,
         args.cells_per_protospacer,
@@ -79,7 +75,9 @@ def main(args: ChunkInputs, outs: ChunkOutputs):
 
     os.makedirs(outs.crispr_analysis, exist_ok=True)
 
-    for file_path, file_name in zip(list_of_files, protospacer_calling.CRISPR_ANALYSIS_FILE_NAMES):
+    for file_path, file_name in zip(
+        list_of_files, protospacer_calling.CRISPR_ANALYSIS_FILE_NAMES, strict=False
+    ):
         if file_path is None:
             continue
         cr_io.hardlink_with_fallback(file_path, os.path.join(outs.crispr_analysis, file_name))

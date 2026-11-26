@@ -1,4 +1,3 @@
-#
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 #
 """Utilities for dealing with targeted and features."""
@@ -7,20 +6,13 @@
 # Instead, either find or create a module with a name that better describes
 # the functionality implemented by the methods or classes you want to add.
 
-from collections import namedtuple
+from typing import NamedTuple
 
 import numpy as np
 import scipy
 
 from cellranger.constants import OFF_TARGET_SUBSAMPLE, ON_TARGET_SUBSAMPLE
 
-# pylint: disable=invalid-name
-
-######################################################################
-# Constants (labels, column names, colors) used for targeted WS
-######################################################################
-
-# Targeting column name constants in feature_metrics table
 TARGETING_COLNAME = "is_targeted"
 READS_COLNAME = "num_reads"
 UMIS_COLNAME = "num_umis"
@@ -42,14 +34,21 @@ TARGET_FEATURE_METRICS_COLS = [
     ENRICHMENT_COLNAME,
 ]
 
-# Targeting color scheme for websummary
-ON_TARGET_COLOR = "#0071D9"
+ON_TARGET_COLOR = "#0071D9"  # Targeting color scheme for websummary
+
 OFF_TARGET_COLOR = "darkgrey"
 
-# Labels used in targeted WS (possible metrics suffixes and corresponding label)
 ON_TARGET_METRIC_SUFFIX = "_on_target"
 OFF_TARGET_METRIC_SUFFIX = "_off_target"
-WsLabel = namedtuple("ws_label", ["subsample_suffix", "metric_suffix", "label", "color"])
+
+
+class WsLabel(NamedTuple):  # pylint: disable=missing-class-docstring
+    subsample_suffix: str
+    metric_suffix: str
+    label: str
+    color: str
+
+
 TARGETED_WS_LABEL = WsLabel(
     subsample_suffix=ON_TARGET_SUBSAMPLE,
     metric_suffix=ON_TARGET_METRIC_SUFFIX,
@@ -64,50 +63,48 @@ OFFTARGET_WS_LABEL = WsLabel(
 )
 TARGETING_WS_LABELS = [OFFTARGET_WS_LABEL, TARGETED_WS_LABEL]
 
-######################################################################
-# Functions and constants related to enrichment calculations
-######################################################################
-
 EST_PREFILTER_RPU_COLNAME = "rpu_estimate_pre_umi_filtering"
 POSTFILTER_RPU_COLNAME = "rpu_estimate_post_umi_filtering"
 RPU_IS_CONF_EST_COLNAME = "is_rpu_estimate_confident"
-# reasonable threshold for fitting a normal
-MIN_OFFTARGET_GENES = 30
-# min on-target rpu threshold under which to consider disabling rpu stats
-MIN_RPU_THRESHOLD = 3
+MIN_OFFTARGET_GENES = 30  # reasonable threshold for fitting a normal
 
-RpuFitParams = namedtuple(
-    "RpuFitParams",
-    ["log_rpu_threshold", "mu_high", "mu_low", "sd_high", "sd_low", "alpha_high", "alpha_low"],
-)
-ClassStats = namedtuple(
-    "ClassStats",
-    [
-        "n_targeted_enriched",
-        "n_targeted_not_enriched",
-        "n_offtgt_enriched",
-        "n_offtgt_not_enriched",
-    ],
-)
+MIN_RPU_THRESHOLD = 3  # min on-target rpu threshold under which to consider disabling rpu stats
 
-# keywords for scikit GMM wrapper fn
-SPHERICAL = "spherical"
+
+class RpuFitParams(NamedTuple):  # pylint: disable=missing-class-docstring
+    log_rpu_threshold: float
+    mu_high: float
+    mu_low: float
+    sd_high: float
+    sd_low: float
+    alpha_high: float
+    alpha_low: float
+
+
+class ClassStats(NamedTuple):  # pylint: disable=missing-class-docstring
+    n_targeted_enriched: float
+    n_targeted_not_enriched: float
+    n_offtgt_enriched: float
+    n_offtgt_not_enriched: float
+
+
+SPHERICAL = "spherical"  # keywords for scikit GMM wrapper fn
+
 TIED = "tied"
-# enrichment method calculations allowed
-OFFTARGETS_ONLY = "offtargets_only"
+OFFTARGETS_ONLY = "offtargets_only"  # enrichment method calculations allowed
+
 BOTH_TIED = "both_tied"
 BOTH_SPHERICAL = "both_spherical"
 ENRICH_METHODS = [OFFTARGETS_ONLY, BOTH_TIED, BOTH_SPHERICAL]
 
 
-# pylint: disable=singleton-comparison
-def get_class_stats(labels, calls, method):
+def get_class_stats(labels, calls, method):  # noqa: ANN001, ANN201
     """Get number of targeted and off-target genes classified as enriched and non-enriched."""
-    n_targeted_enriched = ((labels == True) & (calls == True)).sum()
-    n_targeted_not_enriched = ((labels == True) & (calls == False)).sum()
+    n_targeted_enriched = ((labels == True) & (calls == True)).sum()  # noqa: E712
+    n_targeted_not_enriched = ((labels == True) & (calls == False)).sum()  # noqa: E712
     if method in [BOTH_TIED, BOTH_SPHERICAL]:
-        n_offtgt_enriched = ((labels == False) & (calls == True)).sum()
-        n_offtgt_not_enriched = ((labels == False) & (calls == False)).sum()
+        n_offtgt_enriched = ((labels == False) & (calls == True)).sum()  # noqa: E712
+        n_offtgt_not_enriched = ((labels == False) & (calls == False)).sum()  # noqa: E712
     else:
         n_offtgt_enriched, n_offtgt_not_enriched = np.nan, np.nan
     class_stats = ClassStats(
@@ -119,15 +116,14 @@ def get_class_stats(labels, calls, method):
     return class_stats
 
 
-def fit_offtarget_gaussian(values, FPR=0.001):
-    """Estimates the mean and sd of the provided values (log reads per umi).
+def fit_offtarget_gaussian(values, FPR=0.001):  # noqa: ANN001, ANN201, N803
+    """Estimates the mean and sd of the provided values (log reads per umi) using the median and quartiles.
 
-    using the median and quartiles. Sets the threshold at an FPR of 0.001 for
-    calling genes as significantly different from this distribution.
+    Sets the threshold at an FPR of 0.001 for calling genes as significantly different from this distribution.
     """
-    MIN_SD = 1e-2
+    MIN_SD = 1e-2  # noqa: N806
     # the number of SDs covered by the 10th-90th percentile for the normal distribution
-    NORM_10_90_NUM_SDS = 2.56
+    NORM_10_90_NUM_SDS = 2.56  # noqa: N806
 
     mu = np.median(values)
     sd = max(MIN_SD, (np.percentile(values, 90) - np.percentile(values, 10)) / NORM_10_90_NUM_SDS)
@@ -146,7 +142,7 @@ def fit_offtarget_gaussian(values, FPR=0.001):
     return params
 
 
-def reformat_targeted_label(targeting_group):
+def reformat_targeted_label(targeting_group):  # noqa: ANN001, ANN201
     """Reformat internal labels to nicer labels for websummary."""
     if targeting_group.lower() in ["ontarget", "on-target"]:
         return TARGETED_WS_LABEL.label

@@ -1,5 +1,7 @@
 # Copyright (c) 2019 10x Genomics, Inc. All rights reserved.
 
+"""Helpers for parsing CSV files with informative errors on malformed input."""
+
 from __future__ import annotations
 
 import csv
@@ -10,16 +12,20 @@ from typing import TYPE_CHECKING
 import numpy as np
 from six import ensure_binary, ensure_str
 
+import cellranger.universal_io as universal_io
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
 
-class CSVParseException(Exception):
-    def __init__(self, msg):
+class CSVParseException(Exception):  # noqa: N818
+    """Raised when a CSV file cannot be parsed."""
+
+    def __init__(self, msg):  # noqa: ANN001, ANN204
         super().__init__(msg)
         self.msg = msg
 
-    def __str__(self):
+    def __str__(self):  # noqa: ANN204
         return self.msg
 
 
@@ -27,7 +33,7 @@ class CSVEmptyException(CSVParseException):
     """The CSV file has no data rows."""
 
 
-def _iter_file_rows(filename_bytes, filename, descriptive_name):
+def _iter_file_rows(filename_bytes, filename, descriptive_name):  # noqa: ANN001, ANN202
     """Iterates through non-comment lines in the file, returning them as unicode strings.
 
     Also skips the BOM if present.
@@ -35,14 +41,18 @@ def _iter_file_rows(filename_bytes, filename, descriptive_name):
     Raises:
         CSVParseException: The file has no non-comment lines or some lines can't be decoded as ascii.
     """
-    with open(filename_bytes, encoding="utf-8-sig", newline=None) as f:
+    # fsdecode rather than passing filename_bytes directly: universal_io.open needs a
+    # string to test for a remote-looking scheme, and open() accepts either.
+    with universal_io.open(
+        os.fsdecode(filename_bytes), mode="r", encoding="utf-8-sig", newline=None
+    ) as f:
         # encoding utf-8-sig will skip BOM if present.
         has_data = False
         # First non-comment row is treated specially, because it is the header.
         first = True
         try:
-            for row in f:
-                row = row.strip()
+            for row_raw in f:
+                row = row_raw.strip()
                 if not row:
                     # Skip blank rows.  The csv reader does this anyway, but doing
                     # it here saves us the trouble of decoding from ascii.
@@ -55,7 +65,7 @@ def _iter_file_rows(filename_bytes, filename, descriptive_name):
                         first = False
                     # Verify is ASCII Compatible
                     if not row.isascii():
-                        raise CSVParseException(
+                        raise CSVParseException(  # noqa: TRY003
                             f"The {descriptive_name} csv file {filename} contains non-ascii characters.\n\nRow:\n{row}"
                         )
                     yield row
@@ -72,7 +82,7 @@ def _iter_file_rows(filename_bytes, filename, descriptive_name):
                 .replace("\n", " ")
             )
             caret = (" " * badchar_offset) + "^"
-            raise CSVParseException(
+            raise CSVParseException(  # noqa: TRY003
                 f"The {descriptive_name} csv file {filename} has one or more invalid utf-8 characters: {err.reason}. "
                 f"The first bad character is at absolute position {err.start}.\n"
                 "This snippet shows the offending character in context:\n"
@@ -80,10 +90,12 @@ def _iter_file_rows(filename_bytes, filename, descriptive_name):
             ) from err
 
     if not has_data:
-        raise CSVEmptyException(f"The {descriptive_name} csv file {filename} has no data.")
+        raise CSVEmptyException(  # noqa: TRY003
+            f"The {descriptive_name} csv file {filename} has no data."
+        )
 
 
-def _validate_columns(reader, descriptive_name, required_cols, valid_cols):
+def _validate_columns(reader, descriptive_name, required_cols, valid_cols):  # noqa: ANN001, ANN202
     col_names = reader.fieldnames
     col_set = frozenset(col_names)
     if not col_set.issuperset(set(required_cols)):
@@ -107,9 +119,7 @@ Only the following comma-delimited fields may be used in the file header: "{}"."
 
             if required_cols:
                 msg += """
-The following columns are required: "{}".""".format(
-                    ", ".join(required_cols)
-                )
+The following columns are required: "{}".""".format(", ".join(required_cols))
 
             msg += f"""
 Please check that you have formatted the {descriptive_name} file correctly and included the appropriate column headers."""
@@ -124,8 +134,11 @@ Please check that you have formatted the {descriptive_name} file correctly and i
         raise CSVParseException(msg)
 
 
-def load_csv_filter_comments(
-    filename: os.PathLike, descriptive_name, required_cols, valid_cols=None
+def load_csv_filter_comments(  # noqa: ANN201
+    filename: os.PathLike,
+    descriptive_name,  # noqa: ANN001
+    required_cols,  # noqa: ANN001
+    valid_cols=None,  # noqa: ANN001
 ):
     """Returns non-comment lines from the csv files.
 
@@ -145,21 +158,29 @@ def load_csv_filter_comments(
         CSVParseException
     """
     filename_bytes = ensure_binary(os.fspath(filename))
-    if not os.path.isfile(filename_bytes):
-        raise CSVParseException(f"Could not find the {descriptive_name} csv file {filename}")
+    if universal_io.is_remote_path(os.fsdecode(filename_bytes)):
+        if not universal_io.exists(os.fsdecode(filename_bytes)):
+            raise CSVParseException(  # noqa: TRY003
+                f"Could not find the {descriptive_name} csv file {filename}"
+            )
+        # No remote equivalent of a permission check; an unreadable remote
+        # object surfaces its own error when _iter_file_rows actually opens it.
+    else:
+        if not os.path.isfile(filename_bytes):
+            raise CSVParseException(  # noqa: TRY003
+                f"Could not find the {descriptive_name} csv file {filename}"
+            )
 
-    if not os.access(filename_bytes, os.R_OK):
-        msg = (
-            f"The {descriptive_name} csv is not readable, please check file permissions: {filename}"
-        )
-        raise CSVParseException(msg)
+        if not os.access(filename_bytes, os.R_OK):
+            msg = f"The {descriptive_name} csv is not readable, please check file permissions: {filename}"
+            raise CSVParseException(msg)
 
     reader = csv.DictReader(_iter_file_rows(filename_bytes, filename, descriptive_name))
     _validate_columns(reader, descriptive_name, required_cols, valid_cols)
     return reader
 
 
-def write_filtered_barcodes(
+def write_filtered_barcodes(  # noqa: ANN201
     out_csv: os.PathLike | str,
     bcs_per_genome: Mapping[str | bytes, Iterable[bytes | str]],
 ):
@@ -175,7 +196,7 @@ def write_filtered_barcodes(
                 writer.writerow([ensure_str(genome), ensure_str(bc)])
 
 
-def write_isotype_normalization_csv(
+def write_isotype_normalization_csv(  # noqa: ANN201
     out_csv: str | bytes,
     barcode_list: np.ndarray,
     in_tissue: list[bool],
@@ -205,7 +226,7 @@ def write_isotype_normalization_csv(
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["barcode", "in_tissue", "normalization_factor"])
         for barcode, bc_in_tissue, normalized_value in zip(
-            barcode_list, in_tissue, normalization_array
+            barcode_list, in_tissue, normalization_array, strict=False
         ):
             writer.writerow(
                 [
@@ -216,7 +237,7 @@ def write_isotype_normalization_csv(
             )
 
 
-def combine_csv(input_csvs, output_csv, header_lines=1):
+def combine_csv(input_csvs, output_csv, header_lines=1) -> None:  # noqa: ANN001
     """Combine a list of CSV files.
 
     Files specified in input_csvs are combined into
@@ -230,11 +251,7 @@ def combine_csv(input_csvs, output_csv, header_lines=1):
     with open(output_csv, "w") as out:
         for i, icsv in enumerate(input_csvs):
             with open(icsv) as infile:
-                header = []
-                for _ in range(header_lines):
-                    header.append(next(infile))
+                header = [next(infile) for _ in range(header_lines)]
                 if i == 0:
-                    for hline in header:
-                        out.write(hline)
-                for line in infile:
-                    out.write(line)
+                    out.writelines(header)
+                out.writelines(infile)

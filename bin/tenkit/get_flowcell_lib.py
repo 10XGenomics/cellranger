@@ -10,8 +10,8 @@ import sys
 import xml.etree.ElementTree
 
 
-def main(loc):
-    tree = xml.etree.ElementTree.parse(loc)
+def main(loc):  # noqa: ANN001, ANN201
+    tree = xml.etree.ElementTree.parse(loc)  # noqa: S314
 
     # Get flowcell ID and remove cruft from MiSeq IDs.
     flowcell = tree.getroot().findall("./Run/Flowcell")[0].text

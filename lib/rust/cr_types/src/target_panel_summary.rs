@@ -1,20 +1,30 @@
-#![expect(missing_docs)]
-use crate::reference::probe_set_reference::TargetSetFile;
+//! Target panel summary types.
+
+use crate::reference::probe_set_reference::TargetSetPath;
 use crate::types::TargetingMethod;
 use martian_derive::martian_filetype;
 use martian_filetypes::json_file::JsonFormat;
 use serde::{Deserialize, Serialize};
 
 martian_filetype!(_TargetPanelSummaryFile, "tps");
+
+/// Martian file format for target panel summaries.
 pub type TargetPanelSummaryFormat = JsonFormat<_TargetPanelSummaryFile, TargetPanelSummary>;
 
+/// Summary information about a target panel.
 #[derive(Serialize, Deserialize)]
 pub struct TargetPanelSummary {
+    /// Hash of the target panel file.
     pub target_panel_hash: String,
+    /// Human-readable name of the target panel.
     pub target_panel_name: String,
-    pub target_panel_path: TargetSetFile,
+    /// Path to the target panel file.
+    pub target_panel_path: TargetSetPath,
+    /// Number of genes in the target panel.
     pub target_panel_gene_count: i32,
+    /// Type of target panel (e.g., "custom", "predesigned").
     pub target_panel_type: String,
+    /// Targeting method used (e.g., hybrid capture, templated ligation).
     pub targeting_method: TargetingMethod,
 }
 

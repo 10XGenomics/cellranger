@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
 """Convert antibody_analysis folder out to a single file aggregate_barcodes.csv out."""
@@ -28,29 +26,29 @@ stage GET_AGGREGATE_BARCODES_OUT(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """GET_AGGREGATE_BARCODES_OUT stage inputs."""
 
-    antibody_analysis: None | mro_filetypes.path
+    antibody_analysis: mro_filetypes.path | None
     is_multi: bool
-    multiplexing_method: None | str
+    multiplexing_method: str | None
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """GET_AGGREGATE_BARCODES_OUT stage outputs."""
 
-    aggregate_barcodes: None | mro_filetypes.csv
+    aggregate_barcodes: mro_filetypes.csv | None
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """GET_AGGREGATE_BARCODES_OUT chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """GET_AGGREGATE_BARCODES_OUT chunk outputs."""
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
     make_aggregate_file = True
     if args.is_multi:
         if args.multiplexing_method is None:

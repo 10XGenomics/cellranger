@@ -1,7 +1,7 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2017 10x Genomics, Inc. All rights reserved.
 #
+"""Checks that per-sample matrices are compatible before aggregation."""
+
 from __future__ import annotations
 
 import math
@@ -33,14 +33,14 @@ stage CHECK_INVARIANTS(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """CHECK_INVARIANTS stage inputs."""
 
     input_sample_defs: list[dict]  # TODO: be more specific with the type here
     merged_raw_gene_bc_matrices_h5: mro_filetypes.h5
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """CHECK_INVARIANTS stage outputs."""
 
     summary: mro_filetypes.json
@@ -50,7 +50,7 @@ ChunkInputs = StageInputs
 ChunkOutputs = StageOutputs
 
 
-def split(args: StageInputs):
+def split(args: StageInputs):  # noqa: ANN201
     matrix_mem_gb = int(
         1.5 * cr_matrix.CountMatrix.get_mem_gb_from_matrix_h5(args.merged_raw_gene_bc_matrices_h5)
     )
@@ -73,7 +73,7 @@ def split(args: StageInputs):
     return {"chunks": [], "join": join_args}
 
 
-def _update_barcode_counts(
+def _update_barcode_counts(  # noqa: ANN202
     mc: MoleculeCounter,
     mol_gem_group: Iterable[int],
     gem_groups: list[int],
@@ -92,7 +92,7 @@ def _update_barcode_counts(
         input_bc_counts[(library_id, gg)] = full_input_bc_counts[trimmed_bc_idx]
 
 
-def _update_feature_counts(
+def _update_feature_counts(  # noqa: ANN202
     mc: MoleculeCounter,
     mol_gem_group: Iterable[int],
     gem_groups: list[int],
@@ -121,7 +121,7 @@ def _update_counts(
     return len(gem_groups)
 
 
-def join(
+def join(  # pylint: disable=too-many-locals  # noqa: ANN201
     args: StageInputs,
     outs: StageOutputs,
     _chunk_defs: list[ChunkInputs],
@@ -242,15 +242,16 @@ def join(
         tk_safe_json.dump_numpy(summary, f, indent=4, sort_keys=True)
 
 
-def mol_counter_features_id_type(mol_counter):
+def mol_counter_features_id_type(mol_counter):  # noqa: ANN001, ANN201
     return ((f.id, f.feature_type) for f in mol_counter.feature_reference.feature_defs)
 
 
-def count_matrix_features_id_type(count_matrix):
+def count_matrix_features_id_type(count_matrix):  # noqa: ANN001, ANN201
     return ((f.id, f.feature_type) for f in count_matrix.feature_ref.feature_defs)
 
 
-def count_matrix_target_features(count_matrix):
+def count_matrix_target_features(count_matrix):  # noqa: ANN001, ANN201
+    """Return the set of (id, feature_type) for a matrix's targeted features, or None if untargeted."""
     target_feature_indices = count_matrix.feature_ref.get_target_feature_indices()
     if target_feature_indices is None:
         return None
@@ -262,7 +263,7 @@ def count_matrix_target_features(count_matrix):
         }
 
 
-def load_target_feature_ids(sample_defs):
+def load_target_feature_ids(sample_defs):  # noqa: ANN001, ANN201
     """Load the ids of target features from the first targeted sample in sample_defs,.
 
     or else None if there is no targeted sample. For the result to be meaningful we

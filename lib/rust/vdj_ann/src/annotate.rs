@@ -1,7 +1,5 @@
 //! This file contains code to annotate a contig, in the sense of finding alignments
 //! to VDJ reference contigs.  Also to find CDR3 sequences.  And some related things.
-// Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![expect(missing_docs)]
 
 use crate::align::affine_align;
 use crate::refx::RefData;
@@ -33,6 +31,7 @@ fn percent_ratio(a: usize, b: usize) -> f64 {
 // START CODONS
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
+/// Print the positions of start codons in the given sequence.
 pub fn print_start_codon_positions(tig: &DnaString, log: &mut Vec<u8>) {
     let mut starts = Vec::<usize>::new();
     if tig.len() < 3 {
@@ -66,6 +65,7 @@ pub fn print_start_codon_positions(tig: &DnaString, log: &mut Vec<u8>) {
 //
 // ◼ Ns are incorrectly handled.  See lena 100349 for lots of examples.
 
+/// Assign a chain type to a given DNA sequence.
 pub fn chain_type(b: &DnaString, rkmers_plus_full_20: &[(Kmer20, i32, i32)], rtype: &[i32]) -> i8 {
     const N: usize = 7;
     let k = 20;
@@ -209,6 +209,7 @@ impl Alignment {
     }
 }
 
+/// Annotate a DNA sequence.
 pub fn annotate_seq(
     b: &DnaString,
     refdata: &RefData,
@@ -293,6 +294,7 @@ const K: usize = 12;
 const MAX_RATE: f64 = 0.15;
 const MIN_PERF_EXT: usize = 5;
 
+/// Core function to annotate a DNA sequence.
 pub fn annotate_seq_core(
     b: &DnaString,
     refdata: &RefData,
@@ -1361,7 +1363,7 @@ fn find_indels_in_v_or_utr(
 
             if tot1 == tot2 && aligns[t] == 2 {
                 let mut mis = annx[i1].mismatches.clone();
-                #[allow(clippy::needless_range_loop)]
+                #[expect(clippy::needless_range_loop)]
                 for p in l1 + len1..l2 {
                     if b_seq[p] != refdata.refs[t].get((p as i32 + off1) as usize) {
                         mis.push(p as i32);
@@ -1555,7 +1557,7 @@ fn find_indels_in_v_or_utr(
                 to_delete[i2] = true;
                 len1 = (annx[i2].tig_start + annx[i2].len - annx[i1].tig_start) as usize;
                 annx[i1].len = len1 as i32;
-                annx[i1].mismatches.truncate(0);
+                annx[i1].mismatches.clear();
                 for j in 0..len1 {
                     if b_seq[l1 + j] != refdata.refs[t].get(p1 + j) {
                         annx[i1].mismatches.push((l1 + j) as i32);
@@ -1567,8 +1569,8 @@ fn find_indels_in_v_or_utr(
                 annx[i1].len = len1 as i32;
                 annx[i2].len = len2 as i32;
                 annx[i2].ref_start = p2 as i32;
-                annx[i1].mismatches.truncate(0);
-                annx[i2].mismatches.truncate(0);
+                annx[i1].mismatches.clear();
+                annx[i2].mismatches.clear();
                 for j in 0..len1 {
                     if b_seq[l1 + j] != refdata.refs[t].get(p1 + j) {
                         annx[i1].mismatches.push((l1 + j) as i32);
@@ -2660,8 +2662,7 @@ fn remove_subsumed_extended_alignments(rheaders: &[String], annx: &mut Vec<Align
 // PRINT ANNOTATIONS
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
-// Print annotations, marking any V annotations that are out of frame.
-
+/// Print annotations, marking any V annotations that are out of frame.
 pub fn print_some_annotations(
     refdata: &RefData,
     ann: &[Annotation],
@@ -2708,6 +2709,7 @@ pub fn print_some_annotations(
     }
 }
 
+/// Print annotations for a DNA sequence.
 pub fn print_annotations(
     b: &DnaString,
     refdata: &RefData,
@@ -2754,13 +2756,17 @@ const CDR3_MIN_LEN: usize = 5;
 const LEFT_FLANK_MIN_SCORE: usize = 3;
 const RIGHT_FLANK_MIN_SCORE: usize = 4;
 
+/// A CDR3 annotation.
 pub struct CDR3Annotation {
+    /// Start position on the contig.
     pub start_position_on_contig: usize,
+    /// Amino acid sequence.
     pub aa_seq: Vec<u8>,
     left_flank_score: usize,
     right_flank_score: usize,
 }
 
+/// Find CDR3 regions in a contig.
 pub fn get_cdr3(contig: &DnaStringSlice<'_>) -> Vec<CDR3Annotation> {
     const MIN_TOTAL_CDR3_SCORE: usize = 10; // about as high as one can go
 
@@ -2862,10 +2868,10 @@ pub fn get_cdr3(contig: &DnaStringSlice<'_>) -> Vec<CDR3Annotation> {
         .map(|cdr3| cdr3.left_flank_score + cdr3.right_flank_score)
         .max()
         .unwrap_or(0);
-    let to_delete = found_cdr3s
+    let to_delete: Vec<_> = found_cdr3s
         .iter()
         .map(|cdr3| cdr3.left_flank_score + cdr3.right_flank_score < max_score)
-        .collect::<Vec<_>>();
+        .collect();
     erase_if(&mut found_cdr3s, &to_delete);
     found_cdr3s.sort_by_key(|cdr3| cdr3.start_position_on_contig);
 
@@ -2880,6 +2886,7 @@ pub fn get_cdr3(contig: &DnaStringSlice<'_>) -> Vec<CDR3Annotation> {
     found_cdr3s
 }
 
+/// Print CDR3 regions in a contig.
 pub fn print_cdr3(tig: &DnaStringSlice<'_>, log: &mut Vec<u8>) {
     let cdr3_anns = get_cdr3(tig);
     for cdr3 in cdr3_anns {
@@ -2939,6 +2946,7 @@ fn cdr3_loc<'a>(
 // CDR3 positions on it, constrained by the annotation.  This uses empirically
 // determined bounds relative to that annotation.
 
+/// Find CDR3 regions using annotations.
 pub fn get_cdr3_using_ann(
     tig: &DnaString,
     refdata: &RefData,
@@ -2996,6 +3004,7 @@ pub fn get_cdr3_using_ann(
         .collect()
 }
 
+/// Print CDR3 regions using annotations.
 pub fn print_cdr3_using_ann(
     tig: &DnaString,
     refdata: &RefData,
@@ -3029,25 +3038,40 @@ pub fn print_cdr3_using_ann(
 // EXTEND_PENALTY = 1
 // which are copied from cellranger/lib/python/cellranger/vdj/constants.py.
 
+/// A feature in an annotation.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct AnnotationFeature {
-    pub chain: VdjChain,        // chain type of the reference record, e.g. TRA
-    pub display_name: String,   // same as gene_name
-    pub feature_id: usize,      // id of reference record
-    pub gene_name: String,      // name of reference record e.g. TRAV14-1
-    pub region_type: VdjRegion, // region type e.g. L-REGION+V-REGION
+    /// Chain type of the reference record, e.g. TRA.
+    pub chain: VdjChain,
+    /// Same as gene_name.
+    pub display_name: String,
+    /// ID of reference record.
+    pub feature_id: usize,
+    /// Name of reference record e.g. TRAV14-1.
+    pub gene_name: String,
+    /// Region type e.g. L-REGION+V-REGION.
+    pub region_type: VdjRegion,
 }
 
+/// A unit of annotation.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct AnnotationUnit {
-    pub contig_match_start: usize,     // start on contig
-    pub contig_match_end: usize,       // stop on contig
-    pub annotation_match_start: usize, // start on reference record
-    pub annotation_match_end: usize,   // stop on reference record
-    pub annotation_length: usize,      // length of reference record
-    pub cigar: String,                 // cigar of the alignment
-    pub score: i32,                    // score of the alignment
-    pub feature: AnnotationFeature,    // feature type
+    /// Start position on contig.
+    pub contig_match_start: usize,
+    /// Stop position on contig.
+    pub contig_match_end: usize,
+    /// Start position on reference record.
+    pub annotation_match_start: usize,
+    /// Stop position on reference record.
+    pub annotation_match_end: usize,
+    /// Length of reference record.
+    pub annotation_length: usize,
+    /// Cigar of the alignment.
+    pub cigar: String,
+    /// Score of the alignment.
+    pub score: i32,
+    /// Feature type.
+    pub feature: AnnotationFeature,
 }
 
 impl AnnotationUnit {
@@ -3179,12 +3203,16 @@ impl AnnotationUnit {
     }
 }
 
+/// Information about a clonotype.
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 pub struct ClonotypeInfo {
+    /// Raw clonotype ID.
     #[serde(default)]
     pub raw_clonotype_id: Option<String>,
+    /// Raw consensus ID.
     #[serde(default)]
     pub raw_consensus_id: Option<String>,
+    /// Exact subclonotype ID.
     #[serde(default)]
     pub exact_subclonotype_id: Option<String>,
 }
@@ -3195,79 +3223,110 @@ impl ClonotypeInfo {
     }
 }
 
+/// A region on a contig.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Region {
+    /// Start position.
     pub start: usize,
+    /// Stop position.
     pub stop: usize,
+    /// Nucleotide sequence.
     pub nt_seq: String,
+    /// Amino acid sequence.
     pub aa_seq: String,
 }
 
+/// Support for a junction.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct JunctionSupport {
+    /// Number of reads.
     pub reads: i32,
+    /// Number of UMIs.
     pub umis: i32,
 }
 
+/// Annotation for a contig.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct ContigAnnotation {
-    // raw data for the contig
-    pub barcode: String,     // the barcode
-    pub contig_name: String, // name of the contig
-    pub sequence: String,    // nucleotide sequence for contig
-    pub quals: String,       // contig quality scores
+    /// The barcode.
+    pub barcode: String,
+    /// Name of the contig.
+    pub contig_name: String,
+    /// Nucleotide sequence for contig.
+    pub sequence: String,
+    /// Contig quality scores.
+    pub quals: String,
+    /// Fraction of reads for this barcode provided as input to assembly.
     pub fraction_of_reads_for_this_barcode_provided_as_input_to_assembly: Option<f64>,
 
-    // contig support
-    pub read_count: usize, // number of reads assigned to contig
-    pub umi_count: usize,  // number of UMIs assigned to the contig
+    /// Number of reads assigned to contig.
+    pub read_count: usize,
+    /// Number of UMIs assigned to the contig.
+    pub umi_count: usize,
 
-    // amino acid sequence
-    //
-    // The start position of the amino acid sequence on the contig is unspecified.
-    // ◼ This seems like a flaw.
-    pub start_codon_pos: Option<usize>, // start pos on contig of start codon
-    pub stop_codon_pos: Option<usize>,  // start pos on contig of stop codon
-    pub aa_sequence: Option<String>,    // amino acid sequence
-    pub frame: Option<usize>,           // null and never changed (unused field)
+    /// Start position on contig of start codon.
+    pub start_codon_pos: Option<usize>,
+    /// Start position on contig of stop codon.
+    pub stop_codon_pos: Option<usize>,
+    /// Amino acid sequence.
+    pub aa_sequence: Option<String>,
+    /// Frame (null and never changed, unused field).
+    pub frame: Option<usize>,
 
-    // CDR3
-    pub cdr3: Option<String>,      // amino acid sequence for CDR3, or null
-    pub cdr3_seq: Option<String>,  // nucleotide sequence for CDR3, or null
-    pub cdr3_start: Option<usize>, // start position in bases on contig of CDR3
-    pub cdr3_stop: Option<usize>,  // stop position in bases on contig of CDR3
+    /// Amino acid sequence for CDR3, or null.
+    pub cdr3: Option<String>,
+    /// Nucleotide sequence for CDR3, or null.
+    pub cdr3_seq: Option<String>,
+    /// Start position in bases on contig of CDR3.
+    pub cdr3_start: Option<usize>,
+    /// Stop position in bases on contig of CDR3.
+    pub cdr3_stop: Option<usize>,
 
-    // CDR* and FWR* regions. There are not filled in here
-    // CDR3 follows a different convention here to ensure backwards compatibility
+    /// FWR1 region.
     pub fwr1: Option<Region>,
+    /// CDR1 region.
     pub cdr1: Option<Region>,
+    /// FWR2 region.
     pub fwr2: Option<Region>,
+    /// CDR2 region.
     pub cdr2: Option<Region>,
+    /// FWR3 region.
     pub fwr3: Option<Region>,
+    /// FWR4 region.
     pub fwr4: Option<Region>,
 
-    // annotations
+    /// The annotations.
     #[serde(default)]
-    pub annotations: Vec<AnnotationUnit>, // the annotations
-    pub clonotype: Option<String>, // null, filled in later
+    pub annotations: Vec<AnnotationUnit>,
+    /// Clonotype (null, filled in later).
+    pub clonotype: Option<String>,
+    /// Empty initially, may be filled in later.
     #[serde(default)]
-    pub info: ClonotypeInfo, // Empty initially, may be filled in later
+    pub info: ClonotypeInfo,
 
-    // state of the contig
-    pub high_confidence: bool,    // declared high confidence?
-    pub is_cell: bool,            // was the barcode declared a cell?
-    pub productive: Option<bool>, // productive?  (null means not full length)
+    /// Declared high confidence?
+    pub high_confidence: bool,
+    /// Was the barcode declared a cell?
+    pub is_cell: bool,
+    /// Productive? (null means not full length).
+    pub productive: Option<bool>,
+    /// True and never changed (unused field).
     #[serde(default = "set_true")]
-    pub filtered: bool, // true and never changed (unused field)
-    /// criteria used to asess productive status
+    pub filtered: bool,
+    /// Criteria used to assess productive status.
     pub productive_criteria: Option<ContigStatus>,
 
-    pub is_gex_cell: Option<bool>, // Was the barcode declared a cell by Gene expression data, if available
-    pub is_asm_cell: Option<bool>, // Was the barcode declared a cell by the VDJ assembler
+    /// Was the barcode declared a cell by Gene expression data, if available.
+    pub is_gex_cell: Option<bool>,
+    /// Was the barcode declared a cell by the VDJ assembler.
+    pub is_asm_cell: Option<bool>,
 
-    pub full_length: Option<bool>, // New field added in CR 4.1. None if the field is not set
+    /// New field added in CR 4.1. None if the field is not set.
+    pub full_length: Option<bool>,
 
-    pub junction_support: Option<JunctionSupport>, // New field added in CR 7.2. Coverage of junction region for a good contig
+    /// New field added in CR 7.2. Coverage of junction region for a good contig.
+    pub junction_support: Option<JunctionSupport>,
+    /// Sample name.
     pub sample: Option<String>,
 }
 
@@ -3276,11 +3335,12 @@ fn set_true() -> bool {
 }
 
 impl ContigAnnotation {
-    // Given the alignment entities produced by annotate_seq, produce a
-    // ContigAnnotation.  This is done so as to produce at most one V, D, J and C,
-    // each.  Pairs of alignment entities that are separated by an indel get
-    // collapsed in this process.
-    #[allow(clippy::too_many_arguments)]
+    /// Build a ContigAnnotation from annotate_seq output.
+    /// Given the alignment entities produced by annotate_seq, produce a
+    /// ContigAnnotation. This is done so as to produce at most one V, D, J and C,
+    /// each. Pairs of alignment entities that are separated by an indel get
+    /// collapsed in this process.
+    #[expect(clippy::too_many_arguments)]
     pub fn from_annotate_seq(
         b: &DnaString,                     // the contig
         q: &[u8],                          // qual scores for the contig
@@ -3398,8 +3458,8 @@ impl ContigAnnotation {
         ann
     }
 
-    // Produce a ContigAnnotation from a sequence.
-    #[allow(clippy::too_many_arguments)]
+    /// Produce a ContigAnnotation from a sequence.
+    #[expect(clippy::too_many_arguments)]
     pub fn from_seq(
         b: &DnaString,                  // the contig
         q: &[u8],                       // qual scores for the contig
@@ -3410,9 +3470,11 @@ impl ContigAnnotation {
         high_confidence: bool,          // declared high confidence?
         is_cell: bool,                  // was the barcode declared a cell?
         jsupp: Option<JunctionSupport>, // num reads, umis supporting junction
+        allow_partial_v: bool,          // productive without the start of V?
     ) -> ContigAnnotation {
         let ann = annotate_seq(b, refdata, true, false, true);
-        let (is_productive, productive_criteria) = is_productive_contig(b, refdata, &ann);
+        let (is_productive, productive_criteria) =
+            is_productive_contig(b, refdata, &ann, allow_partial_v);
         ContigAnnotation::from_annotate_seq(
             b,
             q,
@@ -3429,8 +3491,7 @@ impl ContigAnnotation {
         )
     }
 
-    // Print.
-
+    /// Print the annotation as JSON.
     pub fn print(&self, log: &mut Vec<u8>) {
         log.append(&mut serde_json::to_vec_pretty(&self).unwrap());
     }
@@ -3443,14 +3504,17 @@ impl ContigAnnotation {
     }
 
     /// Find gene name corresponding to the given region if it exists
-    pub fn get_gene_name(&self, region: VdjRegion) -> Option<&String> {
-        self.get_region(region).map(|unit| &unit.feature.gene_name)
+    pub fn get_gene_name(&self, region: VdjRegion) -> Option<&str> {
+        self.get_region(region)
+            .map(|unit| unit.feature.gene_name.as_str())
     }
 
+    /// Check if the contig is productive.
     pub fn is_productive(&self) -> bool {
         self.productive.unwrap_or(false)
     }
 
+    /// Check if the contig is full length.
     pub fn is_full_length(&self) -> bool {
         self.full_length.unwrap_or_else(|| {
             check_full_length(self.get_region(VdjRegion::V), self.get_region(VdjRegion::J))
@@ -3533,6 +3597,7 @@ fn make_annotation_units(
 mod tests {
     use super::*;
     use crate::refx;
+    use crate::transcript::junction_seq;
     use std::path::Path;
 
     #[test]
@@ -3572,6 +3637,7 @@ mod tests {
             true,  // high_confidence
             false, // is_cell, should be changed to None
             None,
+            false,
         );
 
         // println!("{:#?}", annotation);
@@ -3632,10 +3698,177 @@ mod tests {
             true,
             true,
             None,
+            false,
         );
         println!("V-REGION: {:?}", annotation.get_region(VdjRegion::V));
         println!("J-REGION: {:?}", annotation.get_region(VdjRegion::J));
         assert!(annotation.cdr3.is_none());
         assert!(!annotation.is_productive());
+    }
+
+    /// Return the sequence of the tiny reference record whose header contains `tag`.
+    fn tiny_ref_sequence(tag: &str) -> String {
+        let fasta = std::fs::read_to_string("test/inputs/tiny_ref.fa").unwrap();
+        fasta
+            .lines()
+            .tuples()
+            .find(|(header, _)| header.contains(tag))
+            .unwrap_or_else(|| panic!("no record matching {tag}"))
+            .1
+            .to_string()
+    }
+
+    /// Return a productive IGH contig and the reference it was built from.
+    ///
+    /// The contig is the 5' UTR, the V region and the J region, so the V start
+    /// is at the end of the UTR.
+    fn productive_igh_contig() -> (String, usize, RefData) {
+        let utr = tiny_ref_sequence("5'UTR");
+        let contig =
+            utr.clone() + &tiny_ref_sequence("L-REGION+V-REGION") + &tiny_ref_sequence("J-REGION");
+        let refdata = RefData::from_fasta(Path::new("test/inputs/tiny_ref.fa")).unwrap();
+        (contig, utr.len(), refdata)
+    }
+
+    fn annotate_contig(
+        sequence: &str,
+        refdata: &RefData,
+        allow_partial_v: bool,
+    ) -> ContigAnnotation {
+        let contig = DnaString::from_acgt_bytes(sequence.as_bytes());
+        let quals = vec![30; sequence.len()];
+        ContigAnnotation::from_seq(
+            &contig,
+            &quals,
+            "AAACCTGAGAAACCAT-1_contig_1",
+            refdata,
+            100,
+            10,
+            true,
+            true,
+            None,
+            allow_partial_v,
+        )
+    }
+
+    #[test]
+    fn test_partial_v_leaves_contig_with_v_start_unchanged() {
+        let (sequence, _, refdata) = productive_igh_contig();
+        let annotation = annotate_contig(&sequence, &refdata, false);
+        assert!(annotation.is_productive());
+        assert_eq!(annotate_contig(&sequence, &refdata, true), annotation);
+    }
+
+    #[test]
+    fn test_partial_v_productive_without_v_start() {
+        let (sequence, utr_len, refdata) = productive_igh_contig();
+        // Remove the UTR and the first 100 bases of the V region, so the contig
+        // starts within the V region.
+        let truncated = &sequence[utr_len + 100..];
+        let strict = annotate_contig(truncated, &refdata, false);
+        assert!(strict.cdr3.is_some());
+        assert!(!strict.is_productive());
+
+        let relaxed = annotate_contig(truncated, &refdata, true);
+        assert!(relaxed.is_productive());
+        assert!(!relaxed.is_full_length());
+        let criteria = relaxed.productive_criteria.unwrap();
+        assert_eq!(criteria.full_length, Some(false));
+        assert_eq!(criteria.has_v_start, Some(false));
+        assert_eq!(criteria.in_frame, Some(true));
+        assert_eq!(criteria.no_premature_stop, Some(true));
+        assert_eq!(criteria.has_cdr3, Some(true));
+        assert_eq!(criteria.has_expected_size, Some(true));
+    }
+
+    #[test]
+    fn test_partial_v_frame_follows_reference() {
+        let (sequence, utr_len, refdata) = productive_igh_contig();
+        let truncated = DnaString::from_acgt_bytes(&sequence.as_bytes()[utr_len + 100..]);
+        let mut ann = annotate_seq(&truncated, &refdata, true, false, true);
+        assert!(is_productive_contig(&truncated, &refdata, &ann, true).0);
+
+        // Phase of the end of J relative to the V start extrapolated from the leftmost V alignment.
+        // A full-length contig requires it to be 1.
+        let phase = |ann: &[Annotation]| {
+            let v = ann
+                .iter()
+                .find(|a| refdata.is_v(a.ref_id as usize))
+                .unwrap();
+            let j = ann
+                .iter()
+                .find(|a| refdata.is_j(a.ref_id as usize))
+                .unwrap();
+            (j.tig_start + j.match_len - (v.tig_start - v.ref_start)).rem_euclid(3)
+        };
+        assert_eq!(phase(&ann), 1);
+
+        // Moving the V alignment by whole codons along the reference keeps the frame.
+        for a in ann.iter_mut().filter(|a| refdata.is_v(a.ref_id as usize)) {
+            a.ref_start += 3;
+        }
+        assert_eq!(phase(&ann), 1);
+        assert!(is_productive_contig(&truncated, &refdata, &ann, true).0);
+
+        // Moving it by one or two bases puts the end of J out of frame with the V reference,
+        // so the contig is not productive although it has an open reading frame.
+        for shift in [1, 2] {
+            for a in ann.iter_mut().filter(|a| refdata.is_v(a.ref_id as usize)) {
+                a.ref_start += 1;
+            }
+            assert_ne!(phase(&ann), 1);
+            let (is_productive, status) = is_productive_contig(&truncated, &refdata, &ann, true);
+            assert!(!is_productive, "shift {shift}");
+            assert_eq!(status.in_frame, Some(false));
+        }
+    }
+
+    #[test]
+    fn test_partial_v_rejects_frameshift() {
+        let (sequence, utr_len, refdata) = productive_igh_contig();
+        // Delete a base between the V start and the CDR3 of the truncated contig.
+        let mut truncated = sequence[utr_len + 100..].to_string();
+        truncated.remove(50);
+        assert!(!annotate_contig(&truncated, &refdata, true).is_productive());
+    }
+
+    #[test]
+    fn test_partial_v_rejects_premature_stop() {
+        let (sequence, utr_len, refdata) = productive_igh_contig();
+        // The V region starts at the start codon, so codon boundaries are
+        // multiples of three from the end of the UTR. Replace the codon at V
+        // offset 150 with a stop codon.
+        let mut contig = sequence.clone();
+        contig.replace_range(utr_len + 150..utr_len + 153, "TAA");
+        let truncated = &contig[utr_len + 100..];
+        assert!(!annotate_contig(truncated, &refdata, true).is_productive());
+    }
+
+    #[test]
+    fn test_partial_v_productive_contig_has_junction_sequence() {
+        let (sequence, utr_len, refdata) = productive_igh_contig();
+        let v_len = tiny_ref_sequence("L-REGION+V-REGION").len();
+        let productive: Vec<&str> = (1..v_len)
+            .map(|kept_v_len| &sequence[utr_len + v_len - kept_v_len..])
+            .filter(|truncated| annotate_contig(truncated, &refdata, true).is_productive())
+            .collect();
+        for truncated in &productive {
+            let contig = DnaString::from_acgt_bytes(truncated.as_bytes());
+            let ann = annotate_seq(&contig, &refdata, true, false, true);
+            let mut junction = DnaString::new();
+            junction_seq(&contig, &refdata, &ann, &mut junction);
+            assert_eq!(junction.len(), 100);
+        }
+        let productive_lengths: Vec<_> = productive.iter().map(|t| t.len()).collect();
+        assert!(productive_lengths.contains(&100));
+        assert!(productive_lengths.iter().all(|&len| len >= 100));
+    }
+
+    #[test]
+    fn test_partial_v_rejects_contig_without_j() {
+        let (sequence, utr_len, refdata) = productive_igh_contig();
+        let v_len = tiny_ref_sequence("L-REGION+V-REGION").len();
+        let truncated = &sequence[utr_len + 100..utr_len + v_len];
+        assert!(!annotate_contig(truncated, &refdata, true).is_productive());
     }
 }

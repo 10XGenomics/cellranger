@@ -1,10 +1,9 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 #
 
 """Functions for summarizing a CountMatrix."""
 
+# pylint: disable=too-many-locals
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -38,14 +37,7 @@ def _get_conf_mapped_reads(summary: Mapping, genomes: Collection[str], library_t
     prefix = rna_library.get_library_type_metric_prefix(library_type)
     conf_mapped_metrics = [
         prefix
-        + "_".join(
-            [
-                ref,
-                cr_constants.TRANSCRIPTOME_REGION,
-                cr_constants.CONF_MAPPED_READ_TYPE,
-                "reads_frac",
-            ]
-        )
+        + f"{ref}_{cr_constants.TRANSCRIPTOME_REGION}_{cr_constants.CONF_MAPPED_READ_TYPE}_reads_frac"
         for ref in genomes
     ]
     total_reads = _get_total_reads(summary, library_type)
@@ -82,7 +74,7 @@ MATRIX_REPORT_READ_TYPES = (
 MATRIX_USE_MATRIX_FOR_READ_TYPE = (cr_constants.CONF_MAPPED_DEDUPED_READ_TYPE,)
 
 
-def _report_genome_agnostic_metrics(
+def _report_genome_agnostic_metrics(  # noqa: PLR0913, PLR0917, PLR0915
     ftype: str,
     matrix: CountMatrix | CountMatrixView,
     barcode_summary_h5: h5.File,
@@ -316,7 +308,7 @@ def _report(
     d["filtered_bcs_total_unique_genes_detected"] = total_genes_detected
     d["filtered_bcs_total_counts"] = total_counts
 
-    def _summarize_per_barcode(a):
+    def _summarize_per_barcode(a):  # noqa: ANN001, ANN202
         mean = np.mean(a)
         stddev = np.std(a)
         return {
@@ -401,7 +393,7 @@ def load_per_barcode_metrics(per_barcode_metrics_path: str | bytes) -> dict[byte
     return {ensure_binary(row["barcode"]): int(row["raw_reads"]) for row in reader}
 
 
-def report_genomes(
+def report_genomes(  # noqa: ANN201
     matrix: CountMatrix,
     reads_summary: Mapping,
     barcode_summary_h5_path: bytes | str,
@@ -433,7 +425,7 @@ def report_genomes(
     # assert len(cell_bc_seqs) == len(genomes)
 
     # Compute genome-agnostic metrics
-    feature_types = sorted(list({f.feature_type for f in matrix.feature_ref.feature_defs}))
+    feature_types = sorted({f.feature_type for f in matrix.feature_ref.feature_defs})
     for ftype in feature_types:
         total_reads = _get_total_reads(reads_summary, ftype)
         if total_reads == 0:
@@ -479,8 +471,8 @@ def report_genomes(
                     prefix,
                 )
 
-                for key, value in genome_summary.items():
-                    key = "_".join([genome, key])
+                for key_raw, value in genome_summary.items():
+                    key = f"{genome}_{key_raw}"
                     m[key] = value
 
             # Compute genome-agnostic median/mean UMI per cell across all genomes
@@ -499,8 +491,8 @@ def report_genomes(
                 sample_bc_indices,
                 prefix,
             )
-            for key, value in genome_summary.items():
-                key = "_".join([rna_library.MULTI_REFS_PREFIX, key])
+            for key_raw, value in genome_summary.items():
+                key = f"{rna_library.MULTI_REFS_PREFIX}_{key_raw}"
                 m[key] = value
 
         # Prepend feature type to metric keys

@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2025 10X Genomics, Inc. All rights reserved.
 #
 """Generate library plots for multi web summary.
@@ -48,14 +46,17 @@ stage GENERATE_LIBRARY_PLOTS(
     in  ReferenceInfo      reference_info,
     # for jibes biplot
     in  pickle             tag_assigner_pickle,
-    # for barnyard biplot and cmo UMAP plot
+    # for cmo UMAP plot
     in  path               analysis,
+    # for barnyard biplot
+    in  path               multi_genome_json,
     # cmo UMAP plot
     in  json               cells_per_tag,
     in  json               non_singlet_barcodes,
     in  BarcodeAssignments force_sample_barcodes,
     in  string             multiplexing_method,
     out json               library_to_barcode_rank,
+    out json               barcode_rank_metrics,
     out json               jibes_biplot_histogram,
     out json               barnyard_biplot,
     out json               cmo_projection_plot,
@@ -67,39 +68,41 @@ stage GENERATE_LIBRARY_PLOTS(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """GENERATE_LIBRARY_PLOTS stage inputs."""
 
     disable_count: bool
     barcode_summary_h5: mro_filetypes.h5
     filtered_barcodes: mro_filetypes.csv
     reference_info: mro_structs.ReferenceInfo
-    tag_assigner_pickle: None | mro_filetypes.pickle
-    analysis: None | mro_filetypes.path
-    cells_per_tag: None | mro_filetypes.json
-    non_singlet_barcodes: None | mro_filetypes.json
-    force_sample_barcodes: None | mro_structs.BarcodeAssignments
-    multiplexing_method: None | str
+    tag_assigner_pickle: mro_filetypes.pickle | None
+    analysis: mro_filetypes.path | None
+    multi_genome_json: mro_filetypes.path | None
+    cells_per_tag: mro_filetypes.json | None
+    non_singlet_barcodes: mro_filetypes.json | None
+    force_sample_barcodes: mro_structs.BarcodeAssignments | None
+    multiplexing_method: str | None
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """GENERATE_LIBRARY_PLOTS stage outputs."""
 
-    library_to_barcode_rank: None | mro_filetypes.json
-    jibes_biplot_histogram: None | mro_filetypes.json
-    barnyard_biplot: None | mro_filetypes.json
-    cmo_projection_plot: None | mro_filetypes.json
+    library_to_barcode_rank: mro_filetypes.json | None
+    barcode_rank_metrics: mro_filetypes.json | None
+    jibes_biplot_histogram: mro_filetypes.json | None
+    barnyard_biplot: mro_filetypes.json | None
+    cmo_projection_plot: mro_filetypes.json | None
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """GENERATE_LIBRARY_PLOTS chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """GENERATE_LIBRARY_PLOTS chunk outputs."""
 
 
-def split(args: StageInputs):
+def split(args: StageInputs):  # noqa: ANN201
     if args.multiplexing_method is not None:
         multiplexing_method = BarcodeMultiplexingType(args.multiplexing_method)
         hashtag_gib = 4 if multiplexing_method.is_cell_multiplexed() else 0
@@ -121,7 +124,7 @@ def split(args: StageInputs):
     return {"chunks": [], "join": {"__mem_gb": mem_gib}}
 
 
-def join(
+def join(  # noqa: ANN201
     args: StageInputs,
     outs: StageOutputs,
     _chunk_defs: list[ChunkInputs],
@@ -129,6 +132,7 @@ def join(
 ):
     if args.disable_count:
         outs.library_to_barcode_rank = None
+        outs.barcode_rank_metrics = None
         outs.jibes_biplot_histogram = None
         outs.barnyard_biplot = None
         outs.cmo_projection_plot = None
@@ -150,7 +154,8 @@ def join(
         barcode_summary,
         genomes,
         outs.library_to_barcode_rank,
-        restrict_barcodes=set(),
+        outs.barcode_rank_metrics,
+        restrict_barcode_mask=None,
     )
 
     # JIBES PLOTS FOR MULTI WEBSUMMARY
@@ -213,7 +218,7 @@ def join(
 
     if args.tag_assigner_pickle is not None and force_sample_barcodes is None:
         with open(args.tag_assigner_pickle, "rb") as p:
-            jibes_biplot_histogram = make_jibes_biplot_histogram(pickle.load(p))
+            jibes_biplot_histogram = make_jibes_biplot_histogram(pickle.load(p))  # noqa: S301
 
         with open(outs.jibes_biplot_histogram, "w") as out:
             json.dump(
@@ -227,12 +232,17 @@ def join(
     else:
         outs.jibes_biplot_histogram = None
 
-    # The barnyard biplot is derived from the multi-genome secondary analysis, which is
-    # absent when secondary analysis is disabled (`--no-secondary`). In that case fall
-    # through to the `else` branch and emit no biplot, mirroring the single-genome path.
-    if len(genomes) >= 2 and args.analysis is not None:
+    # The barnyard biplot is derived from the multi-genome analysis. That analysis is
+    # absent when the reference has a single genome or the matrix has too few cells. In
+    # that case fall through to the `else` branch and emit no biplot, mirroring the
+    # single-genome path.
+    multi_genome_analysis = (
+        MultiGenomeAnalysis.load_default_format(args.multi_genome_json)
+        if len(genomes) >= 2 and args.multi_genome_json is not None
+        else None
+    )
+    if multi_genome_analysis is not None:
         barnyard_biplot = initialize_barnyard_biplot_chart()
-        multi_genome_analysis = MultiGenomeAnalysis.load_default_format(args.analysis)
         populate_biplot_chart(barnyard_biplot, multi_genome_analysis)
         with open(outs.barnyard_biplot, "w") as out:
             json.dump(

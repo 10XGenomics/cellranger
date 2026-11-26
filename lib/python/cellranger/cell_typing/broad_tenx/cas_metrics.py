@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2023 10X Genomics, Inc. All rights reserved.
 #
 
@@ -55,16 +53,15 @@ def get_cas_cluster_purity(cell_types: str, analysis: str) -> dict:
         dict: A dictionary representing the cluster purity. will sum to 1 for each cluster:
     """
     with open(cell_types) as cell_types_file:
-        cell_types = dict(
-            (row[BARCODE_KEY], row[COARSE_CELL_TYPES_KEY])
-            for row in csv.DictReader(cell_types_file)
-        )
+        cell_types = {
+            row[BARCODE_KEY]: row[COARSE_CELL_TYPES_KEY] for row in csv.DictReader(cell_types_file)
+        }
 
     # Get clusters
     analysis_h5 = h5py.File(os.path.join(analysis, "analysis.h5"), "r")
     barcodes = (x.decode("utf-8") for x in analysis_h5["matrix/barcodes"][:])
     clusters = analysis_h5["/clustering/_gene_expression_graphclust/clusters"][:]
-    clusters_data = dict(zip(barcodes, clusters))
+    clusters_data = dict(zip(barcodes, clusters, strict=False))
     # Join clusters and cell types
     joined_data = (
         {"barcode": barcode, "clusters": clusters_data[barcode], COARSE_CELL_TYPES_KEY: cell_type}
@@ -111,7 +108,7 @@ def get_df_from_analysis(
                 "transformed_umap_matrix"
             ][:]
         )
-        umap_x, umap_y = zip(*umap_results)
+        umap_x, umap_y = zip(*umap_results, strict=False)
         dict_of_data["umap_x"] = umap_x
         dict_of_data["umap_y"] = umap_y
 
@@ -119,7 +116,7 @@ def get_df_from_analysis(
     return cluster_df
 
 
-def sample_df(segmentation_umap_df, group_by_key: str, max_samples=20000):
+def sample_df(segmentation_umap_df, group_by_key: str, max_samples=20000):  # noqa: ANN001, ANN201
     """Samples rows from a DataFrame to create a subset with a maximum number of rows.
 
     Args:
@@ -163,7 +160,7 @@ def get_df_from_cloupe_projection(cloupe_projection: str) -> pd.DataFrame:
 def get_cell_types_df(
     cell_types: str,
     coarse_cell_type: str = COARSE_CELL_TYPES_KEY,
-    analysis=None,
+    analysis=None,  # noqa: ANN001
 ) -> pd.DataFrame:
     """Process cell type information and optionally merge it with analysis data.
 
@@ -181,7 +178,7 @@ def get_cell_types_df(
     cell_types = pd.read_csv(cell_types)
     if analysis:
         cluster_df = get_df_from_analysis(analysis)
-        cell_types = pd.merge(cluster_df, cell_types, on="barcode", how="left")
+        cell_types = pd.merge(cluster_df, cell_types, on="barcode", how="left")  # noqa: PD015
     cell_types = cell_types[[col for col in cell_types.columns if not col.endswith("distance")]]
     cell_types = cell_types.dropna()
     cell_types["cell_type_wrapped"] = cell_types[coarse_cell_type].apply(
@@ -241,7 +238,7 @@ def cell_type_bar_chart(
     else:
         cluster_df = get_df_from_analysis(analysis)
         cell_types = pd.read_csv(cell_types)
-        cell_types = pd.merge(cluster_df, cell_types, on="barcode", how="left")
+        cell_types = pd.merge(cluster_df, cell_types, on="barcode", how="left")  # noqa: PD015
         cell_types = cell_types[[col for col in cell_types.columns if not col.endswith("distance")]]
         cell_types = cell_types.dropna()
         cell_types["cell_type_wrapped"] = cell_types[COARSE_CELL_TYPES_KEY].apply(
@@ -294,7 +291,7 @@ def prepare_cell_types_data(
     elif analysis and analysis_has_clustering(analysis):
         cluster_df = get_df_from_analysis(analysis, get_umap_coords=True)
     cell_types = get_cell_types_df(cell_types, coarse_cell_type=coarse_cell_type)
-    cell_types = pd.merge(cluster_df, cell_types, on="barcode", how="left")
+    cell_types = pd.merge(cluster_df, cell_types, on="barcode", how="left")  # noqa: PD015
     cell_types = cell_types.dropna()
     if len(cell_types) > gex_constants.MAX_WEBSHIM_BCS_DIM:
         cell_types = cell_types.sample(n=gex_constants.MAX_WEBSHIM_BCS_DIM, random_state=1)
@@ -308,16 +305,16 @@ def interpolate_spot_size(num_barcodes: int) -> float:
     return np.interp(num_barcodes, num_spots, spot_sizes)
 
 
-def base_umap_plot(  # pylint: disable=too-many-arguments, too-many-positional-arguments
+def base_umap_plot(  # noqa: PLR0913, PLR0917
     cell_types: pd.DataFrame,
     spot_size: float,
     tool_tip: list,
     color_encoding: alt.Color,
     return_chart: bool,
-    highlight=None,
-    additional_params=None,
-    configure_legend=False,
-    chart_width=450,
+    highlight=None,  # noqa: ANN001
+    additional_params=None,  # noqa: ANN001
+    configure_legend=False,  # noqa: ANN001
+    chart_width=450,  # noqa: ANN001
 ) -> dict:
     """Create the UMAP chart using Altair."""
     chart = (
@@ -341,7 +338,7 @@ def base_umap_plot(  # pylint: disable=too-many-arguments, too-many-positional-a
         .properties(width=chart_width)
     )
     if return_chart:
-        return chart  # type: ignore
+        return chart  # type: ignore  # noqa: PGH003
     return alt_utils.chart_to_json(chart)
 
 
@@ -442,7 +439,9 @@ def spatial_cell_types_plot(
             "pxl_col_in_fullres": "pixl_col_in_lowres",
         }
     )
-    tissue_positions_df = pd.merge(tissue_positions_df, cell_types, on="barcode", how="inner")
+    tissue_positions_df = pd.merge(  # noqa: PD015
+        tissue_positions_df, cell_types, on="barcode", how="inner"
+    )
     tissue_positions_df = tissue_positions_df.dropna()
 
     final_plot = make_alt_spatial_plot(
@@ -458,7 +457,7 @@ def spatial_cell_types_plot(
     return final_plot
 
 
-def get_cell_type_summary_mets(cell_types: str):
+def get_cell_type_summary_mets(cell_types: str):  # noqa: ANN201
     """Get a summary of coarse and fine cell types. Number of fine and coarse categories.
 
     Args:

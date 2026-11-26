@@ -1,9 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 #
+"""Read and write access to the per-molecule information HDF5 file."""
 
-# pylint: disable=not-an-iterable
 from __future__ import annotations
 
 import json
@@ -22,7 +20,7 @@ import cellranger.h5_constants as h5_constants
 import cellranger.hdf5 as cr_h5
 import cellranger.rna.library as rna_library
 import cellranger.utils as cr_utils
-from cellranger.feature_ref import FeatureReference
+from cellranger.feature_ref import FR_ID, FeatureReference
 from cellranger.rna.library import LIBRARY_TYPE
 from cellranger.targeted.targeted_constants import TARGETING_METHOD_TL
 from cellranger.wrapped_tables import tables
@@ -148,6 +146,8 @@ HDF5_CHUNK_SIZE = 32768
 
 # Per-barcode metadata. Sparse (not every barcode is listed)
 class BarcodeInfo(NamedTuple):
+    """Sparse (barcode_idx, library_idx, genome_idx) filter-passing records, plus genome names."""
+
     # Array-ized list of (barcode_idx, library_idx, genome_idx)
     PASS_FILTER_BARCODE_IDX = 0
     PASS_FILTER_LIBRARY_IDX = 1
@@ -164,7 +164,7 @@ BARCODE_INFO_DTYPES = {
 }
 
 
-def _write_barcodes(mc: MoleculeCounter, barcodes):
+def _write_barcodes(mc: MoleculeCounter, barcodes):  # noqa: ANN001, ANN202
     """Writes the barcodes to the molecule info.
 
     Args:
@@ -191,7 +191,7 @@ def _write_barcodes(mc: MoleculeCounter, barcodes):
         )
 
 
-def create_dataset(mc: MoleculeCounter, name: str):
+def create_dataset(mc: MoleculeCounter, name: str):  # noqa: ANN201
     col_type = MOLECULE_INFO_COLUMNS[name]
     mc.columns[name] = mc.h5.create_dataset(
         name,
@@ -203,7 +203,10 @@ def create_dataset(mc: MoleculeCounter, name: str):
     )
 
 
-def get_barcode_index_to_retain(mc: MoleculeCounter, tgt_chunk_len=2000000) -> np.ndarray:
+def get_barcode_index_to_retain(
+    mc: MoleculeCounter,
+    tgt_chunk_len=2000000,  # noqa: ANN001
+) -> np.ndarray:
     """Get barcode indices which have nonzero counts or pass the filter."""
     barcode_info = mc.get_barcode_info()
     unique_bc_idx = barcode_info.pass_filter[:, BarcodeInfo.PASS_FILTER_BARCODE_IDX]
@@ -219,7 +222,7 @@ def get_barcode_index_to_retain(mc: MoleculeCounter, tgt_chunk_len=2000000) -> n
 class NumpyEncoder(json.JSONEncoder):
     """Custom encoder for numpy data types."""
 
-    def default(self, o):
+    def default(self, o):  # noqa: ANN001, ANN201
         """Encode the object.
 
         Args:
@@ -262,7 +265,7 @@ class NumpyEncoder(json.JSONEncoder):
         return json.JSONEncoder.default(self, o)
 
 
-def set_file_version(mc: MoleculeCounter, version: int):
+def set_file_version(mc: MoleculeCounter, version: int):  # noqa: ANN201
     """Set the file version.
 
     Args:
@@ -273,38 +276,44 @@ def set_file_version(mc: MoleculeCounter, version: int):
     cr_h5.set_hdf5_attr(mc.h5, FILE_VERSION_KEY, version)
 
 
-def get_v2_metrics(h5_file):
+def get_v2_metrics(h5_file):  # noqa: ANN001, ANN201
+    """Read the metrics group attributes from a version-2 molecule info h5 file."""
     group = tables.open_file(h5_file, "r").get_node("/metrics")
-    attrset = group._v_attrs
-    return {k: attrset[k] for k in attrset._f_list()}
+    # `_v_attrs` and `_f_list` are PyTables' own public naming convention
+    # (leading underscore denotes "system"/"function", not private).
+    attrset = group._v_attrs  # noqa: SLF001, pylint: disable=protected-access
+    return {
+        k: attrset[k]
+        for k in attrset._f_list()  # noqa: SLF001, pylint: disable=protected-access
+    }
 
 
-def get_v2_library_info_and_chunks(v2_mc_in: h5py.File):
+def get_v2_library_info_and_chunks(v2_mc_in: h5py.File):  # noqa: ANN201
     """Method to generate library_info information for molecule info files with versions prior to this field.
 
      being introduced.
 
     Args:
-        hdf_file: an open V2 or earlier molecule info file
+        v2_mc_in: an open V2 or earlier molecule info file
 
     Returns:
         A tuple containing a list of library infos, as well as a corresponding list of chunks, one for each gem group
         with a tuple defining it as (gem_group, chunk_start, chunk_length, lib_idx)
     """
 
-    def get_chunks_by_gem_group(gem_group_arr: np.array):
+    def get_chunks_by_gem_group(gem_group_arr: np.array):  # noqa: ANN202
         """Return exactly one chunk per gem group."""
         # verify gem groups are sorted
         assert np.all(np.diff(gem_group_arr) >= 0)
         num_rows = gem_group_arr.shape[0]
         unique_ggs = np.unique(gem_group_arr)
 
-        def gg_key(i):
+        def gg_key(i):  # noqa: ANN001, ANN202
             return gem_group_arr[i]
 
         chunk_iter = MoleculeCounter.get_chunks_from_partition_static(num_rows, unique_ggs, gg_key)
         chunks = []
-        for lib_idx, (gg, chunk) in enumerate(zip(unique_ggs, chunk_iter)):
+        for lib_idx, (gg, chunk) in enumerate(zip(unique_ggs, chunk_iter, strict=False)):
             chunks.append((gg, chunk[0], chunk[1], lib_idx))
         return chunks
 
@@ -339,7 +348,7 @@ def _get_library_info(h5f: h5py.File) -> list[dict[str, Any]]:
     return json.loads(h5f["library_info"][0])
 
 
-def get_library_info(mol_info_fname) -> list[dict[str, Any]]:
+def get_library_info(mol_info_fname) -> list[dict[str, Any]]:  # noqa: ANN001
     """Takes a molecule info filename and loads the library info.
 
     This method allows one to either read the `library_info` from new files, or generate one
@@ -358,11 +367,12 @@ def get_library_info(mol_info_fname) -> list[dict[str, Any]]:
         return _get_library_info(mc)
 
 
-def get_h5py_file_and_version(mol_info_fname, mode="r") -> tuple[h5py.File, int]:
+def get_h5py_file_and_version(mol_info_fname, mode="r") -> tuple[h5py.File, int]:  # noqa: ANN001
     """Opens a molecule info h5py.File.
 
     Args:
         mol_info_fname: Path to a molecule info file to open
+        mode: The mode in which to open the h5py.File (e.g. "r" for read-only).
 
     Returns:
         A tuple with objects (h5py.File, file_version_number)
@@ -370,11 +380,11 @@ def get_h5py_file_and_version(mol_info_fname, mode="r") -> tuple[h5py.File, int]
     try:
         mc_h5 = h5py.File(mol_info_fname, mode=mode)
     except OSError as ex:
-        raise OSError(
+        raise OSError(  # noqa: TRY003
             f"The molecule info HDF5 file ({mol_info_fname}) is invalid. Please provide a valid HDF5 file."
         ) from ex
     if not is_valid_mol_info_h5(mc_h5):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY003
             f"The input molecule info HDF5 file ({mol_info_fname}) does not appear to be properly formatted. Please provide a valid file."
         )
     elif FILE_VERSION_KEY in mc_h5.attrs:
@@ -384,7 +394,7 @@ def get_h5py_file_and_version(mol_info_fname, mode="r") -> tuple[h5py.File, int]
     return (mc_h5, file_version)
 
 
-def is_valid_mol_info_h5(mol_info):
+def is_valid_mol_info_h5(mol_info):  # noqa: ANN001, ANN201
     """Checks whether a file is a valid molecule info file.
 
     The molecule info HDF5 file is deemed valid if and only if all of its attribute keys exist in VALID_MOL_INFO_H5_ATTRIBUTE_KEYS
@@ -398,7 +408,8 @@ def is_valid_mol_info_h5(mol_info):
     return all(a in VALID_MOL_INFO_H5_ATTRIBUTE_KEYS for a in mol_info.attrs)
 
 
-def barcode_whitelist_from_metrics(metrics):
+def barcode_whitelist_from_metrics(metrics):  # noqa: ANN001, ANN201
+    """Return the gel-bead barcode whitelist name recorded in a metrics dict, if any."""
     old_wl_metric_key = "chemistry_barcode_whitelist"
     if old_wl_metric_key in metrics:
         return metrics[old_wl_metric_key]
@@ -406,7 +417,7 @@ def barcode_whitelist_from_metrics(metrics):
         return metrics["chemistry_barcode"]["whitelist"]
     else:
         barcode_def = metrics["chemistry_barcode"][0]
-        GB_BARCODE_KIND = "gel_bead"
+        GB_BARCODE_KIND = "gel_bead"  # noqa: N806
         if barcode_def["kind"] == GB_BARCODE_KIND:
             whitelist = barcode_def["whitelist"]
             if isinstance(whitelist, dict):
@@ -422,7 +433,7 @@ class MoleculeCounter:
 
     # pylint: disable=too-many-public-methods
 
-    def __init__(self):
+    def __init__(self):  # noqa: ANN204
         self.file_version = None
         self.h5: h5py.File | None = None
         self.columns: dict[str, h5py.Dataset] = OrderedDict()
@@ -430,10 +441,11 @@ class MoleculeCounter:
         self.library_info: list[dict[str, Any]] | None = None
         self.feature_reference: FeatureReference | None = None
 
-    def get_gb_barcode_whitelist(self):
+    def get_gb_barcode_whitelist(self):  # noqa: ANN201
         return barcode_whitelist_from_metrics(self.get_all_metrics())
 
-    def get_visium_hd_slide_name(self):
+    def get_visium_hd_slide_name(self):  # noqa: ANN201
+        """Return the Visium HD slide name recorded in the barcode chemistry metrics, if any."""
         metrics = self.get_all_metrics()
         barcode_def = metrics.get("chemistry_barcode", None)
         if barcode_def and isinstance(barcode_def, list):
@@ -442,11 +454,11 @@ class MoleculeCounter:
                 return whitelist.get("slide", None)
         return None
 
-    def is_visium_hd(self):
+    def is_visium_hd(self):  # noqa: ANN201
         return self.get_visium_hd_slide_name() is not None
 
     def get_gem_groups(self) -> list[int]:
-        return [int(x) for x in self.get_metric(GEM_GROUPS_METRIC).keys()]
+        return [int(x) for x in self.get_metric(GEM_GROUPS_METRIC)]
 
     def get_genomes(self) -> list[str]:
         """Get a sorted list of genomes, excluding the empty-string genome of feature barcoding."""
@@ -469,7 +481,7 @@ class MoleculeCounter:
         return ret if ret is not None else False
 
     @staticmethod
-    def get_column_dtype(k) -> np.dtype:
+    def get_column_dtype(k) -> np.dtype:  # noqa: ANN001
         return np.dtype(MOLECULE_INFO_COLUMNS[k])
 
     @staticmethod
@@ -488,7 +500,9 @@ class MoleculeCounter:
 
     @staticmethod
     def build_barcode_info(
-        filtered_barcodes_by_genome: dict[bytes, list[bytes]], library_info, barcodes: list[bytes]
+        filtered_barcodes_by_genome: dict[bytes, list[bytes]],
+        library_info,  # noqa: ANN001
+        barcodes: list[bytes],
     ) -> BarcodeInfo:
         """Generate numpy arrays for per-barcode info.
 
@@ -519,9 +533,10 @@ class MoleculeCounter:
                 seq, gg = cr_utils.split_barcode_seq(bc_str)
                 barcode_idx = bc_seq_to_idx[seq]
 
-                library_inds = libraries_for_gem_group[gg]
-                for library_idx in library_inds:
-                    pf_tuples.append((barcode_idx, library_idx, genome_idx))
+                pf_tuples.extend(
+                    (barcode_idx, library_idx, genome_idx)
+                    for library_idx in libraries_for_gem_group[gg]
+                )
 
         if len(pf_tuples) > 0:
             pass_filter = np.array(pf_tuples, dtype=BARCODE_INFO_DTYPES["pass_filter"])
@@ -540,12 +555,12 @@ class MoleculeCounter:
         )
 
     @staticmethod
-    def get_filtered_barcodes(
+    def get_filtered_barcodes(  # noqa: ANN205
         barcode_info: BarcodeInfo,
-        library_info,
-        barcodes,
+        library_info,  # noqa: ANN001
+        barcodes,  # noqa: ANN001
         genome_idx: int | None = None,
-        library_type=None,
+        library_type=None,  # noqa: ANN001
     ):
         """Get a list of filtered barcode strings e.g. ['ACGT-1',...].
 
@@ -594,11 +609,11 @@ class MoleculeCounter:
         ]
 
     @staticmethod
-    def save_barcode_info(bc_info: BarcodeInfo, group: h5py.Group):
+    def save_barcode_info(bc_info: BarcodeInfo, group: h5py.Group):  # noqa: ANN205
         """Save barcode info to HDF5.
 
         Args:
-          barcode_info (BarcodeInfo): Data.
+          bc_info: Data.
           group (h5py.Group): Output group.
         """
         group.create_dataset(
@@ -633,12 +648,14 @@ class MoleculeCounter:
     @classmethod
     def open(
         cls,
-        filename,
+        filename,  # noqa: ANN001
         mode: str,
         feature_ref: FeatureReference | None = None,
-        barcodes=None,
-        library_info=None,
+        barcodes=None,  # noqa: ANN001
+        library_info=None,  # noqa: ANN001
         barcode_info: BarcodeInfo | None = None,
+        *,
+        load_feature_ref: bool = True,
     ) -> MoleculeCounter:
         """Open a molecule info object.
 
@@ -649,6 +666,10 @@ class MoleculeCounter:
           barcodes (list of str): All possible barcode sequences. Required when mode is 'w'.
           library_info (list of dict): Library metadata. Required when mode is 'w'.
           barcode_info (BarcodeInfo): Per-barcode metadata.
+          load_feature_ref (bool): When reading, build `feature_reference` from the file.
+            If False, `feature_reference` is None. Building it takes memory and time
+            proportional to the number of features, so callers that do not need it
+            should pass False.
 
         Returns:
           MoleculeInfo: A new object
@@ -659,19 +680,19 @@ class MoleculeCounter:
 
         if mode == "w":
             if feature_ref is None:
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     "Feature reference must be specified when opening a molecule info object for writing"
                 )
             if barcodes is None:
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     "Barcodes must be specified when opening a molecule info object for writing"
                 )
             if library_info is None:
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     "Library info must be specified when opening a molecule info object for writing"
                 )
             if barcode_info is None:
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     "Barcode info must be specified when opening a molecule info object for writing"
                 )
 
@@ -705,25 +726,26 @@ class MoleculeCounter:
             mc.h5, mc.file_version = get_h5py_file_and_version(filename, mode=mode)
             assert isinstance(mc.file_version, int)  # Help pylint's type inference.
             if mc.file_version > CURR_FILE_VERSION:
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     "The molecule info HDF5 file (file: "
                     f"{filename}, format version {mc.file_version}) was produced "
                     "by a newer software version. Reading these files is unsupported."
                 )
             if mc.file_version < 3:
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     "The molecule info HDF5 file (file: "
                     f"{filename}, format version {mc.file_version}) was produced "
                     "by an older software version. Reading these files is unsupported."
                 )
             # h5 is not actually a dict.
-            for key in mc.h5.keys():  # pylint: disable=consider-using-dict-items
+            for key in mc.h5:
                 if key in MOLECULE_INFO_COLUMNS:
                     mc.columns[key] = mc.h5[key]
                 elif key in MOLECULE_REF_COLUMNS:
                     mc.ref_columns[key] = mc.h5[key]
                 elif key == h5_constants.H5_FEATURE_REF_ATTR:
-                    mc.feature_reference = FeatureReference.from_hdf5(mc.h5[key])
+                    if load_feature_ref:
+                        mc.feature_reference = FeatureReference.from_hdf5(mc.h5[key])
                 elif (
                     key
                     in (V3_METRICS_GROUP_NAME, BARCODE_INFO_GROUP_NAME, METRICS_JSON_DATASET_NAME)
@@ -731,7 +753,7 @@ class MoleculeCounter:
                 ):
                     pass
                 else:
-                    raise AttributeError(f"Unrecognized dataset key: {key}")
+                    raise AttributeError(f"Unrecognized dataset key: {key}")  # noqa: TRY003
 
             # Load library info
             mc.library_info = json.loads(cr_h5.read_hdf5_string_dataset(mc.h5["library_info"])[0])
@@ -754,7 +776,7 @@ class MoleculeCounter:
     def get_chunk_key(self, idx: int) -> tuple[Any, Any]:
         return tuple(self.get_column_lazy(col)[idx] for col in CHUNK_COLUMNS)
 
-    def set_metric(self, key, value):
+    def set_metric(self, key, value):  # noqa: ANN001, ANN201
         """Set a metric.
 
         Serialize to Pickle.
@@ -763,11 +785,11 @@ class MoleculeCounter:
         metrics[key] = value
         self.set_all_metrics(metrics)
 
-    def get_metric(self, key: str, default: Any = None):
+    def get_metric(self, key: str, default: Any = None):  # noqa: ANN201, ANN401
         """Get a metric."""
         return self.get_all_metrics().get(key, default)
 
-    def set_all_metrics(self, metrics):
+    def set_all_metrics(self, metrics):  # noqa: ANN001, ANN201
         metrics_json = json.dumps(metrics, sort_keys=True, separators=(",", ":"), cls=NumpyEncoder)
         self.h5[METRICS_JSON_DATASET_NAME] = metrics_json
 
@@ -782,11 +804,11 @@ class MoleculeCounter:
 
     def _legacy_get_all_metrics(self: MoleculeCounter) -> dict:
         return {
-            k: pickle.loads(ensure_binary(v))
+            k: pickle.loads(ensure_binary(v))  # noqa: S301
             for k, v in self.h5[V3_METRICS_GROUP_NAME].attrs.items()
         }
 
-    def append_column(self, name: str, values):
+    def append_column(self, name: str, values):  # noqa: ANN001, ANN201
         """Append an array of values to a column."""
         ds = self.columns[name]
         start = len(ds)
@@ -820,7 +842,7 @@ class MoleculeCounter:
             )
         )
 
-    def set_ref_column(self, col_name: str, values):
+    def set_ref_column(self, col_name: str, values):  # noqa: ANN001, ANN201
         assert col_name in MOLECULE_REF_COLUMNS
         # pylint: disable=no-member
         self.ref_columns[col_name] = self.h5.create_carray(
@@ -839,11 +861,15 @@ class MoleculeCounter:
         """Returns the feature reference from HDF5."""
         return FeatureReference.from_hdf5(self.h5[h5_constants.H5_FEATURE_REF_ATTR])
 
+    def get_num_features(self) -> int:
+        """Return the number of features without building the feature reference."""
+        return self.h5[h5_constants.H5_FEATURE_REF_ATTR][FR_ID].shape[0]
+
     def get_barcodes(self) -> np.ndarray:
         """Returns fully loaded barcode set."""
         return self.h5[BARCODE_DS_NAME][:]
 
-    def trim_barcodes(self):
+    def trim_barcodes(self):  # noqa: ANN201
         """Changes the data in the dataset so that only barcodes with have > 0 counts and/or were pass filtered are.
 
         stored in the file.  Updates the barcode_idx file to indicate the new indices
@@ -883,7 +909,10 @@ class MoleculeCounter:
         return new_barcodes
 
     def get_column_with_indices(
-        self, col_name, idxs: np.ndarray, chunk_size: int = (1 << 20)
+        self,
+        col_name,  # noqa: ANN001
+        idxs: np.ndarray,
+        chunk_size: int = (1 << 20),
     ) -> np.ndarray:
         """Get the column values at row indices (boolean array)."""
         col = self.get_column_lazy(col_name)
@@ -953,20 +982,20 @@ class MoleculeCounter:
     def get_library_info(self) -> list[dict[str, Any]]:
         return _get_library_info(self.h5)
 
-    def __enter__(self):
+    def __enter__(self):  # noqa: ANN204
         return self
 
-    def __exit__(self, type, value, traceback):
-        # pylint: disable=redefined-builtin
+    def __exit__(self, type, value, traceback):  # noqa: A002, ANN001, ANN204
         self.close()
 
-    def close(self):
+    def close(self):  # noqa: ANN201
         self.h5.close()
 
-    def save(self):
+    def save(self):  # noqa: ANN201
         self.h5.close()
 
     def find_last_occurrence_of_chunk_key(self, from_row: int) -> int:
+        """Return the last row index sharing the same chunk key as from_row."""
         num_rows = self.nrows()
         initial_chunk_key = self.get_chunk_key(from_row)
         for i in range(from_row, num_rows):
@@ -983,6 +1012,9 @@ class MoleculeCounter:
         """Performs a binary search to find the leftmost insertion point of query.
 
         Args:
+            num_rows: The number of rows to search over, i.e. the exclusive upper bound
+                of the search range.
+            query: The value to search for.
             key_func: A function, where `key_func(i)` is the value to compare to at index i.
         """
         lo = 0
@@ -1051,7 +1083,7 @@ class MoleculeCounter:
             chunk_start = 1 + chunk_end
 
     @staticmethod
-    def compress_gem_group(x) -> np.uint16:
+    def compress_gem_group(x) -> np.uint16:  # noqa: ANN001
         return MOLECULE_INFO_COLUMNS[GEM_GROUP_COL_NAME](x)
 
     @staticmethod
@@ -1059,7 +1091,8 @@ class MoleculeCounter:
         return cr_utils.compress_seq(x, umi_bits)
 
     @staticmethod
-    def naive_concatenate_metric_list(metrics_list: list[dict]):
+    def naive_concatenate_metric_list(metrics_list: list[dict]):  # noqa: ANN205
+        """Concatenate a list of per-chunk metrics dicts into a single combined metrics dict."""
         combined_metrics: dict | None = None
         gg_metrics = {}
         lib_metrics = {}
@@ -1097,7 +1130,8 @@ class MoleculeCounter:
         return combined_metrics
 
     @staticmethod
-    def naive_concatenate_metrics_from_h5s(mol_h5_list: list[str]):
+    def naive_concatenate_metrics_from_h5s(mol_h5_list: list[str]):  # noqa: ANN205
+        """Load and concatenate the metrics from a list of molecule info h5 files."""
         metrics = []
         for mol_h5 in mol_h5_list:
             with MoleculeCounter.open(mol_h5, mode="r") as counter:
@@ -1124,7 +1158,7 @@ class MoleculeCounter:
             )
             return [metric[str(li)][TOTAL_READS_METRIC] for li in range(len(self.library_info))]
         except KeyError as exc:
-            raise ValueError("Missing metrics in molecule counter") from exc
+            raise ValueError("Missing metrics in molecule counter") from exc  # noqa: TRY003
 
     def get_read_pairs_in_filtered_barcodes_per_library(
         self, all_metrics: dict | None = None
@@ -1148,8 +1182,8 @@ class MoleculeCounter:
                 metric[str(li)][TOTAL_READS_IN_FILTERED_BARCODES_METRIC]
                 for li in range(len(self.library_info))
             ]
-        except KeyError:
-            raise ValueError("Missing metrics in molecule counter")
+        except KeyError as exc:
+            raise ValueError("Missing metrics in molecule counter") from exc  # noqa: TRY003
 
     def get_transcriptomic_read_pairs_per_library(
         self, all_metrics: dict | None = None
@@ -1175,7 +1209,7 @@ class MoleculeCounter:
                 # TODO: should this restrict itself to GEX libraries only?
             ]
         except KeyError as exc:
-            raise ValueError("Missing metrics in molecule counter") from exc
+            raise ValueError("Missing metrics in molecule counter") from exc  # noqa: TRY003
 
     def get_usable_read_pairs_per_library(self) -> list[int]:
         """Get usable read pairs per library.
@@ -1191,7 +1225,7 @@ class MoleculeCounter:
             metric = self.get_metric(LIBRARIES_METRIC)
             return [metric[str(li)][USABLE_READS_METRIC] for li in range(len(self.library_info))]
         except KeyError as exc:
-            raise ValueError("Missing metrics in molecule counter") from exc
+            raise ValueError("Missing metrics in molecule counter") from exc  # noqa: TRY003
 
     def get_on_target_usable_read_pairs_per_library(self) -> list[int]:
         """Get usable on-target read pairs per library.
@@ -1210,7 +1244,7 @@ class MoleculeCounter:
                 for li in range(len(self.library_info))
             ]
         except KeyError as exc:
-            raise ValueError("Missing metrics in molecule counter") from exc
+            raise ValueError("Missing metrics in molecule counter") from exc  # noqa: TRY003
 
     def get_library_indices_by_type(self) -> dict[str, list[int]]:
         """Get indices of libraries that are GEX libraries."""
@@ -1225,7 +1259,7 @@ class MoleculeCounter:
         return self.get_metric(TARGETING_METHOD_METRIC) == TARGETING_METHOD_TL
 
     @staticmethod
-    def _sum_metric(mol_h5_list, metric_name, metric_type: str):
+    def _sum_metric(mol_h5_list, metric_name, metric_type: str):  # noqa: ANN001, ANN205
         """Combine a library- or gemgroup- level integer metric across multiple h5 files."""
         assert metric_type is LIBRARIES_METRIC or metric_type is GEM_GROUPS_METRIC
         combined = defaultdict(int)
@@ -1236,17 +1270,25 @@ class MoleculeCounter:
         return combined
 
     @staticmethod
-    def sum_library_metric(mol_h5_list, metric_name):
+    def sum_library_metric(mol_h5_list, metric_name):  # noqa: ANN001, ANN205
         return MoleculeCounter._sum_metric(mol_h5_list, metric_name, LIBRARIES_METRIC)
 
     @staticmethod
     def get_total_conf_mapped_reads_in_filtered_barcodes_chunk(
-        filename, filtered_bcs_set, start, length, queue
+        filename,  # noqa: ANN001
+        filtered_bcs_set,  # noqa: ANN001
+        start,  # noqa: ANN001
+        length,  # noqa: ANN001
+        queue,  # noqa: ANN001
     ) -> None:
+        """Sum confidently mapped reads for filtered barcodes in a chunk and push the total to queue."""
         total_mapped_reads = 0
         with MoleculeCounter.open(filename, "r", start, length) as mc:
             for barcode, gem_group, reads in zip(
-                mc.get_column("barcode"), mc.get_column("gem_group"), mc.get_column("reads")
+                mc.get_column("barcode"),
+                mc.get_column("gem_group"),
+                mc.get_column("reads"),
+                strict=False,
             ):
                 if reads < 1:
                     continue
@@ -1275,7 +1317,7 @@ class MoleculeCounter:
 class MergedBarcodes(list):
     """Class to hold a list of barcodes."""
 
-    def write_to_disk(self, filename):
+    def write_to_disk(self, filename):  # noqa: ANN001, ANN201
         """Write to disk."""
         max_barcode_len = max(len(x) for x in self)
         barcode_dtype = np.dtype(("S", max_barcode_len))
@@ -1288,7 +1330,7 @@ class MergedBarcodes(list):
             h5.close()
 
     @staticmethod
-    def load_from_disk(filename):
+    def load_from_disk(filename):  # noqa: ANN001, ANN205
         """Deserialize the data.
 
         :param filename:

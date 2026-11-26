@@ -1,20 +1,21 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2014 10X Genomics, Inc. All rights reserved.
 #
-# Code for estimating tile-extents on a lane
-#
+"""Code for estimating tile extents on a flowcell lane."""
+
 from __future__ import annotations
 
 import re
-import xml.etree.ElementTree as etree
+import xml.etree.ElementTree as etree  # noqa: N813
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import ClassVar, Literal, NamedTuple
 
 import tenkit.stats as tk_stats
 
 
 class ReadLocation(NamedTuple):
+    """The flowcell/lane/surface/swath/tile coordinates of a sequenced read."""
+
     flowcell: str
     lane: str
     surface: int
@@ -24,14 +25,12 @@ class ReadLocation(NamedTuple):
     y: int
 
 
-READ_NAME_REGEX: str = (
-    r"^[a-zA-Z0-9\-]+:[a-z0-9\-]+:([a-zA-Z0-9\-]+):([0-9]):([0-9])([0-9])([0-9]+):([0-9]+):([0-9]+)$"
-)
+READ_NAME_REGEX: str = r"^[a-zA-Z0-9\-]+:[a-z0-9\-]+:([a-zA-Z0-9\-]+):([0-9]):([0-9])([0-9])([0-9]+):([0-9]+):([0-9]+)$"
 
 NUM_READS_TO_ESTIMATE_TILE_EXTENTS: int = 2000
 
 
-def extract_read_position(read) -> ReadLocation | None:
+def extract_read_position(read) -> ReadLocation | None:  # noqa: ANN001
     """Get read position info from a read's qname."""
     match = re.match(READ_NAME_REGEX, read.qname)
     if match is None:
@@ -48,8 +47,9 @@ def extract_read_position(read) -> ReadLocation | None:
     )
 
 
-def get_flowcell_lane_count(run_info_xml) -> int:
-    tree = etree.parse(run_info_xml)
+def get_flowcell_lane_count(run_info_xml) -> int:  # noqa: ANN001
+    """Return the lane count from a RunInfo.xml file."""
+    tree = etree.parse(run_info_xml)  # noqa: S314
     run_node = tree.getroot().find("Run")
     assert run_node is not None
     flowcell_layout = run_node.find("FlowcellLayout")
@@ -57,12 +57,12 @@ def get_flowcell_lane_count(run_info_xml) -> int:
     return int(flowcell_layout.attrib["LaneCount"])
 
 
-def get_flowcell_layout(run_info_xml) -> DeclaredFlowcellLayout | None:
+def get_flowcell_layout(run_info_xml) -> DeclaredFlowcellLayout | None:  # noqa: ANN001
     """:param run_info_xml: Path to RunInfo.xml.
 
     :return: PatternedFlowcellLayout info, or none if the run isn't from a patterned flowcell
     """
-    tree = etree.parse(run_info_xml)
+    tree = etree.parse(run_info_xml)  # noqa: S314
     run_node = tree.getroot().find("Run")
     assert run_node is not None
     flowcell_layout = run_node.find("FlowcellLayout")
@@ -72,29 +72,19 @@ def get_flowcell_layout(run_info_xml) -> DeclaredFlowcellLayout | None:
         return None
 
 
+@dataclass(kw_only=True)
 class DeclaredFlowcellLayout:
     """Flowcell layout, as parsed from xml."""
 
     NAMING_CONVENTION_TILE_LENGTHS: ClassVar[dict[str, int]] = {"FiveDigit": 5, "FourDigit": 4}
 
-    def __init__(
-        self,
-        *,
-        lane_count: int | None = None,
-        surface_count: int | None = None,
-        swath_count: int | None = None,
-        tile_count: int | None = None,
-        section_per_lane: int | None = None,
-        lane_per_section: int | None = None,
-        tile_length: int | None = None,
-    ) -> None:
-        self.lane_count = lane_count
-        self.surface_count = surface_count
-        self.swath_count = swath_count
-        self.tile_count = tile_count
-        self.section_per_lane = section_per_lane
-        self.lane_per_section = lane_per_section
-        self.tile_length = tile_length
+    lane_count: int | None = None
+    surface_count: int | None = None
+    swath_count: int | None = None
+    tile_count: int | None = None
+    section_per_lane: int | None = None
+    lane_per_section: int | None = None
+    tile_length: int | None = None
 
     @classmethod
     def from_flowcell_layout_node(
@@ -147,6 +137,7 @@ class LaneLayout:
         self.num_reads_observed += 1
 
     def has_diffusion_duplicates(self, diffusion_radius: float) -> bool:
+        """Return whether the diffusion area at `diffusion_radius` is a non-trivial fraction of the flowcell."""
         # Only screen lanes where the diffusion area is <2% of the flowcell
         fc_area = self.tile_width * self.tile_height * self.num_swaths * self.tiles_per_swath
         diffusion_area = 3.141519 * diffusion_radius**2
@@ -158,7 +149,7 @@ class LaneLayout:
         return self.__dict__
 
     @staticmethod
-    def from_dict(d: dict[str, int]):
+    def from_dict(d: dict[str, int]):  # noqa: ANN205
         """Read from a dict."""
         result = LaneLayout()
         for key, value in d.items():
@@ -199,6 +190,7 @@ class LaneCoordinateSystem:
         return f"{flowcell}_{lane}"
 
     def get_layout_for_read_loc(self, read_loc: ReadLocation) -> LaneLayout:
+        """Return the lane layout for a read's flowcell/lane, falling back to any known lane."""
         fc_lane = LaneCoordinateSystem.fc_lane_key(read_loc.flowcell, read_loc.lane)
         # If we encounter a lane we've never seen before, assume it's like
         # one we've already observed
@@ -233,7 +225,7 @@ class LaneCoordinateSystem:
         return {key: layout.to_dict() for key, layout in self.lanes.items()}
 
     @staticmethod
-    def from_dict(d: dict[str, dict[str, int]]):
+    def from_dict(d: dict[str, dict[str, int]]):  # noqa: ANN205
         """Read from a dict."""
         result = LaneCoordinateSystem()
         for layout_key, layout_dict in d.items():

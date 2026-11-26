@@ -1,36 +1,57 @@
-#![deny(missing_docs)]
-
 use crate::align_homopolymer::count_homopolymer_matches;
-use crate::minimap2::{MinimapAligner, new_record};
+use crate::minimap2::MinimapAligner;
 use anyhow::Result;
 use barcode::{Barcode, BarcodeContent};
-use cr_types::chemistry::ChemistryName;
-use cr_types::constants::ILLUMINA_QUAL_OFFSET;
-use cr_types::probe_set::ProbeSetReference;
-use cr_types::reference::feature_extraction::{FeatureData, FeatureExtractor};
-use cr_types::reference::feature_reference::FeatureReference;
-use cr_types::rna_read::{RnaChunk, RnaRead};
-use cr_types::spill_vec::{SpillVec, SpillVecReader};
-use cr_types::types::LibraryType;
-use cr_types::{AlignerParam, FeatureBarcodeType};
-use fastq_set::WhichRead;
-use fastq_set::adapter_trimmer::{Adapter, AdapterTrimmer, TrimResult};
+use cr_bam::{BamPosSort, is_unmapped_to_any};
+use cr_types::{
+    AlignerParam, ChemistryName, FeatureBarcodeType, FeatureData, FeatureExtractor,
+    FeatureReference, LibraryType, ProbeSetReference, RnaChunk, RnaRead, SequencingPlatform,
+    SpillVec, SpillVecReader,
+};
+use fastq_set::{Adapter, AdapterTrimmer, TrimResult, WhichRead};
+use itertools::Itertools;
 use martian::MartianFileType;
 use martian_derive::martian_filetype;
 use martian_filetypes::bin_file::BinaryFormat;
-use metric::TxHasher;
+use metric::{TxHashMap, TxHasher};
 use orbit::StarAligner;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use rust_htslib::bam::record::{Aux, Cigar, CigarString, Record};
 use serde::{Deserialize, Serialize};
+use shardio::ShardSender;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tx_annotation::mark_dups::{BarcodeDupMarker, DupBuilder, UmiCorrection};
-use tx_annotation::read::{ReadAnnotations, ReadAnnotator, RecordAnnotation};
+use tx_annotation::{
+    BarcodeDupMarker, DupBuilder, DupInfo, DupInput, ReadAnnotations, ReadAnnotator,
+    RecordAnnotation, UmiCorrection, UmiNeighborhood,
+};
 use umi::UmiInfo;
+
+/// Dispatches a `pos_sorted` BAM record to the mapped or unmapped shard.
+pub(crate) struct PosReadsSenders {
+    pub(crate) mapped: ShardSender<Record, BamPosSort>,
+    pub(crate) unmapped: ShardSender<Record, BamPosSort>,
+}
+
+impl PosReadsSenders {
+    pub(crate) fn send(&mut self, r: Record) -> Result<()> {
+        if is_unmapped_to_any(&r) {
+            self.unmapped.send(r)?;
+        } else {
+            self.mapped.send(r)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finished(&mut self) -> Result<()> {
+        self.mapped.finished()?;
+        self.unmapped.finished()?;
+        Ok(())
+    }
+}
 
 const PD_FRAC_FB_READS_TO_ALIGN: f64 = 0.1;
 pub const MAX_ANNOTATIONS_IN_MEM: usize = 250_000; // With ~2KB per item, this would be ~500MB
@@ -62,6 +83,16 @@ impl BarcodeSummary {
         }
     }
 
+    /// The library type of the reads summarized.
+    pub fn library_type(&self) -> LibraryType {
+        self.library_type
+    }
+
+    /// The number of reads observed.
+    pub fn reads(&self) -> u64 {
+        self.reads
+    }
+
     /// Observe one read.
     pub fn observe(&mut self, annotation: &ReadAnnotations) {
         assert_eq!(self.barcode, annotation.read.barcode().to_string());
@@ -78,6 +109,36 @@ impl BarcodeSummary {
             }
         }
     }
+
+    /// Observe one read without any duplicate information.
+    ///
+    /// Unlike `observe`, this does not assert barcode equality: the align-first
+    /// path summarizes records that carry no barcode string. Reads that also carry
+    /// a `DupInfo` pair this with [`Self::observe_dup_fields`].
+    pub fn observe_read(&mut self) {
+        self.reads += 1;
+    }
+
+    /// Accumulate the duplicate-derived counters of one already-observed read.
+    /// Pairs with [`Self::observe_read`], which counts the read itself.
+    pub fn observe_dup_fields(&mut self, dup_info: &DupInfo) {
+        if !dup_info.is_low_support_umi {
+            self.candidate_dup_reads += 1;
+        }
+        if dup_info.is_corrected {
+            self.umi_corrected_reads += 1;
+        }
+        if dup_info.is_umi_count() {
+            self.umis += 1;
+        }
+    }
+
+    /// Observe one read from the align-first path, where the `DupInfo` has
+    /// already been computed by `BarcodeDupMarker::process`.
+    pub fn observe_dup_input(&mut self, _annotation: &impl DupInput, dup_info: &DupInfo) {
+        self.observe_read();
+        self.observe_dup_fields(dup_info);
+    }
 }
 
 /// Adapters.
@@ -89,8 +150,7 @@ struct Adapters {
 impl Adapters {
     /// Return new adapters.
     fn new() -> Self {
-        use fastq_set::WhichEnd;
-        use fastq_set::adapter_trimmer::AdapterLoc;
+        use fastq_set::{AdapterLoc, WhichEnd};
 
         /// PolyA sequence.
         const POLYA_SEQ: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -110,31 +170,25 @@ impl Adapters {
     }
 }
 
-/// Adapter trimmers.
+/// Adapter trimmers. Building an `AdapterTrimmer` does real work (hashing the
+/// adapter's k-mers, allocating its banded alignment matrix), so these are
+/// built once and reused across reads rather than per read.
+#[derive(Clone)]
 struct Trimmers {
     /// PolyA trimmer.
     polya: AdapterTrimmer,
 
     /// TSO trimmer.
     tso: AdapterTrimmer,
-
-    /// Trimming parameters.
-    trim_polya_min_score: Option<i32>,
-    trim_tso_min_score: Option<i32>,
 }
 
 impl Trimmers {
     /// Return new adapter trimmers.
-    fn new(
-        adapters: Adapters,
-        trim_polya_min_score: Option<usize>,
-        trim_tso_min_score: Option<usize>,
-    ) -> Self {
+    fn new() -> Self {
+        let adapters = Adapters::new();
         Trimmers {
             polya: AdapterTrimmer::new(adapters.polya),
             tso: AdapterTrimmer::new(adapters.tso),
-            trim_polya_min_score: trim_polya_min_score.map(|v| v as i32),
-            trim_tso_min_score: trim_tso_min_score.map(|v| v as i32),
         }
     }
 
@@ -149,8 +203,16 @@ impl Trimmers {
     }
 
     /// Align adapter sequence. Return the alignment score if it exceeds the threshold, and None otherwise.
-    fn align(&mut self, seq: &[u8]) -> TrimResults {
-        let polya = if let Some(trim_polya_min_score) = self.trim_polya_min_score {
+    fn align(
+        &self,
+        seq: &[u8],
+        trim_polya_min_score: Option<usize>,
+        trim_tso_min_score: Option<usize>,
+    ) -> TrimResults {
+        let trim_polya_min_score = trim_polya_min_score.map(|v| v as i32);
+        let trim_tso_min_score = trim_tso_min_score.map(|v| v as i32);
+
+        let polya = if let Some(trim_polya_min_score) = trim_polya_min_score {
             match self.polya.find(seq) {
                 Some(x) if x.score >= trim_polya_min_score => x,
                 _ => Self::new_nonmatch(seq.len()),
@@ -165,7 +227,7 @@ impl Trimmers {
             Some(ref x) => x.score,
             None => 0,
         };
-        let tso = if let Some(trim_tso_min_score) = self.trim_tso_min_score {
+        let tso = if let Some(trim_tso_min_score) = trim_tso_min_score {
             match tso_alignment {
                 Some(x) if x.score >= trim_tso_min_score => x,
                 _ => Self::new_nonmatch(seq.len()),
@@ -267,8 +329,13 @@ pub struct Aligner {
     annotator: Option<Arc<ReadAnnotator>>,
     target_panel_reference: Option<Arc<ProbeSetReference>>,
     read_chunks: Vec<RnaChunk>,
+    /// The sequencing platform of each library (declared, else implied by the
+    /// FASTQ mode); selects the UMI correction neighborhood. Libraries not
+    /// present are treated as Illumina.
+    config_inferred_platforms: TxHashMap<LibraryType, SequencingPlatform>,
     filter_umis: bool,
     spill_folder: PathBuf,
+    trimmers: Trimmers,
 }
 
 pub struct AlignmentOptions {
@@ -289,7 +356,6 @@ fn barcode_seeded_rng(barcode: Barcode) -> SmallRng {
 }
 
 impl Aligner {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         aligner: Option<Align>,
         reference: FeatureReference,
@@ -307,10 +373,23 @@ impl Aligner {
             reference,
             annotator: annotator.map(Arc::new),
             read_chunks,
+            config_inferred_platforms: TxHashMap::default(),
             filter_umis: true,
             spill_folder,
             target_panel_reference: target_panel_reference.map(Arc::new),
+            trimmers: Trimmers::new(),
         })
+    }
+
+    /// Set the sequencing platform of each library (declared, else implied by
+    /// the FASTQ mode), which selects the UMI correction neighborhood.
+    /// Libraries not present are treated as Illumina.
+    pub fn with_config_inferred_platforms(
+        mut self,
+        config_inferred_platforms: TxHashMap<LibraryType, SequencingPlatform>,
+    ) -> Self {
+        self.config_inferred_platforms = config_inferred_platforms;
+        self
     }
 
     /// Return a mutable referene to the aligner, which must exist.
@@ -339,6 +418,10 @@ impl Aligner {
         let spill_file = AnnSpillFormat::new(&self.spill_folder, barcode.to_string());
         let mut annotations = SpillVec::new(MAX_ANNOTATIONS_IN_MEM, spill_file);
         let mut dup_builder: HashMap<LibraryType, DupBuilder> = HashMap::new();
+        // `AnnotationIter` marks duplicates only for reads with a valid barcode.
+        // Skip collecting UMI state for an invalid barcode, which may hold a large
+        // fraction of all reads, because that state is held in memory unspilled.
+        let mark_dups = barcode.is_valid();
         let mut pd_rng = barcode_seeded_rng(barcode);
 
         // First pass through the reads
@@ -354,10 +437,16 @@ impl Aligner {
                 pd_align_feature_bc_read,
                 index,
             );
-            dup_builder
-                .entry(ann.read.library_type)
-                .or_default()
-                .observe(&ann, &self.reference);
+            if mark_dups {
+                dup_builder
+                    .entry(ann.read.library_type)
+                    .or_default()
+                    .observe(
+                        &ann,
+                        &self.reference,
+                        self.target_panel_reference.as_deref(),
+                    );
+            }
             annotations.push(ann)?;
         }
 
@@ -372,7 +461,12 @@ impl Aligner {
                             && !(chemistry_name.is_sc_3p_v4() || chemistry_name.is_sc_5p_v3())
                         {
                             true => UmiCorrection::Disable,
-                            false => UmiCorrection::Enable,
+                            false => UmiCorrection::Enable(UmiNeighborhood::for_platform(
+                                self.config_inferred_platforms
+                                    .get(&library_type)
+                                    .copied()
+                                    .unwrap_or_default(),
+                            )),
                         },
                     ),
                 )
@@ -391,64 +485,72 @@ impl Aligner {
     }
 
     /// Map an RTL read to the target panel CSV reference.
-    fn align_probe_read(
-        &mut self,
-        no_bam: bool,
-        is_pd: bool,
-        read: RnaRead,
-        index: usize,
-    ) -> ReadAnnotations {
+    fn align_probe_read(&mut self, no_bam: bool, read: RnaRead, index: usize) -> ReadAnnotations {
         let name = read.id().unwrap_or(b"<EMPTY>");
         let umi_info = UmiInfo::new(read.raw_umi_seq(), read.raw_umi_qual());
-
         let seq = read.r1_seq();
         let qual = read.r1_qual();
-        let panel_ref = self.target_panel_reference.as_ref().unwrap();
-        let mapped_probe = panel_ref.align_probe_read(seq);
-        let recs = if no_bam || self.aligner.is_none() {
-            let mut record = Aligner::new_unmapped_records(&read).0;
-            if (no_bam || is_pd)
-                && let (Some(lhs), Some(rhs)) = (mapped_probe.lhs_probe(), mapped_probe.rhs_probe())
-            {
-                let lhs_index = panel_ref.probe_id_to_index(&lhs.probe_id) as i32;
-                let rhs_index = panel_ref.probe_id_to_index(&rhs.probe_id) as i64;
-                record.unset_unmapped();
-                record.set_tid(lhs_index);
-                record.set_pos(rhs_index);
-                record.set_mapq(255);
-            }
-            vec![record]
+        let probe_set = self.target_panel_reference.as_ref().unwrap();
+        let mapped_probe = probe_set.align_probe_read(seq);
+        if let Some(aligner) = &mut self.aligner {
+            assert!(!no_bam);
+            // A primary record is defined as neither secondary nor supplementary.
+            // Minimap2 marks chimeric/split alignments as supplementary rather than secondary,
+            // so both flags must be excluded to isolate the single primary record.
+            let record = aligner
+                .align_read(name, seq, qual)
+                .into_iter()
+                .filter(|x| !x.is_secondary() && !x.is_supplementary())
+                .exactly_one()
+                .unwrap();
+            ReadAnnotations::from_mapped_probe_with_record(
+                read,
+                record,
+                mapped_probe,
+                umi_info,
+                index,
+            )
         } else {
-            self.aligner().align_read(name, seq, qual)
-        };
-        ReadAnnotations::from_mapped_probe(read, recs, mapped_probe, umi_info, index)
+            ReadAnnotations::from_mapped_probe(read, mapped_probe, umi_info, index)
+        }
     }
 
+    /// Align a read and annotate its alignments.
+    ///
+    /// Reads are adapter-trimmed before alignment and restored in output records.
+    ///
+    /// For `minimap2`, reads are aligned untrimmed (with no trim tags): long reads
+    /// do not require polyA/TSO trimming, and restoring bases would desynchronize
+    /// supplementary `SA` tag CIGARs with the primary alignment.
     fn align_read(
         &mut self,
         read: RnaRead,
         alignment_options: &AlignmentOptions,
         index: usize,
     ) -> ReadAnnotations {
-        let mut trimmers = Trimmers::new(
-            Adapters::new(),
-            alignment_options.trim_polya_min_score,
-            alignment_options.trim_tso_min_score,
-        );
-
         let name = read.id().unwrap_or(b"<EMPTY>");
         let umi_info = UmiInfo::new(read.raw_umi_seq(), read.raw_umi_qual());
-
-        // Align and trim adapter sequence.
-        let trim_results = trimmers.align(read.r1_seq());
-        let retain_range = trim_results.retain_range();
-        let trimmed_seq = &read.r1_seq()[retain_range.clone()];
-        let trimmed_qual = &read.r1_qual()[retain_range.clone()];
 
         let is_minimap = self
             .aligner
             .as_ref()
             .is_some_and(|a| matches!(a, Align::Minimap2(_)));
+
+        // Align adapter sequence and trim it, unless the aligner is minimap2.
+        let (trim_polya_min_score, trim_tso_min_score) = if is_minimap {
+            (None, None)
+        } else {
+            (
+                alignment_options.trim_polya_min_score,
+                alignment_options.trim_tso_min_score,
+            )
+        };
+        let trim_results =
+            self.trimmers
+                .align(read.r1_seq(), trim_polya_min_score, trim_tso_min_score);
+        let retain_range = trim_results.retain_range();
+        let trimmed_seq = &read.r1_seq()[retain_range.clone()];
+        let trimmed_qual = &read.r1_qual()[retain_range.clone()];
 
         match read.r2_seq() {
             Some(r2_seq) => {
@@ -474,8 +576,8 @@ impl Aligner {
                     &retain_range,
                 );
 
-                // Add adapter trimming tags.
-                // FIXME: ts tag is used by minimap2 for tracking transcript strand.
+                // Add adapter trimming tags. Minimap2 reads are not trimmed, and its native
+                // `ts:A` (transcript strand) tag would conflict with the `ts:i` trim tag.
                 if !is_minimap {
                     trim_results.add_tags(&mut recs1);
                 }
@@ -502,8 +604,8 @@ impl Aligner {
                     &retain_range,
                 );
 
-                // Add adapter trimming tags.
-                // FIXME: ts tag is used by minimap2 for tracking transcript strand.
+                // Add adapter trimming tags. Minimap2 reads are not trimmed, and its native
+                // `ts:A` (transcript strand) tag would conflict with the `ts:i` trim tag.
                 if !is_minimap {
                     trim_results.add_tags(&mut read_recs);
                 }
@@ -550,7 +652,7 @@ impl Aligner {
         match read.library_type {
             LibraryType::Gex => {
                 if self.target_panel_reference.is_some() {
-                    self.align_probe_read(no_bam, alignment_options.is_pd, read, index)
+                    self.align_probe_read(no_bam, read, index)
                 } else {
                     self.align_read(read, alignment_options, index)
                 }
@@ -576,7 +678,7 @@ impl Aligner {
                             _,
                         ),
                     ) => {
-                        let (rec1, rec2) = Aligner::new_unmapped_records(&read);
+                        let (rec1, rec2) = read.to_bam_records();
                         Some(RecordAnnotation::Unmapped(
                             rec1,
                             rec2,
@@ -596,6 +698,7 @@ impl Aligner {
                     matched_tso: false,
                     pair_improper: false,
                     primary,
+                    supplementary: Vec::new(),
                     umi_info,
                     dup_info: None,
                     pd_alignment,
@@ -669,38 +772,8 @@ impl Aligner {
         }
     }
 
-    fn new_unmapped_records(read: &RnaRead) -> (Record, Option<Record>) {
-        let name = read.id().unwrap_or(b"<EMPTY>");
-        let qual: Vec<_> = read
-            .r1_qual()
-            .iter()
-            .map(|&x| x - ILLUMINA_QUAL_OFFSET)
-            .collect();
-        let mut rec1 = new_record(name, read.r1_seq(), &qual);
-        let rec2 = if let Some(r2_seq) = read.r2_seq() {
-            let qual: Vec<_> = read
-                .r2_qual()
-                .unwrap()
-                .iter()
-                .map(|&x| x - ILLUMINA_QUAL_OFFSET)
-                .collect();
-            let mut rec2 = new_record(name, r2_seq, &qual);
-            rec2.set_paired();
-            rec2.set_mate_unmapped();
-            rec2.set_last_in_template();
-            // set the corresponding properties on R1
-            rec1.set_paired();
-            rec1.set_mate_unmapped();
-            rec1.set_first_in_template();
-            Some(rec2)
-        } else {
-            None
-        };
-        (rec1, rec2)
-    }
-
     fn extract_features(&self, read: &RnaRead) -> RecordAnnotation {
-        let (rec1, rec2) = Aligner::new_unmapped_records(read);
+        let (rec1, rec2) = read.to_bam_records();
         match self.extractor.match_read(read) {
             Some(data) => RecordAnnotation::FeatureExtracted(rec1, data, rec2),
             None => RecordAnnotation::Unmapped(rec1, rec2, self.get_aligner_param()),
@@ -755,7 +828,7 @@ impl Iterator for AnnotationIter<'_> {
                         .process(
                             &ann,
                             self.feature_reference,
-                            self.probe_set_reference,
+                            self.probe_set_reference.map(Arc::as_ref),
                             self.read_chunks,
                             self.barcode_subsample_rate,
                             &mut self.rng,
@@ -763,7 +836,9 @@ impl Iterator for AnnotationIter<'_> {
                 } else {
                     None
                 };
-                ann.attach_tags(self.read_chunks);
+                ann.attach_tags_with_corrected_umi(
+                    &ann.read.read_chunk(self.read_chunks).read_group,
+                );
                 Some(Ok(ann))
             }
             next => next, // Some(Err) or None
@@ -777,7 +852,6 @@ mod tests {
     use barcode::BcSeq;
 
     #[test]
-    #[allow(clippy::float_cmp)]
     fn test_barcode_seeded_rng() {
         // seed an RNG using a barcode sequence and get 3 random floats from it
         let mut bc_rng = barcode_seeded_rng(Barcode::with_seq(1, BcSeq::from_bytes(b"ACGT"), true));

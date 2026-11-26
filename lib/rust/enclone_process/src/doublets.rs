@@ -1,5 +1,4 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 // Delete exact subclonotypes that appear to represent doublets.
 //
@@ -13,10 +12,10 @@ use itertools::Itertools;
 use qd::Double;
 use rayon::prelude::*;
 use std::collections::HashMap;
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 use vector_utils::{bin_member, erase_if, next_diff, next_diff1_2, sort_sync2};
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn delete_doublets(
     candidate_clonotypes: &mut Vec<CandidateClonotype>,
     to_bc: &HashMap<(usize, usize), Vec<String>>,

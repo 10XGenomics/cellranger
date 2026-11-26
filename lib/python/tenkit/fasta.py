@@ -1,9 +1,6 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2014 10X Genomics, Inc. All rights reserved.
 #
-# Utilities for manipulating fasta and fastq files
-#
+"""Utilities for manipulating fasta and fastq files."""
 
 from __future__ import annotations
 
@@ -28,6 +25,17 @@ if TYPE_CHECKING:
     from io import BufferedReader
 
 
+FASTQ_SUFFIXES: tuple[bytes, ...] = (b".fastq", b".fastq.gz", b".fastq.lz4", b".fastq.zst")
+
+
+def _is_fastq_filename(path: bytes) -> bool:
+    """Return True if `path` ends in a recognized FASTQ extension.
+
+    Used to discard sidecar files (e.g. `.fastq.gz.md5`) that match a `.fastq*` glob.
+    """
+    return path.endswith(FASTQ_SUFFIXES)
+
+
 class FastqParseError(Exception):
     """Exception for malformed FASTQs."""
 
@@ -44,8 +52,10 @@ class FastqParseError(Exception):
 # <path>/<prefix>_S0_L001_R1_001.fastq
 # or if --no-lane-splitting is used
 # <path>/<prefix>_S0_R1_001.fastq
-class IlmnFastqFile:
-    def __init__(self, fullpath: str | bytes):
+class IlmnFastqFile:  # pylint: disable=too-few-public-methods
+    """An Illumina fastq filename parsed into its read name, lane, read group, and S field."""
+
+    def __init__(self, fullpath: str | bytes):  # noqa: ANN204
         if isinstance(fullpath, str):
             fullpath = fullpath.encode()
         fn = os.path.basename(fullpath)
@@ -56,7 +66,7 @@ class IlmnFastqFile:
         elif len(dot_parts) > 2 and dot_parts[-2] == b"fastq":
             name = dot_parts[-3]
         else:
-            raise NameError(f"{fullpath} is not a fastq file")
+            raise NameError(f"{fullpath} is not a fastq file")  # noqa: TRY003
 
         all_flds = name.split(b"_")
 
@@ -84,13 +94,13 @@ BCL_PROCESSOR_FILENAME_REGEX: re.Pattern[bytes] = re.compile(
 )
 
 
-class BclProcessorFastqFile:
+class BclProcessorFastqFile:  # pylint: disable=too-few-public-methods
     """Parse the FASTQ name from the demux stage output.
 
     Get the read name, lane, sample index, and chunk.
     """
 
-    def __init__(self, fullpath: str | bytes):
+    def __init__(self, fullpath: str | bytes):  # noqa: ANN204
         if isinstance(fullpath, str):
             fullpath = fullpath.encode()
         filename: bytes = os.path.basename(fullpath)
@@ -100,11 +110,11 @@ class BclProcessorFastqFile:
         elif len(dot_parts) > 2 and dot_parts[-2] == b"fastq":
             name = dot_parts[-3]
         else:
-            raise NameError(f"{fullpath.decode()} is not a fastq file")
+            raise NameError(f"{fullpath.decode()} is not a fastq file")  # noqa: TRY003
 
         name_parts = BCL_PROCESSOR_FILENAME_REGEX.match(name)
         if not name_parts:
-            raise NameError(f"Not a demux output fastq: {fullpath.decode()}")
+            raise NameError(f"Not a demux output fastq: {fullpath.decode()}")  # noqa: TRY003
         self.read = name_parts.group(1)
         self.index = name_parts.group(2)
         self.lane = int(name_parts.group(3), 10)
@@ -134,7 +144,7 @@ def write_read_fasta(fasta_file: TextIO, name: bytes, seq: bytes) -> None:
     fasta_file.write("\n")
 
 
-def write_read_pair_fastq(
+def write_read_pair_fastq(  # noqa: ANN201
     fastq_file: BinaryIO | IO[bytes],
     name1: bytes,
     seq1: bytes,
@@ -227,7 +237,7 @@ def read_generator_fastq(
                 return
 
 
-def uninterleave_fastq(
+def uninterleave_fastq(  # noqa: ANN201
     in_fastq: BinaryIO,
     out_fastq1: BinaryIO | IO[bytes],
     out_fastq2: BinaryIO | IO[bytes],
@@ -248,6 +258,7 @@ def get_qvs(qual: str | bytes) -> numpy.ndarray[int, numpy.dtype[numpy.byte]]: .
 
 
 def get_qvs(qual: str | bytes | None) -> numpy.ndarray[int, numpy.dtype[numpy.byte]] | None:
+    """Return the per-base quality values decoded from an Illumina quality string."""
     if qual is None:
         return None
 
@@ -255,7 +266,7 @@ def get_qvs(qual: str | bytes | None) -> numpy.ndarray[int, numpy.dtype[numpy.by
 
 
 @overload
-def get_bases_qual(qual: None, cutoff) -> None: ...
+def get_bases_qual(qual: None, cutoff) -> None: ...  # noqa: ANN001
 
 
 @overload
@@ -263,6 +274,7 @@ def get_bases_qual(qual: str | bytes, cutoff: int) -> int: ...
 
 
 def get_bases_qual(qual: str | bytes | None, cutoff: int) -> int | None:
+    """Return the number of bases with quality strictly greater than `cutoff`."""
     if qual is None:
         return None
 
@@ -279,6 +291,7 @@ def get_min_qual(qual: str | bytes) -> int: ...
 
 
 def get_min_qual(qual: str | bytes | None) -> int | None:
+    """Return the minimum quality value in an Illumina quality string."""
     if qual is None or len(qual) == 0:
         return None
 
@@ -294,6 +307,7 @@ def get_expected_errors(qual: str | bytes) -> float: ...
 
 
 def get_expected_errors(qual: str | bytes | None) -> float | None:
+    """Return the expected number of sequencing errors implied by an Illumina quality string."""
     if qual is None or len(qual) == 0:
         return None
 
@@ -307,7 +321,7 @@ def find_input_fastq_files_10x_preprocess(
     read_type: str | bytes,
     sample_index: str | bytes,
     lanes: list[str | int] | None,
-    maxNs: int = 2,
+    maxNs: int = 2,  # noqa: N803
 ) -> list[bytes]:
     """Find fastq files with a matching sample index.
 
@@ -328,7 +342,7 @@ def _find_input_fastq_files_10x_preprocess(
     read_type: bytes,
     sample_index: bytes,
     lanes: list[str | int] | None,
-    maxNs: int = 2,
+    maxNs: int = 2,  # noqa: N803
 ) -> list[bytes]:
     """Find fastq files with a matching sample index.
 
@@ -344,7 +358,7 @@ def _find_input_fastq_files_10x_preprocess(
     else:
         si_glob = b"*"
         # Don't worry about Ns if we are just taking everything
-        maxNs = 100
+        maxNs = 100  # noqa: N806
 
     if not lanes:
         glb = os.path.join(glob.escape(path), b"read-%s_si-%s_*.fastq*" % (read_type, si_glob))
@@ -361,13 +375,14 @@ def _find_input_fastq_files_10x_preprocess(
             )
         ]
 
+    files = [f for f in files if _is_fastq_filename(f)]
     good_files = []
     # filter files to remove those with > 2 Ns in the sample index
     for f in files:
         m = re.match(b".*si-([A-Z]*)_", f)
         assert m, f"File '{f}' doesn't match the expected naming convention"
         si: bytes = m.groups()[0]
-        num_Ns = sum(1 for x in si if x == ord(b"N"))
+        num_Ns = sum(1 for x in si if x == ord(b"N"))  # noqa: N806
         if num_Ns <= maxNs:
             good_files.append(f)
 
@@ -439,7 +454,7 @@ def _find_input_fastq_files_bcl2fastq_demult(
             file_pattern = b"%s_*_L%03d_%s_[0-9][0-9][0-9].fastq*" % (sample, int(lane), read_type)
             files.extend(glob_files(path, file_pattern))
 
-    files = sorted(files)
+    files = sorted(f for f in files if _is_fastq_filename(f))
 
     # TENKIT-91 fix
     #
@@ -487,7 +502,7 @@ class AmbiguousValueError(ValueError):
 
 
 def _get_fastq_prefixes(
-    fastqprefix: None | str | bytes | Iterable[str | bytes],
+    fastqprefix: str | bytes | Iterable[str | bytes] | None,
 ) -> tuple[list[bytes] | None, bytes]:
     if fastqprefix is None:
         fastqprefixes = None
@@ -507,7 +522,7 @@ def _get_fastq_prefixes(
 
 
 def check_fastq_types(
-    path: str | bytes, fastqprefix: None | str | bytes | Iterable[str | bytes]
+    path: str | bytes, fastqprefix: str | bytes | Iterable[str | bytes] | None
 ) -> tuple[str, bytes]:
     """Validate that the path and fastqprefix arguments are compatible and allowed.
 
@@ -526,8 +541,7 @@ def check_fastq_types(
 
     demux_type, samples = find_input_file_type_with_samples(path)
     if not demux_type:
-        raise ValueError(
-            """No input FASTQs were found for the requested parameters.
+        raise ValueError("""No input FASTQs were found for the requested parameters.
 
 If your files came from bcl2fastq or mkfastq:
  - Make sure you are specifying the correct --sample(s), i.e. matching the sample sheet
@@ -536,10 +550,9 @@ If your files came from bcl2fastq or mkfastq:
 
 Refer to the "Specifying Input FASTQs" page at https://support.10xgenomics.com/ for more details.
 
-"""
-        )
+""")  # noqa: TRY003
     if demux_type == BCL_PROCESSOR_FASTQ_MODE and fastqprefix:
-        raise ValueError(
+        raise ValueError(  # noqa: TRY003
             "Cannot use --fastqprefix argument with FASTQs generated by the demux pipeline."
         )
     if demux_type == ILMN_BCL2FASTQ_FASTQ_MODE:
@@ -547,12 +560,12 @@ Refer to the "Specifying Input FASTQs" page at https://support.10xgenomics.com/ 
             # ambiguous fastqprefix case
             if not fastqprefix:
                 samples_list = b"\n".join(samples)
-                raise AmbiguousValueError(
+                raise AmbiguousValueError(  # noqa: TRY003
                     f"The --sample argument must be specified if multiple samples were demultiplexed in a run folder.  Options:\n{samples_list}"
                 )
             # no overlap case
             elif not set(samples).intersection(fastqprefixes or ()):
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     f"Samples not detected among demultiplexed FASTQs: {fastqprefix_outstr.decode()}"
                 )
             # some overlap; legal fastqprefix case
@@ -560,7 +573,9 @@ Refer to the "Specifying Input FASTQs" page at https://support.10xgenomics.com/ 
                 return ILMN_BCL2FASTQ_FASTQ_MODE, fastqprefix_outstr
         # single sample does not match fastqprefixes case
         elif fastqprefixes is not None and samples[0] not in fastqprefixes:
-            raise ValueError(f"Samples not detected among FASTQs: {fastqprefix_outstr.decode()}")
+            raise ValueError(  # noqa: TRY003
+                f"Samples not detected among FASTQs: {fastqprefix_outstr.decode()}"
+            )
         # no fastqprefix case-- return the lone sample
         elif fastqprefixes is None:
             return ILMN_BCL2FASTQ_FASTQ_MODE, samples[0]
@@ -596,7 +611,7 @@ def check_fastq_types_multipath(
             sample_names.update(samples.split(b","))
         # don't handle ambiguous values if detected in individual paths
         except AmbiguousValueError as ex:
-            raise ex
+            raise ex  # noqa: TRY201
         except ValueError as ex:
             sys.stderr.write(
                 f"Invalid path/prefix combination: {path}, {fastqprefix.decode() if isinstance(fastqprefix, bytes) else str(fastqprefix)}\n"
@@ -610,7 +625,7 @@ def check_fastq_types_multipath(
         else:
             raise ValueError("FASTQ selection errors:\n{}".format("\n".join(error_messages)))
     elif len(input_modes) > 1:
-        raise ValueError(
+        raise ValueError(  # noqa: TRY003
             "Cannot process FASTQs at same time from different demultiplexing methods."
         )
     # can happen if multiple paths have different samples in them
@@ -636,11 +651,11 @@ def get_run_data(fn: str | bytes) -> tuple[bytes, bytes]:
 
         try:
             name = next(gen)[0]
-        except StopIteration:
+        except StopIteration as exc:
             # empty fastq
-            raise ValueError(
+            raise ValueError(  # noqa: TRY003
                 f"Could not extract flowcell and lane from FASTQ file. File is empty: {fn.decode()}"
-            )
+            ) from exc
 
     # Abort if this is not an Illumina-like QNAME
     match = re.search(b"^([^:]+):([^:]+):([^:]+):([^:]+)", name)

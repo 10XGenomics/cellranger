@@ -1,16 +1,8 @@
 //! fast_utils
 #![deny(missing_docs)]
-mod barcode_counter;
-mod barcode_index;
-mod compute_extra_multiplexing_metrics;
-mod diff_exp;
-mod feature_collection_geojson_validator;
-mod filtered_barcodes;
-mod gdna_analysis;
-mod matrix;
-mod molecule_info;
-mod multi_graph;
 
+use self::barcode_index::MatrixBarcodeIndex;
+use self::filtered_barcodes::FilteredBarcodes;
 use crate::barcode_counter::counts_per_barcode;
 use crate::compute_extra_multiplexing_metrics::tag_read_counts;
 use crate::diff_exp::{
@@ -19,23 +11,19 @@ use crate::diff_exp::{
 };
 use crate::feature_collection_geojson_validator::FeatureCollectionGeoJson;
 use crate::gdna_analysis::count_umis_per_probe;
-use crate::matrix::load_matrix_by_filtered_feature_type;
+use crate::matrix::{
+    load_matrix_by_filtered_feature_type, load_matrix_for_probe_barcodes, nnz_by_probe_barcode_sets,
+};
 use crate::molecule_info::{
     count_reads_and_reads_in_cells, count_usable_reads, downsample_molinfo,
     get_num_umis_per_barcode,
 };
 use crate::multi_graph::MultiGraph;
-use barcode::binned::SquareBinIndex;
-use barcode::cell_name::CellId;
-use barcode_index::MatrixBarcodeIndex;
-use cr_h5::count_matrix::CountMatrixFile;
-use cr_h5::molecule_info::{MoleculeInfoIterator, MoleculeInfoReader};
-use cr_types::SortedBarcodeCountFile;
-use cr_types::probe_set::merge_probe_set_csvs;
-use cr_types::reference::feature_reference::FeatureType;
-use cr_types::reference::probe_set_reference::TargetSetFile;
-use cr_types::reference::reference_info::ReferenceInfo;
-use filtered_barcodes::FilteredBarcodes;
+use barcode::{CellId, SquareBinIndex};
+use cr_h5::{CountMatrixFile, MoleculeInfoIterator, MoleculeInfoReader};
+use cr_types::{
+    FeatureType, ReferenceInfo, SortedBarcodeCountFile, TargetSetPath, merge_probe_set_csvs,
+};
 use geo::{LineString, SimplifyIdx};
 use itertools::Itertools;
 use martian::MartianFileType;
@@ -52,8 +40,21 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+mod barcode_counter;
+mod barcode_index;
+mod compute_extra_multiplexing_metrics;
+mod diff_exp;
+mod feature_collection_geojson_validator;
+mod filtered_barcodes;
+mod gdna_analysis;
+mod matrix;
+mod mex;
+mod molecule_info;
+mod multi_graph;
+mod subsample;
+
 // Method counts the total number of reads for each feature
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity)]
 #[pyfunction]
 fn reads_per_feature(
     _py: Python<'_>,
@@ -230,7 +231,7 @@ fn merge_probe_sets(
     csv_paths: Vec<PathBuf>,
     output_path: PathBuf,
 ) -> pyanyhow::Result<()> {
-    let inputs: Vec<TargetSetFile> = csv_paths.iter().map(Into::into).collect();
+    let inputs: Vec<TargetSetPath> = csv_paths.iter().map(|p| p.as_path().into()).collect();
     let mut output = File::create(&output_path)?;
     merge_probe_set_csvs(&inputs, &mut output, None)?;
     Ok(())
@@ -268,8 +269,12 @@ fn fast_utils(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_num_umis_per_barcode, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_line, m)?)?;
     m.add_function(wrap_pyfunction!(load_matrix_by_filtered_feature_type, m)?)?;
+    m.add_function(wrap_pyfunction!(load_matrix_for_probe_barcodes, m)?)?;
+    m.add_function(wrap_pyfunction!(nnz_by_probe_barcode_sets, m)?)?;
+    m.add_function(wrap_pyfunction!(mex::write_mex_gz_triplets, m)?)?;
     m.add_class::<MultiGraph>()?;
     m.add_class::<FilteredBarcodes>()?;
+    m.add_class::<subsample::GroupedMolecules>()?;
     m.add_class::<MatrixBarcodeIndex>()?;
     m.add_function(wrap_pyfunction!(
         filtered_barcodes::save_filtered_bcs_groups,

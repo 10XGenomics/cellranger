@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use itertools::Itertools;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::thread::{JoinHandle, Scope, ScopedJoinHandle, spawn};
@@ -97,7 +95,12 @@ impl<'scope, T: 'static + Send> BackgroundIterator<'scope, T> {
                 };
             }
 
-            tx.send(None).unwrap();
+            // The receiver may already be gone: the consumer can stop early
+            // (e.g. a downstream `take()` that bounds how many items are
+            // pulled) and drop it before this final marker is sent. That is a
+            // normal shutdown, not an error, so send gracefully rather than
+            // `unwrap()`-panicking -- mirroring the in-loop send above.
+            let _ = tx.send(None);
         });
 
         BackgroundIterator {
@@ -127,7 +130,12 @@ impl<'scope, T: 'static + Send> BackgroundIterator<'scope, T> {
                 };
             }
 
-            tx.send(None).unwrap();
+            // The receiver may already be gone: the consumer can stop early
+            // (e.g. a downstream `take()` that bounds how many items are
+            // pulled) and drop it before this final marker is sent. That is a
+            // normal shutdown, not an error, so send gracefully rather than
+            // `unwrap()`-panicking -- mirroring the in-loop send above.
+            let _ = tx.send(None);
         });
 
         BackgroundIterator {

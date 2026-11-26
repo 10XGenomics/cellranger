@@ -2,6 +2,7 @@
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 #
 """Utils for dealing with RTL multiplexing."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -11,13 +12,13 @@ if TYPE_CHECKING:
 
 
 def _get_barcode_length(barcode_def: list[BarcodeReadComponent], barcode_kind: str) -> int | None:
-    for barcode in barcode_def:
-        if barcode["kind"] == barcode_kind:
-            return barcode["length"]
-    return None
+    total = sum(barcode["length"] for barcode in barcode_def if barcode["kind"] == barcode_kind)
+    return total if total > 0 else None
 
 
-def get_barcode_locations(barcode_def: list[BarcodeReadComponent]) -> tuple[
+def get_barcode_locations(
+    barcode_def: list[BarcodeReadComponent],
+) -> tuple[
     tuple[int | None, int | None],
     tuple[int | None, int | None],
     tuple[int | None, int | None],
@@ -48,10 +49,7 @@ def get_barcode_locations(barcode_def: list[BarcodeReadComponent]) -> tuple[
 
     rhs_length = _get_barcode_length(barcode_def, "right_probe")
     if rhs_length:
-        if lhs_length:
-            offset = lhs_end
-        else:
-            offset = gb_end
+        offset = lhs_end if lhs_length else gb_end
 
         rhs_start = offset
         rhs_end = offset + rhs_length

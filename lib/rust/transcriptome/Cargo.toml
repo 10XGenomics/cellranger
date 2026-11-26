@@ -14,8 +14,8 @@ workspace = true
 [dependencies.bio-types]
 workspace = true
 
-[dependencies.flate2]
-workspace = true
+[dependencies.io]
+path = '../io'
 
 [dependencies.itertools]
 workspace = true
@@ -42,6 +42,7 @@ workspace = true
 workspace = true
 
 [dependencies.statrs]
+features = ['std']
 workspace = true
 
 [dependencies.tempfile]

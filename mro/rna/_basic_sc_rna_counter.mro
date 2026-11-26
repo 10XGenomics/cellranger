@@ -5,9 +5,39 @@
 @include "_assign_tags.mro"
 @include "_assign_tags_stages.mro"
 @include "_cr_lib_stages.mro"
+@include "_sc_rna_targeted_analyzer_stages.mro"
 @include "_slfe_cells_reporter.mro"
 @include "_slfe_matrix_computer.mro"
 @include "_basic_sc_rna_counter_stages.mro"
+
+# Compute the gDNA metrics of a raw probe barcode matrix, unless gDNA analysis
+# is disabled for it.
+pipeline GDNA_METRICS(
+    in  h5   raw_probe_bc_matrix,
+    in  csv  probe_set,
+    out bool disable_gdna,
+    out json gdna_summary,
+    out json gdna_plot_sufficient_stats,
+)
+{
+    call DISABLE_TARGETED_STAGES(
+        probe_set           = self.probe_set,
+        raw_probe_bc_matrix = self.raw_probe_bc_matrix,
+    )
+
+    call GET_GDNA_METRICS(
+        raw_probe_bc_matrix = self.raw_probe_bc_matrix,
+        probe_set           = self.probe_set,
+    ) using (
+        disabled = DISABLE_TARGETED_STAGES.disable_targeted_gdna,
+    )
+
+    return (
+        disable_gdna               = DISABLE_TARGETED_STAGES.disable_targeted_gdna,
+        gdna_summary               = GET_GDNA_METRICS.summary,
+        gdna_plot_sufficient_stats = GET_GDNA_METRICS.gdna_plot_sufficient_stats,
+    )
+}
 
 pipeline _POST_MATRIX_COMPUTATION(
     in  CountInputs           count_inputs,
@@ -15,6 +45,7 @@ pipeline _POST_MATRIX_COMPUTATION(
     in  string                sample_id,
     in  map<ChemistryDef>     chemistry_defs,
     in  bool                  is_antibody_only,
+    in  bool                  is_pd,
     in  json                  chunks,
     in  tps.json              target_panel_summary,
     in  string                multi_config_sha,
@@ -35,13 +66,19 @@ pipeline _POST_MATRIX_COMPUTATION(
     out h5                    filtered_gene_bc_matrices_h5,
     out path                  filtered_gene_bc_matrices_mex,
     out csv                   per_probe_metrics,
+    out csv                   per_feature_metrics_csv,
     out h5                    raw_probe_bc_matrix,
+    out bool                  disable_gdna,
+    out json                  gdna_summary,
+    out json                  gdna_plot_sufficient_stats,
     # sliced outputs for multi
     out AssignTagsOuts        assign_tags,
     out SampleBamFile[]       multi_pos_sorted_bam,
     out SampleMoleculeInfo[]  multi_molecule_info,
     out SampleMetrics[]       multi_metrics,
     out SampleMatrices[]      multi_matrices,
+    out map<h5>               sample_raw_probe_bc_matrices,
+    out map<csv>              samples_per_probe_metrics,
     out map<json>             sample_assignment_metrics,
     out json                  sample_barcodes,
     out csv                   isotype_normalization_factors,
@@ -63,37 +100,67 @@ pipeline _POST_MATRIX_COMPUTATION(
         *                      = self.count_inputs,
     )
 
+    call WRITE_FILTERED_MATRIX(
+        matrices_h5            = self.matrix_computer_outs.raw_gene_bc_matrices_h5,
+        filtered_barcodes      = FILTER_BARCODES.filtered_barcodes,
+        sample_id              = self.sample_id,
+        precomputed_matrix_h5  = FILTER_BARCODES.filtered_matrices_h5,
+        precomputed_matrix_mex = FILTER_BARCODES.filtered_matrices_mex,
+    )
+
     call SUMMARIZE_MATRIX_DIMS(
-        prefix    = "filtered_matrix",
-        matrix    = FILTER_BARCODES.filtered_matrices_h5,
-        probe_set = null,
+        prefix            = "filtered_matrix",
+        matrix            = WRITE_FILTERED_MATRIX.filtered_matrices_h5,
+        probe_set         = null,
+        feature_reference = self.matrix_computer_outs.slfe_feature_reference,
     )
 
     call DISABLE_STAGES(
         disable_multi        = self.disable_multi,
         is_visium_hd         = self.is_visium_hd,
+        is_pd                = self.is_pd,
+        is_spatial           = self.is_spatial,
+        target_panel_summary = self.target_panel_summary,
         no_bam               = self.count_inputs.no_bam,
         probe_barcode_counts = self.matrix_computer_outs.probe_barcode_counts,
+        alignments           = self.matrix_computer_outs.alignments,
+        unsorted_alignments  = self.matrix_computer_outs.unsorted_alignments,
     )
 
     call COLLATE_PROBE_METRICS(
+        probe_barcode_counts = self.matrix_computer_outs.probe_barcode_counts,
+        filtered_barcodes    = FILTER_BARCODES.filtered_barcodes,
+        probe_set            = self.count_inputs.target_set,
+        *                    = self.count_inputs,
+    ) using (
+        disabled = DISABLE_STAGES.no_probe_barcode_counts,
+    )
+
+    call WRITE_PROBE_BC_MATRIX(
         probe_barcode_counts  = self.matrix_computer_outs.probe_barcode_counts,
         filtered_barcodes     = FILTER_BARCODES.filtered_barcodes,
         barcode_index_path    = self.matrix_computer_outs.barcode_index,
         probe_set             = self.count_inputs.target_set,
         probe_set_name        = self.count_inputs.target_set_name,
         raw_feature_bc_matrix = self.matrix_computer_outs.raw_gene_bc_matrices_h5,
+        per_probe_metrics     = COLLATE_PROBE_METRICS.per_probe_metrics,
         *                     = self.count_inputs,
     ) using (
         disabled = DISABLE_STAGES.no_probe_barcode_counts,
     )
 
     call SUMMARIZE_MATRIX_DIMS as SUMMARIZE_PROBE_MATRIX_DIMS(
-        prefix    = "raw_probe_matrix",
-        matrix    = COLLATE_PROBE_METRICS.raw_probe_bc_matrix,
-        probe_set = self.count_inputs.target_set,
+        prefix            = "raw_probe_matrix",
+        matrix            = WRITE_PROBE_BC_MATRIX.raw_probe_bc_matrix,
+        probe_set         = self.count_inputs.target_set,
+        feature_reference = null,
     ) using (
         disabled = DISABLE_STAGES.no_probe_barcode_counts,
+    )
+
+    call GDNA_METRICS(
+        raw_probe_bc_matrix = WRITE_PROBE_BC_MATRIX.raw_probe_bc_matrix,
+        probe_set           = self.count_inputs.target_set,
     )
 
     call WRITE_POS_BAM(
@@ -108,28 +175,35 @@ pipeline _POST_MATRIX_COMPUTATION(
     )
 
     call _SLFE_CELLS_REPORTER as _CELLS_REPORTER(
-        per_probe_metrics         = COLLATE_PROBE_METRICS.per_probe_metrics,
-        disable_subsampling       = DISABLE_STAGES.disable_subsampling,
-        filter_barcodes_summary   = FILTER_BARCODES.summary,
-        filtered_barcodes         = FILTER_BARCODES.filtered_barcodes,
-        barcode_index             = self.matrix_computer_outs.barcode_index,
-        barcode_summary           = self.matrix_computer_outs.barcode_summary,
-        matrices_h5               = self.matrix_computer_outs.raw_gene_bc_matrices_h5,
-        matrix_computer_summary   = self.matrix_computer_outs.summary,
-        per_barcode_metrics       = self.matrix_computer_outs.per_barcode_metrics,
-        report_mol_inputs         = self.matrix_computer_outs.report_mol_inputs,
-        slfe_feature_reference    = self.matrix_computer_outs.slfe_feature_reference,
-        chemistry_defs            = self.chemistry_defs,
-        multi_config_sha          = self.multi_config_sha,
-        read_chunks               = self.chunks,
-        slide_serial_capture_area = self.slide_serial_capture_area,
-        target_panel_summary      = self.target_panel_summary,
-        cell_calling_config       = self.cell_calling_config,
-        *                         = self.count_inputs,
+        per_probe_metrics             = COLLATE_PROBE_METRICS.per_probe_metrics,
+        disable_subsampling           = DISABLE_STAGES.disable_subsampling,
+        disable_on_target_subsampling = DISABLE_STAGES.disable_on_target_subsampling,
+        gex_all_reads_subsampling     = DISABLE_STAGES.gex_all_reads_subsampling,
+        disable_matrix_metrics        = DISABLE_STAGES.disable_matrix_metrics,
+        disable_calculate_targeted_metrics = DISABLE_STAGES.disable_calculate_targeted_metrics,
+        filtered_matrix               = WRITE_FILTERED_MATRIX.filtered_matrices_h5,
+        is_spatial                    = self.is_spatial,
+        filter_barcodes_summary       = FILTER_BARCODES.summary,
+        filtered_barcodes             = FILTER_BARCODES.filtered_barcodes,
+        barcode_index                 = self.matrix_computer_outs.barcode_index,
+        barcode_summary               = self.matrix_computer_outs.barcode_summary,
+        matrices_h5                   = self.matrix_computer_outs.raw_gene_bc_matrices_h5,
+        matrix_computer_summary       = self.matrix_computer_outs.summary,
+        per_barcode_metrics           = self.matrix_computer_outs.per_barcode_metrics,
+        report_mol_inputs             = self.matrix_computer_outs.report_mol_inputs,
+        slfe_feature_reference        = self.matrix_computer_outs.slfe_feature_reference,
+        chemistry_defs                = self.chemistry_defs,
+        multi_config_sha              = self.multi_config_sha,
+        read_chunks                   = self.chunks,
+        slide_serial_capture_area     = self.slide_serial_capture_area,
+        target_panel_summary          = self.target_panel_summary,
+        cell_calling_config           = self.cell_calling_config,
+        is_pd                         = self.is_pd,
+        *                             = self.count_inputs,
     )
 
     call INFER_GEM_WELL_THROUGHPUT(
-        filtered_feature_counts_matrix = FILTER_BARCODES.filtered_matrices_h5,
+        filtered_feature_counts_matrix = WRITE_FILTERED_MATRIX.filtered_matrices_h5,
         barcode_summary_h5 = self.matrix_computer_outs.barcode_summary,
         chemistry_defs     = self.chemistry_defs,
         # Can't use * = self.count_inputs because we want to override throughput
@@ -141,7 +215,7 @@ pipeline _POST_MATRIX_COMPUTATION(
 
     call _ASSIGN_TAGS(
         filtered_barcodes     = FILTER_BARCODES.filtered_barcodes,
-        filtered_feature_counts_matrix = FILTER_BARCODES.filtered_matrices_h5,
+        filtered_feature_counts_matrix = WRITE_FILTERED_MATRIX.filtered_matrices_h5,
         inferred_throughput   = INFER_GEM_WELL_THROUGHPUT.inferred_throughput,
         inferred_throughputs  = INFER_GEM_WELL_THROUGHPUT.inferred_throughputs,
         molecule_info         = _CELLS_REPORTER.molecule_info,
@@ -154,8 +228,8 @@ pipeline _POST_MATRIX_COMPUTATION(
     )
 
     # stages/pipelines below here are for multiplexing sliced outputs
-    # sample_barcodes is passed on by the _CELLS_REPORTER
-    # and was either calculated from tags or is equal to self.force_sample_barcodes
+    # sample_barcodes comes from _ASSIGN_TAGS and was either calculated from tags
+    # or is equal to self.force_sample_barcodes
 
     call DEMUX_PROBE_BC_MATRIX(
         sample_barcodes      = _ASSIGN_TAGS.assign_tags_outs.sample_barcodes,
@@ -169,15 +243,13 @@ pipeline _POST_MATRIX_COMPUTATION(
     )
 
     call MULTI_WRITE_PER_SAMPLE_MATRICES(
-        aggregate_barcodes           = FILTER_BARCODES.aggregate_barcodes,
-        filtered_barcodes            = FILTER_BARCODES.filtered_barcodes,
-        matrix_h5                    = FILTER_BARCODES.filtered_matrices_h5,
-        raw_matrix_h5                = self.matrix_computer_outs.raw_gene_bc_matrices_h5,
-        sample_barcodes              = _ASSIGN_TAGS.assign_tags_outs.sample_barcodes,
-        sample_cell_barcodes         = _ASSIGN_TAGS.assign_tags_outs.sample_cell_barcodes,
-        sample_raw_probe_bc_matrices = DEMUX_PROBE_BC_MATRIX.sample_raw_probe_bc_matrices,
-        samples_per_probe_metrics    = DEMUX_PROBE_BC_MATRIX.samples_per_probe_metrics,
-        multi_graph                  = self.multi_graph,
+        aggregate_barcodes   = FILTER_BARCODES.aggregate_barcodes,
+        filtered_barcodes    = FILTER_BARCODES.filtered_barcodes,
+        matrix_h5            = WRITE_FILTERED_MATRIX.filtered_matrices_h5,
+        raw_matrix_h5        = self.matrix_computer_outs.raw_gene_bc_matrices_h5,
+        sample_barcodes      = _ASSIGN_TAGS.assign_tags_outs.sample_barcodes,
+        sample_cell_barcodes = _ASSIGN_TAGS.assign_tags_outs.sample_cell_barcodes,
+        multi_graph          = self.multi_graph,
     ) using (
         disabled = self.disable_multi,
     )
@@ -191,6 +263,28 @@ pipeline _POST_MATRIX_COMPUTATION(
         *                         = self.count_inputs,
     ) using (
         disabled = DISABLE_STAGES.disable_sample_bams,
+    )
+
+    call WRITE_UNSORTED_BAM(
+        sample_barcodes           = _ASSIGN_TAGS.assign_tags_outs.sample_barcodes,
+        alignments                = self.matrix_computer_outs.unsorted_alignments,
+        read_chunks               = self.chunks,
+        slide_serial_capture_area = self.slide_serial_capture_area,
+        *                         = self.count_inputs,
+    ) using (
+        disabled = DISABLE_STAGES.disable_unsorted_bam,
+    )
+
+    call RECOMPRESS_BAM(
+        sample_bams = WRITE_UNSORTED_BAM.sample_bams,
+    ) using (
+        disabled = DISABLE_STAGES.disable_unsorted_bam,
+    )
+
+    call PICK_BAM_OUTPUTS(
+        pos_sorted_bam       = WRITE_POS_BAM.pos_sorted_bam,
+        multi_pos_sorted_bam = MULTI_WRITE_PER_SAMPLE_BAM.multi_pos_sorted_bam,
+        multi_unsorted_bam   = RECOMPRESS_BAM.sample_bams,
     )
 
     call COLLATE_METRICS as MULTI_COLLATE_PER_SAMPLE_METRICS(
@@ -236,8 +330,9 @@ pipeline _POST_MATRIX_COMPUTATION(
             SUMMARIZE_MATRIX_DIMS.summary,
             SUMMARIZE_PROBE_MATRIX_DIMS.summary,
             _CELLS_REPORTER.summary,
+            _CELLS_REPORTER.subsample_reads_summary,
             _ASSIGN_TAGS.assign_tags_outs.tag_call_metrics,
-            COLLATE_PROBE_METRICS.estimated_gdna_metrics,
+            WRITE_PROBE_BC_MATRIX.estimated_gdna_metrics,
             COMPUTE_SUBSEQ_METRICS.summary,
         ],
     )
@@ -245,35 +340,43 @@ pipeline _POST_MATRIX_COMPUTATION(
     return (
         aggregate_barcodes            = FILTER_BARCODES.aggregate_barcodes,
         filtered_barcodes             = FILTER_BARCODES.filtered_barcodes,
-        filtered_gene_bc_matrices_h5  = FILTER_BARCODES.filtered_matrices_h5,
-        filtered_gene_bc_matrices_mex = FILTER_BARCODES.filtered_matrices_mex,
+        filtered_gene_bc_matrices_h5  = WRITE_FILTERED_MATRIX.filtered_matrices_h5,
+        filtered_gene_bc_matrices_mex = WRITE_FILTERED_MATRIX.filtered_matrices_mex,
         nonambient_cell_calls         = FILTER_BARCODES.nonambient_calls,
-        possorted_genome_bai_index    = WRITE_POS_BAM.pos_sorted_bam.bai_index_file,
-        possorted_genome_bam          = WRITE_POS_BAM.pos_sorted_bam.bam_file,
-        possorted_genome_csi_index    = WRITE_POS_BAM.pos_sorted_bam.csi_index_file,
+        possorted_genome_bai_index    = PICK_BAM_OUTPUTS.bam.bai_index_file,
+        possorted_genome_bam          = PICK_BAM_OUTPUTS.bam.bam_file,
+        possorted_genome_csi_index    = PICK_BAM_OUTPUTS.bam.csi_index_file,
         summary                       = MERGE_METRICS.summary,
         molecule_info                 = _CELLS_REPORTER.molecule_info,
         per_probe_metrics             = COLLATE_PROBE_METRICS.per_probe_metrics,
-        raw_probe_bc_matrix           = COLLATE_PROBE_METRICS.raw_probe_bc_matrix,
+        per_feature_metrics_csv       = _CELLS_REPORTER.per_feature_metrics_csv,
+        raw_probe_bc_matrix           = WRITE_PROBE_BC_MATRIX.raw_probe_bc_matrix,
+        disable_gdna                  = GDNA_METRICS.disable_gdna,
+        gdna_summary                  = GDNA_METRICS.gdna_summary,
+        gdna_plot_sufficient_stats    = GDNA_METRICS.gdna_plot_sufficient_stats,
         # sliced outputs for multi
         assign_tags                   = _ASSIGN_TAGS.assign_tags_outs,
         multi_matrices                = MULTI_WRITE_PER_SAMPLE_MATRICES.sample_matrices,
+        sample_raw_probe_bc_matrices  = DEMUX_PROBE_BC_MATRIX.sample_raw_probe_bc_matrices,
+        samples_per_probe_metrics     = DEMUX_PROBE_BC_MATRIX.samples_per_probe_metrics,
         multi_metrics                 = MULTI_COLLATE_PER_SAMPLE_METRICS.multi_metrics,
         multi_molecule_info           = MULTI_WRITE_PER_SAMPLE_MOLECULE_INFO.multi_mol_info,
-        multi_pos_sorted_bam          = MULTI_WRITE_PER_SAMPLE_BAM.multi_pos_sorted_bam,
+        multi_pos_sorted_bam          = PICK_BAM_OUTPUTS.multi_bam,
         sample_assignment_metrics     = _ASSIGN_TAGS.assign_tags_outs.sample_assignment_metrics,
         sample_barcodes               = _ASSIGN_TAGS.assign_tags_outs.sample_barcodes,
         isotype_normalization_factors = FILTER_BARCODES.isotype_normalization_factors,
         assign_tags_outs              = _ASSIGN_TAGS.assign_tags_outs,
-        pos_sorted_bam                = WRITE_POS_BAM.pos_sorted_bam,
+        pos_sorted_bam                = PICK_BAM_OUTPUTS.bam,
     )
 }
 
 pipeline _BASIC_SC_RNA_COUNTER(
     in  CountInputs          count_inputs,
+    in  AlignerSettings      aligner_settings,
     in  CellCalling          cell_calling_config,
     in  string               sample_id,
     in  map<ChemistryDef>    chemistry_defs,
+    in  map<string>          config_inferred_platforms,
     in  bool                 is_antibody_only,
     in  bool                 is_pd,
     in  json                 chunks,
@@ -303,11 +406,13 @@ pipeline _BASIC_SC_RNA_COUNTER(
     out path                 raw_gene_bc_matrices_mex,
     out h5                   filtered_gene_bc_matrices_h5,
     out path                 filtered_gene_bc_matrices_mex,
-    out ReadShards           read_shards,
+    out bincode[]            read_subsample,
     out AnnotationFiles      annotation_files,
     out smf.json             sequencing_metrics,
     out csv                  per_probe_metrics,
+    out csv                  per_feature_metrics_csv,
     out h5                   raw_probe_bc_matrix,
+    out json                 gdna_summary,
     # subset of summary json, needed only for verifying correct sample metrics
     out json                 gem_well_alignment_metrics,
     # sliced outputs for multi
@@ -316,6 +421,8 @@ pipeline _BASIC_SC_RNA_COUNTER(
     out SampleMoleculeInfo[] multi_molecule_info,
     out SampleMetrics[]      multi_metrics,
     out SampleMatrices[]     multi_matrices,
+    out map<h5>              sample_raw_probe_bc_matrices,
+    out map<csv>             samples_per_probe_metrics,
     out map<json>            sample_assignment_metrics,
     out json                 sample_barcodes,
     # everything below here is needed only for gem group merging
@@ -324,7 +431,6 @@ pipeline _BASIC_SC_RNA_COUNTER(
     out bmsf[]               per_barcode_metrics_shard,
     out bui[]                bc_umi_info,
     out asf[]                alignments,
-    out json                 read_chunks,
     out string               target_set_name,
     out frf.bincode          slfe_feature_reference,
     # Shard files of feature x barcode counts sorted by barcode
@@ -350,7 +456,7 @@ pipeline _BASIC_SC_RNA_COUNTER(
         barcode_summary               = _MATRIX_COMPUTER.barcode_summary,
         raw_gene_bc_matrices_h5       = _MATRIX_COMPUTER.raw_gene_bc_matrices_h5,
         raw_gene_bc_matrices_mex      = _MATRIX_COMPUTER.raw_gene_bc_matrices_mex,
-        read_shards                   = _MATRIX_COMPUTER.read_shards,
+        read_subsample                = _MATRIX_COMPUTER.read_subsample,
         sequencing_metrics            = _MATRIX_COMPUTER.sequencing_metrics,
         aggregate_barcodes            = _POST_MATRIX_COMPUTATION.aggregate_barcodes,
         filtered_barcodes             = _POST_MATRIX_COMPUTATION.filtered_barcodes,
@@ -363,10 +469,14 @@ pipeline _BASIC_SC_RNA_COUNTER(
         summary                       = _POST_MATRIX_COMPUTATION.summary,
         molecule_info                 = _POST_MATRIX_COMPUTATION.molecule_info,
         per_probe_metrics             = _POST_MATRIX_COMPUTATION.per_probe_metrics,
+        per_feature_metrics_csv       = _POST_MATRIX_COMPUTATION.per_feature_metrics_csv,
         raw_probe_bc_matrix           = _POST_MATRIX_COMPUTATION.raw_probe_bc_matrix,
+        gdna_summary                  = _POST_MATRIX_COMPUTATION.gdna_summary,
         # sliced outputs for multi
         assign_tags                   = _POST_MATRIX_COMPUTATION.assign_tags_outs,
         multi_matrices                = _POST_MATRIX_COMPUTATION.multi_matrices,
+        sample_raw_probe_bc_matrices  = _POST_MATRIX_COMPUTATION.sample_raw_probe_bc_matrices,
+        samples_per_probe_metrics     = _POST_MATRIX_COMPUTATION.samples_per_probe_metrics,
         multi_metrics                 = _POST_MATRIX_COMPUTATION.multi_metrics,
         multi_molecule_info           = _POST_MATRIX_COMPUTATION.multi_molecule_info,
         multi_pos_sorted_bam          = _POST_MATRIX_COMPUTATION.multi_pos_sorted_bam,
@@ -384,7 +494,6 @@ pipeline _BASIC_SC_RNA_COUNTER(
         slfe_feature_reference        = _MATRIX_COMPUTER.slfe_feature_reference,
         per_read_gap_align            = _MATRIX_COMPUTER.per_read_gap_align,
         isotype_normalization_factors = _POST_MATRIX_COMPUTATION.isotype_normalization_factors,
-        read_chunks                   = self.chunks,
         *                             = self.count_inputs,
     )
 }

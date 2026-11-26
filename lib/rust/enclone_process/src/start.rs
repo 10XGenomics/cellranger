@@ -1,6 +1,5 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
 //! See README for documentation.
-#![deny(missing_docs)]
 
 use crate::Dataset;
 use crate::core::barcode_fate::BarcodeFate;
@@ -28,23 +27,21 @@ use crate::read_json::{Annotations, parse_json_annotations_files};
 use crate::some_filters::{qual_filter, signature_filter};
 use crate::split_candidate_clonotypes::split_candidate_clonotypes;
 use crate::weak_chains::weak_chains;
+use anyhow::Result;
 use io_utils::fwriteln;
 use itertools::Itertools;
-// ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
-
-// This is a copy of stirling2_ratio_table from the stirling_numbers crate, that has been modified
-// to use higher precision internal math.  This has also been speeded up, and in the process
-// made less readable.
-use qd::Double;
-use qd::dd;
+use qd::{Double, dd};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 use vector_utils::{bin_member, erase_if};
 
-pub(crate) fn stirling2_ratio_table_double(n_max: usize) -> Vec<Vec<Double>> {
+/// This is a copy of stirling2_ratio_table from the stirling_numbers crate, which has been modified
+/// to use higher precision internal math. It has also been speeded up, and in the process made
+/// less readable.
+fn stirling2_ratio_table_double(n_max: usize) -> Vec<Vec<Double>> {
     let mut s = Vec::<Vec<Double>>::new();
     let zero = dd![0.0];
     let one = dd![1.0];
@@ -97,10 +94,7 @@ pub(crate) fn stirling2_ratio_table_double(n_max: usize) -> Vec<Vec<Double>> {
 
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
-pub(crate) fn load_input_data(
-    ctl: &EncloneControl,
-    refdata: &RefData,
-) -> anyhow::Result<Annotations> {
+pub(crate) fn load_input_data(ctl: &EncloneControl, refdata: &RefData) -> Result<Annotations> {
     // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
     // Flag defective reference sequences.

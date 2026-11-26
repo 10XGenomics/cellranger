@@ -1,8 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10x Genomics, Inc. All rights reserved.
 #
-
+"""Parse a reanalyze parameters CSV into a dict and pass it through unmodified."""
 
 import csv
 import os
@@ -72,7 +70,7 @@ ANALYSIS_PARAMS = {
 }
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     parsed = parse_parameters(args.params_csv)
     for param in ANALYSIS_PARAMS:
         if param in parsed:
@@ -84,7 +82,8 @@ def main(args, outs):
         shutil.copy(args.params_csv, outs.params_csv)
 
 
-def parse_parameters(filename):
+def parse_parameters(filename):  # noqa: ANN001, ANN201
+    """Parse a two-column CSV of parameter name/value pairs into a dict."""
     if filename is None:
         return {}
 
@@ -109,7 +108,7 @@ def parse_parameters(filename):
                 martian.exit(f"Cannot specify the same parameter twice: {name}")
             required_type = ANALYSIS_PARAMS[name]
             try:
-                if required_type == bool:
+                if required_type == bool:  # noqa: E721
                     org_value = value
                     value = value.lower()
                     if value == "true":

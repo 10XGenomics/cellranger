@@ -1,4 +1,3 @@
-#![expect(missing_docs)]
 use crate::IntoExitCode;
 use crate::utils::AllArgs;
 use anyhow::{Context, Result};

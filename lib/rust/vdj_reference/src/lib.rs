@@ -1,9 +1,9 @@
 //! Data structure for parsing the VDJ reference and other helper function
-#![expect(missing_docs)]
+#![deny(missing_docs)]
 
+use self::errors::{ErrorContext, HeaderErrors, VdjReferenceErrors};
 use anyhow::{Result, bail};
 use bio::io::fasta::{self, Record};
-use errors::{ErrorContext, HeaderErrors, VdjReferenceErrors};
 use martian_derive::MartianType;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -15,13 +15,14 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::str::{self, FromStr};
 use strum::{Display, EnumIter, IntoEnumIterator};
-use vdj_types::VDJ_CHAINS;
+use vdj_types::{VDJ_CHAINS, VdjChain, VdjRegion};
 
 mod errors;
 mod lookup;
-pub use lookup::{KmerClassify, KmerClassifyStrategy};
-pub use vdj_types::{VdjChain, VdjRegion};
 
+pub use self::lookup::KmerClassify;
+
+/// A globally unique, 1-based integer ID for a feature in the VDJ reference
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
 pub struct FeatureId(u32);
 
@@ -44,11 +45,14 @@ pub struct FeatureId(u32);
 
 // TODO(CELLRANGER-7889) collapse this with VdjChainType in cr_types.
 pub enum VdjReceptor {
+    /// T-cell receptor, alpha/beta
     #[serde(rename = "TR")]
     TR,
+    /// T-cell receptor, gamma/delta
     #[serde(rename = "TR_GD")]
     #[strum(to_string = "TR_GD")]
     TRGD,
+    /// Immunoglobulin (B-cell receptor)
     IG,
 }
 
@@ -69,7 +73,8 @@ impl FromStr for VdjReceptor {
 ///
 /// # Example
 /// ```rust
-/// use vdj_reference::{VdjChain, VdjReceptor};
+/// use vdj_reference::VdjReceptor;
+/// use vdj_types::VdjChain;
 /// let chain = VdjChain::IGK;
 /// let receptor = VdjReceptor::from(chain);
 /// assert_eq!(receptor, VdjReceptor::IG);
@@ -102,7 +107,9 @@ impl From<VdjChain> for VdjReceptor {
     Hash,
 )]
 pub enum VdjChainCategory {
+    /// A chain without a D-Region
     Light,
+    /// A chain with a D-Region
     Heavy,
 }
 
@@ -110,7 +117,8 @@ pub enum VdjChainCategory {
 ///
 /// # Example
 /// ```rust
-/// use vdj_reference::{VdjChain, VdjChainCategory};
+/// use vdj_reference::VdjChainCategory;
+/// use vdj_types::VdjChain;
 /// let chain = VdjChain::IGH;
 /// let category = VdjChainCategory::from(chain);
 /// assert_eq!(category, VdjChainCategory::Heavy);
@@ -154,11 +162,12 @@ impl FromStr for VdjReferenceHeader {
     }
 }
 
-pub(crate) const GENE_NAME_DISALLOWED: [&str; 9] = [
+const GENE_NAME_DISALLOWED: [&str; 9] = [
     "segment", "before", "after", "UTR", "V-REGION", "D-REGION", "J-REGION", "C-REGION", "L+V",
 ];
 
 impl VdjReferenceHeader {
+    /// Parse a `VdjReferenceHeader` from a FASTA record's ID and description
     pub fn from_record(rec: &Record) -> Result<Self, HeaderErrors> {
         let word0 = rec.id();
         let Some(word1) = rec.desc() else {
@@ -296,6 +305,7 @@ impl VdjReferenceHeader {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VdjReferenceEntry {
     header: VdjReferenceHeader,
+    /// The nucleotide sequence of this reference entry
     pub sequence: Vec<u8>,
 }
 
@@ -318,6 +328,7 @@ impl TryFrom<Record> for VdjReferenceEntry {
 }
 
 impl VdjReferenceEntry {
+    /// The nucleotide sequence of this reference entry
     pub fn seq(&self) -> &[u8] {
         &self.sequence
     }
@@ -327,14 +338,16 @@ fn _regions_fa_path(ref_folder: &Path) -> PathBuf {
     ref_folder.join("fasta/regions.fa")
 }
 
+/// The parsed contents of a VDJ reference fasta
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VdjReference {
     data: Vec<VdjReferenceEntry>,
 }
 
-pub(crate) const ALLOWED_NUCLEOTIDES: &str = "ACGTURYKMSWBDHVN";
+const ALLOWED_NUCLEOTIDES: &str = "ACGTURYKMSWBDHVN";
 
 impl VdjReference {
+    /// Check that the VDJ reference fasta in `ref_folder` is well-formed
     pub fn check(ref_folder: &Path) -> Result<()> {
         let fa_file = _regions_fa_path(ref_folder);
         let fa_reader = fasta::Reader::from_file(&fa_file)?;
@@ -394,14 +407,17 @@ impl VdjReference {
         Ok(())
     }
 
+    /// Parse the VDJ reference fasta in `ref_folder`
     pub fn from_reference_folder(ref_folder: &Path) -> Result<Self> {
         VdjReference::from_reference_fasta(&_regions_fa_path(ref_folder))
     }
 
+    /// Parse the VDJ reference fasta at `ref_path`
     pub fn from_reference_fasta(ref_path: &Path) -> Result<Self> {
         VdjReference::from_fasta_reader(fasta::Reader::from_file(ref_path)?)
     }
 
+    /// Parse the VDJ reference fasta from `reader`
     pub fn from_fasta_reader<R: BufRead>(reader: fasta::Reader<R>) -> Result<Self> {
         let mut data = Vec::new();
         let records = reader.records();
@@ -410,12 +426,18 @@ impl VdjReference {
         }
         Ok(VdjReference { data })
     }
+
+    /// Iterate over the entries in this reference
     pub fn iter(&self) -> impl Iterator<Item = &VdjReferenceEntry> {
         self.data.iter()
     }
+
+    /// Iterate over the nucleotide sequences of the entries in this reference
     pub fn iter_seq(&self) -> impl Iterator<Item = &[u8]> {
         self.data.iter().map(VdjReferenceEntry::seq)
     }
+
+    /// Iterate over the entries in this reference with the given receptor
     pub fn iter_receptor_filtered(
         &self,
         receptor: VdjReceptor,
@@ -424,12 +446,16 @@ impl VdjReference {
             .iter()
             .filter(move |entry| entry.receptor == receptor)
     }
+
+    /// Iterate over the entries in this reference with the given region
     pub fn iter_region_filtered(
         &self,
         region: VdjRegion,
     ) -> impl Iterator<Item = &'_ VdjReferenceEntry> {
         self.data.iter().filter(move |entry| entry.region == region)
     }
+
+    /// Iterate over the entries in this reference with the given chain
     pub fn iter_chain_filtered(
         &self,
         chain: VdjChain,
@@ -447,7 +473,9 @@ impl<'a> IntoIterator for &'a VdjReference {
     }
 }
 
+/// A type with a fixed, enumerable set of values
 pub trait HierarchyChoices: Sized {
+    /// All the values of this type
     fn choices() -> Vec<Self>;
 }
 
@@ -475,11 +503,14 @@ impl HierarchyChoices for VdjRegion {
     }
 }
 
+/// A level of the VDJ reference hierarchy (receptor, chain, chain category, or region)
 pub trait VdjHierarchy
 where
     Self: Copy + PartialEq + HierarchyChoices,
 {
+    /// The value of this hierarchy level for the given reference header
     fn from_header(header: &VdjReferenceHeader) -> Self;
+    /// The value of this hierarchy level for the given reference entry
     fn from_entry(entry: &VdjReferenceEntry) -> Self {
         Self::from_header(&entry.header)
     }
@@ -515,15 +546,19 @@ impl VdjHierarchy for VdjChainCategory {
 /// which can be added to this struct later if needed.
 #[derive(Deserialize, Debug, Default)]
 pub struct VdjReferenceInfo {
+    /// The genome(s) the reference was built from
     pub genomes: String,
+    /// The reference version
     pub version: Option<String>,
 }
 
 impl VdjReferenceInfo {
+    /// Read `reference.json` from a VDJ reference folder
     pub fn from_reference_folder(ref_folder: &Path) -> Result<Self> {
         VdjReferenceInfo::from_reference_json(&ref_folder.join("reference.json"))
     }
 
+    /// Read a `reference.json` file
     pub fn from_reference_json(json_path: &Path) -> Result<Self> {
         Ok(serde_json::from_reader(File::open(json_path)?)?)
     }

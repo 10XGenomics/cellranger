@@ -1,15 +1,13 @@
-#![expect(missing_docs)]
-use crate::env::PkgEnv;
 use crate::mrp_args::MrpArgs;
 use crate::telemetry::TelemetryCollector;
 use crate::utils::{CliPath, validate_ascii_identifier_with_dots};
-use crate::{IntoExitCode, execute_to_status, make_mro};
+use crate::{IntoExitCode, PkgEnv, execute_to_status, make_mro};
 use anyhow::{Context, Result, bail, ensure};
-use clap::{self, Parser, value_parser};
-use cr_types::reference::reference_info::MULTI_GENOME_SEPARATOR;
+use clap::{Parser, value_parser};
+use cr_types::MULTI_GENOME_SEPARATOR;
 use serde::Serialize;
 use std::fs;
-use std::path::{self, Path};
+use std::path::{Path, absolute};
 use std::process::ExitCode;
 
 #[derive(Parser, Debug, Clone, Serialize)]
@@ -52,6 +50,7 @@ impl MkrefShared {
     }
 }
 
+/// Make a gene expression reference
 #[derive(Parser, Debug, Clone, Serialize)]
 pub struct Mkref {
     /// Unique genome name, used to name output folder [a-zA-Z0-9_.-]+ (must not
@@ -74,6 +73,7 @@ pub struct Mkref {
     #[clap(long = "nthreads", default_value_t = 1, value_parser = value_parser!(u32).range(1..))]
     pub num_threads: u32,
 
+    /// mkref parameters
     #[clap(flatten)]
     #[serde(flatten)]
     pub shared: MkrefShared,
@@ -124,7 +124,7 @@ impl Mkref {
 
         move_outputs(&pipestance_name, &self.shared.mrp, &output_dir_name)?;
 
-        let abs_path = path::absolute(&output_dir_name)?;
+        let abs_path = absolute(&output_dir_name)?;
         let abs_path_str = abs_path.to_string_lossy();
         println!(
             ">>> Reference successfully created! <<<\n\
@@ -139,6 +139,7 @@ impl Mkref {
     }
 }
 
+/// Make a VDJ reference
 #[derive(Parser, Debug, Clone, Serialize)]
 pub struct Mkvdjref {
     /// Unique genome name, used to name output folder [a-zA-Z0-9_.-]+ (must not
@@ -167,6 +168,7 @@ pub struct Mkvdjref {
     #[clap(long = "rm-transcripts")]
     pub remove_transcripts_file: Option<CliPath>,
 
+    /// mkref parameters
     #[clap(flatten)]
     #[serde(flatten)]
     pub shared: MkrefShared,

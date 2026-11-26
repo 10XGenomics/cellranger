@@ -1,7 +1,8 @@
-#![expect(missing_docs)]
+//! Antigen Capture web summary
+
 use crate::{ChartWithHelp, PlotlyChart, TitleWithHelp};
 use anyhow::Result;
-use cr_types::clonotype::ClonotypeId;
+use cr_types::ClonotypeId;
 use hclust::{ClusterDirection, DistanceMetric, HierarchicalCluster, LeafOrdering, LinkageMethod};
 use itertools::Itertools;
 use martian_filetypes::FileTypeRead;
@@ -20,6 +21,7 @@ use std::collections::{BTreeSet, HashMap};
 const TOP_N: usize = 10;
 const MIN_SPECIFICITY: f64 = 25.0;
 
+/// Antigen specificity table row
 #[derive(Serialize, Deserialize)]
 pub struct AntigenSpecificityRow {
     barcode: String,
@@ -192,6 +194,7 @@ impl ClonotypeSpecificity {
             median_specificity,
         }
     }
+
     fn clustermap(self) -> Option<ChartWithHelp> {
         if self.clonotype_sizes.is_empty() || self.antigens.is_empty() {
             return None;
@@ -286,6 +289,7 @@ impl ClonotypeSpecificity {
     }
 }
 
+/// Generate the clonotype specificity heatmap
 pub fn clonotype_specificity_heatmap(
     antigen_specificity: CsvFile<AntigenSpecificityRow>,
 ) -> Result<Option<ChartWithHelp>> {
@@ -295,7 +299,7 @@ pub fn clonotype_specificity_heatmap(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cr_types::clonotype::ClonotypeId;
+    use cr_types::ClonotypeId;
 
     #[test]
     fn test_no_clonotypes() {

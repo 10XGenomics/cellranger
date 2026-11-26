@@ -8,8 +8,8 @@ log space the UMI (or read) counts for multiplets are a linear combination of th
 An EM algorithm is implemented to jointly infer the background, foreground, and variance of
 counts across the entire dataset that is given.
 """
+
 # allow zi, ps, X_full, one_EM_step and perform_EM names
-# pylint: disable=invalid-name
 from __future__ import annotations
 
 import numpy as np
@@ -34,7 +34,6 @@ from cellranger.matrix import CountMatrix
 
 USE_PYO3 = True
 if USE_PYO3:
-    # pylint: disable=no-name-in-module,import-error
     from cellranger.analysis.jibes_o3 import JibesEMO3 as JibesEM
     from cellranger.analysis.jibes_o3 import JibesModelO3 as JibesModel
 else:
@@ -46,7 +45,7 @@ _BARCODE = pu.FEATURE_DF_BARCODE_SEQ_COL
 _COUNT = "count"
 
 
-def get_valid_tags(tag_calls_per_cell_fn):
+def get_valid_tags(tag_calls_per_cell_fn):  # noqa: ANN001, ANN201
     """Loads the list of.
 
     :param tag_calls_per_cell_fn: Filename of tag_calls_per_cell file
@@ -56,14 +55,16 @@ def get_valid_tags(tag_calls_per_cell_fn):
     valid = cur_calls[cr_fa.FEATURE_CALL_COL].astype("category")
     okay = valid.cat.categories
     all_tags = []
-    for assignment in okay:
-        assignment = ensure_binary(assignment)
+    for assignment_raw in okay:
+        assignment = ensure_binary(assignment_raw)
         all_tags += assignment.split(cr_fa.FEATURE_SEPARATOR)
     return set(all_tags)
 
 
-def create_initial_parameters(
-    data: JibesData, assignments, n_gems: int = cellranger.feature.throughputs.N_G
+def create_initial_parameters(  # noqa: ANN201
+    data: JibesData,
+    assignments,  # noqa: ANN001
+    n_gems: int = cellranger.feature.throughputs.N_G,
 ):
     """Create initial conditions based on initial assignments.
 
@@ -118,7 +119,7 @@ def create_initial_parameters(
             std_devs[bad_indices] = 0.3
             # raise RuntimeError("None of the Tags had singleton calls in the earlier data.")
         else:
-            good = list(x for x in range(len(data.column_names)) if x not in bad_indices)
+            good = [x for x in range(len(data.column_names)) if x not in bad_indices]
             fm = np.mean(foreground_means[good])
             bm = np.mean(backgrounds[good])
             vm = np.mean(std_devs[good])
@@ -134,7 +135,7 @@ def create_initial_parameters(
     return model
 
 
-def _order_initial_parameters(assignments, data):
+def _order_initial_parameters(assignments, data):  # noqa: ANN001, ANN202
     """Helper function to make sure the barcodes in two dataframes used for initialization.
 
     are in the same order.
@@ -150,7 +151,11 @@ def _order_initial_parameters(assignments, data):
     return assignments.take(indices).reset_index(drop=True)
 
 
-def initial_params_from_tag_calls_df(assignments, data, n_gems=cellranger.feature.throughputs.N_G):
+def initial_params_from_tag_calls_df(  # noqa: ANN201
+    assignments,  # noqa: ANN001
+    data,  # noqa: ANN001
+    n_gems=cellranger.feature.throughputs.N_G,  # noqa: ANN001
+):
     """Make initial parameter guesses to fit a JIBES model.
 
     Given a DataFrame loaded from tag_calls_per_cell_fn created by CALL_TAGS_MARGINAL,
@@ -165,7 +170,6 @@ def initial_params_from_tag_calls_df(assignments, data, n_gems=cellranger.featur
     Returns:
         JibesModel: initial conditions
     """
-    # pylint: disable=too-many-locals
     assert isinstance(data, JibesData)
     assert assignments.shape[0] == len(data.barcodes)
     assignments = _order_initial_parameters(assignments, data)
@@ -174,7 +178,7 @@ def initial_params_from_tag_calls_df(assignments, data, n_gems=cellranger.featur
     )
 
 
-def get_cols_associated_with_assignments(fit):
+def get_cols_associated_with_assignments(fit):  # noqa: ANN001, ANN201
     """From a fit model, determine which cols are associated with each state.
 
     Blank, singlet (or doublets of same type) and multiplet latent states.
@@ -296,13 +300,13 @@ def get_assignment_df(
     return df
 
 
-def _enforce_min_confidence(
-    candidate_asst,
-    asst_probability,
-    blank_probability,
-    exclude_blanks_from_posterior,
-    confidence=JIBES_MIN_CONFIDENCE,
-    unassigned_name=UNASSIGNED_FACTOR_NAME,
+def _enforce_min_confidence(  # noqa: ANN202
+    candidate_asst,  # noqa: ANN001
+    asst_probability,  # noqa: ANN001
+    blank_probability,  # noqa: ANN001
+    exclude_blanks_from_posterior,  # noqa: ANN001
+    confidence=JIBES_MIN_CONFIDENCE,  # noqa: ANN001
+    unassigned_name=UNASSIGNED_FACTOR_NAME,  # noqa: ANN001
 ):
     if candidate_asst != BLANK_FACTOR_NAME and exclude_blanks_from_posterior:
         asst_probability = asst_probability / (1.0 - blank_probability)
@@ -314,7 +318,7 @@ def _enforce_min_confidence(
 class JIBESMultiGenome(cr_mga.MultiGenomeAnalysis):
     """A class to enable the JIBES model to classify bar."""
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
         filtered_matrix: CountMatrix | None = None,
         n_gems: int = cellranger.feature.throughputs.N_G,
@@ -330,7 +334,13 @@ class JIBESMultiGenome(cr_mga.MultiGenomeAnalysis):
         self.suffix = "_jibes"
         self.n_gems = n_gems
 
-    def _infer_multiplets(self, counts0, counts1, bootstraps=None, **kwargs):
+    def _infer_multiplets(  # noqa: ANN202
+        self,
+        counts0,  # noqa: ANN001
+        counts1,  # noqa: ANN001
+        bootstraps=None,  # noqa: ANN001, ARG002 FIXME
+        **kwargs,  # noqa: ANN003
+    ):
         """See base class for doc_string.
 
         Args:
@@ -375,7 +385,7 @@ class JIBESMultiGenome(cr_mga.MultiGenomeAnalysis):
         return (
             obs_mults,
             np.array(cr_mga.infer_multiplets_from_observed(obs_mults, c1, c2)),
-            df[ASSIGNMENT_COL_NAME].values,
+            df[ASSIGNMENT_COL_NAME].values,  # noqa: PD011
         )
 
 
@@ -383,7 +393,7 @@ class JIBESMultiGenome(cr_mga.MultiGenomeAnalysis):
 class FitterPickle:
     """Holds a reduced set of JibesEM object data for downstream usage."""
 
-    def __init__(self, current_instance):
+    def __init__(self, current_instance):  # noqa: ANN001, ANN204
         """Create a new instance.
 
         :param current_instance: Either a JibesEMO3 or JibesEMPy object

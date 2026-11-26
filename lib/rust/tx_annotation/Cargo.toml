@@ -41,6 +41,9 @@ workspace = true
 [dependencies.serde]
 workspace = true
 
+[dependencies.stats]
+path = '../stats'
+
 [dependencies.strum]
 workspace = true
 

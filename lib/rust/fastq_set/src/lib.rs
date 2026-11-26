@@ -1,4 +1,3 @@
-// Copyright (c) 2018 10x Genomics, Inc. All rights reserved.
 //! Tools for working with groups FASTQ of files.
 //! Major functionality includes:
 //! * Find groups FASTQs (R1/R2/I1/I2) following Illumina filename conventions
@@ -10,30 +9,56 @@
 //! * Flexible read trimming inspired by `cutadapt`
 #![deny(missing_docs)]
 
-pub mod adapter_trimmer;
-pub mod adapters;
+use serde::{Deserialize, Serialize};
+
+mod adapter_trimmer;
+mod adapters;
 mod array;
 mod background_iterator;
-pub mod filenames;
+mod bam_read_iter;
+mod bitap;
+mod filenames;
 mod illumina_header_info;
-pub mod length_trim_iter;
-pub mod long_read_adapter_trimmer;
-pub mod metric_utils;
-pub mod read_pair;
-pub mod read_pair_iter;
-pub mod sample_index_map;
-pub mod squality;
-pub mod sseq;
+mod length_trim_iter;
+mod long_read_adapter_trimmer;
+mod read_pair;
+mod read_pair_iter;
+mod record_sampler;
+mod sample_index_map;
+mod squality;
+mod sseq;
 
-pub use crate::background_iterator::{
-    BackgroundIterator, BackgroundIteratorExt, BackgroundIteratorScopedExt,
+pub use self::adapter_trimmer::{
+    Adapter, AdapterLoc, AdapterTrimmer, ReadAdapterCatalog, TrimResult, intersect_ranges,
 };
-use crate::read_pair::ReadPair;
-pub use crate::read_pair_iter::FastqReadPairIter;
-pub use crate::sseq::SSeq;
-pub use fastq::{OwnedRecord, Record};
-pub use read_pair::WhichRead;
-use serde::{Deserialize, Serialize};
+pub use self::adapters::{
+    AdapterKind, ILLUMINA_P5_RC, ILLUMINA_P7_RC, ILLUMINA_R1_RC, ILLUMINA_R2_RC, POLY_A, POLY_T,
+    RT_PRIMER, RT_PRIMER_RC, SPACER, SPACER_RC, X12_CAPTURE_SEQ,
+};
+pub use self::background_iterator::{BackgroundIteratorExt, BackgroundIteratorScopedExt};
+pub use self::bam_read_iter::BamReadMetrics;
+pub use self::filenames::bcl_processor::SampleIndexSpec;
+pub use self::filenames::bcl2fastq::SampleNameSpec;
+pub use self::filenames::fastq_dir::{BclProcessorDir, FastqChecker};
+pub use self::filenames::{LaneSpec, bcl_processor, bcl2fastq, ont, pacbio, sbx};
+pub use self::length_trim_iter::{ReadPairLengthTrimmer, trim_read_lengths};
+pub use self::long_read_adapter_trimmer::{
+    AdapterLayout, DEFAULT_MAX_R2_LENGTH, InsertDefinition, LongReadTrimmer, NoOpVisitor,
+    Orientation, ReadSplittingStrategy, TrimmedReadVisitor, TrimmerConfig,
+};
+pub use self::read_pair::{
+    ReadHeader, ReadPair, ReadPairR1OnlyWrapper, ReadPairStorage, ReadPart, RpRange, TrimLengths,
+    WhichRead,
+};
+pub use self::read_pair_iter::{FastqReadPairIter, FastqSet, ReadPairSourceIter, ReaderMode};
+pub use self::sample_index_map::SAMPLE_INDEX_MAP;
+pub use self::squality::SQualityGen;
+pub use self::sseq::{
+    HammingIterOpt, InsertionIterOpt, SSeq, SSeqChars, SSeqGen, SSeqOneHammingIter,
+};
+
+/// The offset used to convert between ASCII characters and quality scores in Illumina FASTQ files.
+pub const ILLUMINA_QUAL_OFFSET: u8 = 33;
 
 /// See this URL for more information on an error code.
 pub const ERROR_CODE_INFO: &str = "For more information: https://10xgen.com/pipeline-error-codes";

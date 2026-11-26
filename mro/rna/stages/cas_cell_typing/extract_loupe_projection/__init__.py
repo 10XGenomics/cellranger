@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2024 10X Genomics, Inc. All rights reserved.
 #
 
@@ -21,7 +19,7 @@ import martian
 import tenkit.log_subprocess as tk_subproc
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.sample_cloupe:
         martian.clear(outs)
         return

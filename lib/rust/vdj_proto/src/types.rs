@@ -378,6 +378,7 @@ pub enum MultiplexingMethod {
     None = 0,
     Ocm = 1,
     Hashtag = 2,
+    Rtl = 3,
 }
 impl MultiplexingMethod {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -389,6 +390,7 @@ impl MultiplexingMethod {
             Self::None => "None",
             Self::Ocm => "OCM",
             Self::Hashtag => "Hashtag",
+            Self::Rtl => "RTL",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -397,6 +399,7 @@ impl MultiplexingMethod {
             "None" => Some(Self::None),
             "OCM" => Some(Self::Ocm),
             "Hashtag" => Some(Self::Hashtag),
+            "RTL" => Some(Self::Rtl),
             _ => None,
         }
     }

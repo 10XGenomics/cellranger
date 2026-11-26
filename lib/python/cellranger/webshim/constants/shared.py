@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
+"""Constants shared across the legacy web summary implementation."""
 
 from __future__ import annotations
 
@@ -120,7 +119,7 @@ BC_PLOT_COLORS = [
 ]
 
 
-def BC_PLOT_CMAP(density):
+def BC_PLOT_CMAP(density):  # noqa: ANN001, ANN201, N802
     """Colormap utility fn to map a number to one of the colors in the gradient.
 
     color scheme defined above

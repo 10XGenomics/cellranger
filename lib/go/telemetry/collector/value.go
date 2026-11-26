@@ -16,6 +16,10 @@ type ValueContext interface {
 	MrpHasRun() bool
 	Success() bool
 	RecentCount(group string) (int, bool)
+	// The document the caller passed on standard input, if any.
+	// Implementations MUST read it at most once and MUST NOT block
+	// if the caller did not say it was passing one.
+	Stdin() []byte
 }
 
 // A source of metric data.

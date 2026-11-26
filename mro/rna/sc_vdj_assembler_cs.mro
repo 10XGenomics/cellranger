@@ -31,6 +31,8 @@ stage VDJ_PREFLIGHT(
     in  path        inner_enrichment_primers,
     in  string      chain_type,
     src py          "stages/vdj/vdj_preflight",
+) using (
+    volatile = strict,
 )
 
 pipeline SC_VDJ_ASSEMBLER_CS(
@@ -135,18 +137,39 @@ pipeline SC_VDJ_ASSEMBLER_CS(
         count_cell_calling_config = null,
         vdj_inputs                = FULL_VDJ_INPUTS,
         vdj_gen_inputs            = {
+            allow_partial_v:       false,
             filter_flags: {
                 multiplet_filter:     null,
                 shared_contig_filter: null,
                 umi_baseline_filter:  null,
             },
-            min_contig_length:   null,
-            reference_path:      null,
-            skip_clonotyping:    self.skip_clonotyping,
-            umi_min_read_length: null,
-            vdj_reference_path:  self.vdj_reference_path,
+            min_assembled_umis:    3,
+            min_contig_length:     300,
+            min_junction_umis:     2,
+            reference_path:        null,
+            restrict_to_gex_cells: false,
+            skip_clonotyping:      self.skip_clonotyping,
+            umi_min_read_length:   null,
+            vdj_reference_path:    self.vdj_reference_path,
         },
         basic_config              = _STRUCTIFY.config,
+        static_config             = {
+            disable_antibody:                          true,
+            disable_antigen:                           true,
+            disable_cell_annotation:                   true,
+            disable_count:                             true,
+            disable_crispr_secondary_analysis:         true,
+            disable_library_cas:                       true,
+            disable_library_count_analyzer:            true,
+            disable_library_crispr_secondary_analysis: true,
+            disable_multiplexing:                      true,
+            disable_rtl:                               true,
+            disable_vdj:                               false,
+            disable_vdj_b:                             false,
+            disable_vdj_t:                             false,
+            disable_vdj_t_gd:                          true,
+            not_multiplexed:                           true,
+        },
         multi_config              = null,
         is_pd                     = false,
         count_allowed_chems       = null,
@@ -163,9 +186,10 @@ pipeline SC_VDJ_ASSEMBLER_CS(
         is_multi                  = false,
         feature_config            = null,
         no_preflight              = false,
+        aligner                   = null,
     )
 
-    call BUILD_VDJ_OUTPUTS_CS(
+    call _BUILD_VDJ_OUTPUTS_CS(
         vdj_t_assembler    = SC_MULTI_CORE.multi_gw.vdj_t.assembler_outs,
         vdj_t_analyzer     = SC_MULTI_CORE.multi_gw.vdj_t.lib_level,
         vdj_t_gd_assembler = SC_MULTI_CORE.multi_gw.vdj_t_gd.assembler_outs,
@@ -177,10 +201,10 @@ pipeline SC_VDJ_ASSEMBLER_CS(
     call PICK_VDJ_OUTS(
         disable_vdj_t     = SC_MULTI_CORE.full_config.disable_vdj_t,
         disable_vdj_b     = SC_MULTI_CORE.full_config.disable_vdj_b,
-        vdj_t_outs        = BUILD_VDJ_OUTPUTS_CS.vdj_t_outs_cs,
-        vdj_t_web_summary = BUILD_VDJ_OUTPUTS_CS.vdj_t_web_summary,
-        vdj_b_outs        = BUILD_VDJ_OUTPUTS_CS.vdj_b_outs_cs,
-        vdj_b_web_summary = BUILD_VDJ_OUTPUTS_CS.vdj_b_web_summary,
+        vdj_t_outs        = _BUILD_VDJ_OUTPUTS_CS.vdj_t_outs_cs,
+        vdj_t_web_summary = _BUILD_VDJ_OUTPUTS_CS.vdj_t_web_summary,
+        vdj_b_outs        = _BUILD_VDJ_OUTPUTS_CS.vdj_b_outs_cs,
+        vdj_b_web_summary = _BUILD_VDJ_OUTPUTS_CS.vdj_b_web_summary,
     )
 
     return (

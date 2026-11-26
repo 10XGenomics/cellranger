@@ -13,7 +13,8 @@ import (
 // A collector that parses the _perf file and emits top N stage metrics.
 //
 // Reports the top 5 stages in terms of wall time (longest fork), RSS
-// (largest fork), and CPU time (total across all forks).
+// (largest fork), CPU time (total across all forks), and core hours
+// (total across all forks).
 type perfStatsCollector struct{ noBucketsExtractor }
 
 func (perfStatsCollector) MarshalJSON() ([]byte, error) {
@@ -51,6 +52,7 @@ type stagePerfSummary struct {
 	wallTime float64
 	cpuTime  float64
 	rss      int
+	coreHrs  float64
 }
 
 const TOP_N = 5
@@ -72,6 +74,7 @@ func computePerfStats(data []byte) (map[string]any, error) {
 		var wallTime float64
 		var cpuTime float64
 		var rss int
+		var coreHours float64
 		for _, fork := range node.Forks {
 			if fork == nil || fork.ForkStats == nil {
 				continue
@@ -80,16 +83,18 @@ func computePerfStats(data []byte) (map[string]any, error) {
 			wallTime = max(wallTime, fs.WallTime)
 			cpuTime += fs.UserTime + fs.SystemTime
 			rss = max(rss, fs.MaxRss)
+			coreHours += fs.CoreHours
 		}
 		stages = append(stages, stagePerfSummary{
 			name:     node.Name,
 			wallTime: wallTime,
 			cpuTime:  cpuTime,
 			rss:      rss,
+			coreHrs:  coreHours,
 		})
 	}
-	// TOP_N vals, two entries for each (stage name and val), 3 categories.
-	result := make(map[string]any, TOP_N*2*3)
+	// TOP_N vals, two entries for each (stage name and val), 4 categories.
+	result := make(map[string]any, TOP_N*2*4)
 	emitTop(result, stages, "wall_time",
 		func(s stagePerfSummary) float64 { return s.wallTime },
 		func(s stagePerfSummary) any { return s.wallTime })
@@ -99,6 +104,9 @@ func computePerfStats(data []byte) (map[string]any, error) {
 	emitTop(result, stages, "rss",
 		func(s stagePerfSummary) float64 { return float64(s.rss) },
 		func(s stagePerfSummary) any { return s.rss })
+	emitTop(result, stages, "core_hours",
+		func(s stagePerfSummary) float64 { return s.coreHrs },
+		func(s stagePerfSummary) any { return s.coreHrs })
 	return result, nil
 }
 

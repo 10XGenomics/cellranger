@@ -3,11 +3,14 @@
 
 mod bed12;
 mod parse_gtf;
-pub mod python_gene_index;
+mod python_gene_index;
 mod transcript_index;
 mod transcript_sequence;
 mod transcriptome;
 
-pub use bed12::Bed12Format;
-pub use transcript_index::{Gene, TranscriptIndex};
-pub use transcriptome::{Transcriptome, TranscriptomeGene};
+pub use self::bed12::Bed12Format;
+pub use self::python_gene_index::write_gene_index;
+pub use self::transcript_index::{Gene, TranscriptIndex};
+pub use self::transcriptome::{
+    GeneIdx, Transcript, TranscriptIdx, Transcriptome, TranscriptomeGene,
+};

@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Collection, Generator, Iterable, Sequence
-from typing import IO, AnyStr, overload
+from typing import IO, overload
 
 import numpy as np
 
@@ -90,10 +90,7 @@ def split_barcode_seq(barcode: bytes | None):
     barcode_parts = barcode.split(b"-", maxsplit=2)
 
     barcode = barcode_parts[0]
-    if len(barcode_parts) > 1:
-        gem_group = int(barcode_parts[1])
-    else:
-        gem_group = None
+    gem_group = int(barcode_parts[1]) if len(barcode_parts) > 1 else None
 
     return barcode, gem_group
 
@@ -113,19 +110,10 @@ def bcs_suffices_to_names(
     return mapped_ids
 
 
-def get_genome_from_str(search: AnyStr | None, genomes: Sequence[AnyStr]) -> AnyStr | None:
-    """Return the first genome which is a prefix for the given search string.
-
-    Args:
-        search: _description_
-        genomes: _description_
-
-    Raises:
-        Exception: _description_
-
-    Returns:
-        _type_: _description_
-    """
+def get_genome_from_str[AnyStr: (bytes, str)](
+    search: AnyStr | None, genomes: Sequence[AnyStr]
+) -> AnyStr | None:
+    """Return the first genome which is a prefix for the given search string."""
     assert len(genomes) > 0
 
     if search is None:
@@ -138,10 +126,10 @@ def get_genome_from_str(search: AnyStr | None, genomes: Sequence[AnyStr]) -> Any
         if search.startswith(genome):
             return genome
 
-    raise ValueError(f"{search} does not have valid associated genome")
+    raise ValueError(f"{search} does not have valid associated genome")  # noqa: TRY003
 
 
-def remove_genome_from_str(
+def remove_genome_from_str[AnyStr: (bytes, str)](
     seq: AnyStr, genomes: Sequence[AnyStr], prefixes_as_genomes: bool = False
 ) -> AnyStr | None:
     """_summary_.
@@ -175,7 +163,7 @@ def remove_genome_from_str(
             else:
                 return seq[(1 + max_len) :]
 
-    raise ValueError(f"{seq} does not have valid associated genome")
+    raise ValueError(f"{seq} does not have valid associated genome")  # noqa: TRY003
 
 
 def get_read_transcripts_iter(
@@ -210,14 +198,14 @@ def get_read_transcripts_iter(
         if len(parts) != 3:
             continue
 
-        chrom = parts[0] if parts[0] else None
+        chrom = parts[0] or None
         if parts[1]:
             strand = parts[1][0:1]
             pos = int(parts[1][1:])
         else:
             strand = None
             pos = None
-        cigarstring = parts[2] if parts[2] else None
+        cigarstring = parts[2] or None
         assert strand in cr_constants.STRANDS or strand is None
 
         yield chrom, strand, pos, cigarstring
@@ -286,7 +274,7 @@ def format_barcode_summary_h5_key(
     return output_key
 
 
-def numpy_groupby(values, keys) -> Generator[tuple[tuple, tuple], None, None]:
+def numpy_groupby(values, keys) -> Generator[tuple[tuple, tuple], None, None]:  # noqa: ANN001
     """Group a collection of numpy arrays by key arrays.
 
     Yields `(key_tuple, view_tuple)` where `key_tuple` is the key grouped
@@ -299,9 +287,7 @@ def numpy_groupby(values, keys) -> Generator[tuple[tuple, tuple], None, None]:
     Returns:
         sequence of tuple: Sequence of (`key_tuple`, `view_tuple`).
     """
-    if len(values) == 0:
-        return
-    if len(values[0]) == 0:
+    if len(values) == 0 or len(values[0]) == 0:
         return
 
     for key_array in keys:
@@ -310,7 +296,6 @@ def numpy_groupby(values, keys) -> Generator[tuple[tuple, tuple], None, None]:
         assert len(value_array) == len(keys[0])
 
     # The indices where any of the keys differ from the previous key become group boundaries
-    # pylint: disable=no-member
     key_change_indices = np.logical_or.reduce(
         tuple(np.concatenate(([1], np.diff(key))) != 0 for key in keys)
     )
@@ -318,9 +303,10 @@ def numpy_groupby(values, keys) -> Generator[tuple[tuple, tuple], None, None]:
     group_ends = np.roll(group_starts, -1)
     group_ends[-1] = len(keys[0])
 
-    for group_start, group_end in zip(group_starts, group_ends):
-        yield tuple(key[group_start] for key in keys), tuple(
-            value[group_start:group_end] for value in values
+    for group_start, group_end in zip(group_starts, group_ends, strict=False):
+        yield (
+            tuple(key[group_start] for key in keys),
+            tuple(value[group_start:group_end] for value in values),
         )
 
 
@@ -335,8 +321,8 @@ def get_fasta_iter(f: IO[bytes]) -> Generator[tuple[bytes, bytes], None, None]:
     """
     hdr = b""
     seq = b""
-    for line in f:
-        line = line.strip()
+    for line_raw in f:
+        line = line_raw.strip()
         if line.startswith(b">"):
             if hdr:
                 yield hdr, seq

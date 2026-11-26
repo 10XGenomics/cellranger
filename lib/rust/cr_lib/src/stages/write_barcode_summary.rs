@@ -1,18 +1,18 @@
 //! Martian stage WRITE_BARCODE_SUMMARY
 //! Write the file barcode_summary.h5.
-#![deny(missing_docs)]
 
 use crate::BarcodeMetricsShardFile;
 use crate::align_metrics::{
     BarcodeKind, BarcodeMetrics, GenomeMapping, LibFeatThenBarcodeOrder, MULTI_GENOME,
     MappingRegion,
 };
-use crate::utils::estimate_mem::barcode_mem_gib;
-use anyhow::{Result, bail};
-use cr_h5::count_matrix::write_barcodes_column;
-use cr_types::barcode_index::BarcodeIndex;
-use cr_types::reference::feature_reference::{FeatureReference, FeatureType};
-use cr_types::{BarcodeIndexOutput, FeatureReferenceFormat, GenomeName, H5File, LibraryType};
+use crate::utils::barcode_mem_gib;
+use anyhow::{Result, ensure};
+use cr_h5::write_barcodes_column;
+use cr_types::{
+    BarcodeIndex, BarcodeIndexOutput, FeatureReference, FeatureReferenceFormat, FeatureType,
+    GenomeName, H5File, LibraryType,
+};
 use itertools::zip_eq;
 use martian::{MartianRover, MartianStage, MartianVoid, Resource, StageDef};
 use martian_derive::{MartianStruct, make_mro};
@@ -253,13 +253,12 @@ fn write_barcode_summary_h5(
     let file = hdf5::File::create(path)?;
 
     // Avoid failure in writing a hdf5 dataset of length 0 with gzip chunk size 1
-    if barcode_index.is_empty() {
-        bail!(
-            "No 10x barcodes were observed in the experiment. This is likely the consequence of a \
-            sample mixup or very poor sequencing quality on the barcode bases. Further execution \
-            is halted."
-        );
-    }
+    ensure!(
+        !barcode_index.is_empty(),
+        "No 10x barcodes were observed in the experiment. This is likely the consequence of a \
+         sample mixup or very poor sequencing quality on the barcode bases. Further execution \
+         is halted."
+    );
     write_barcodes_column(&file, "bc_sequence", barcode_index.sorted_barcodes())?;
 
     let BarcodeSummaryData {

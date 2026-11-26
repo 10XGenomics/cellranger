@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
+"""Stage that validates VDJ inputs (sample defs, reference, primers) before pipeline execution."""
 
 from __future__ import annotations
 
@@ -31,30 +30,31 @@ stage VDJ_PREFLIGHT(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """VDJ_PREFLIGHT stage inputs."""
 
     sample_def: list[mro_structs.SampleDef]
-    vdj_reference_path: None | mro_filetypes.path
+    vdj_reference_path: mro_filetypes.path | None
     denovo: bool
     full_check: bool
-    inner_enrichment_primers: None | mro_filetypes.path
+    inner_enrichment_primers: mro_filetypes.path | None
     chain_type: str
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """VDJ_PREFLIGHT stage outputs."""
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """VDJ_PREFLIGHT chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """VDJ_PREFLIGHT chunk outputs."""
 
 
-def run_preflight_checks(args: StageInputs):
+def run_preflight_checks(args: StageInputs):  # noqa: ANN201
+    """Validate the sample defs, VDJ reference, and enrichment primers, raising on failure."""
     print("Checking sample info...")
     sample_defs = [SampleDef.from_dict(s) for s in args.sample_def]
     cr_preflight.check_sample_def(sample_defs, pipeline=cr_constants.PIPELINE_VDJ)
@@ -77,7 +77,7 @@ def run_preflight_checks(args: StageInputs):
         cr_preflight.check_environment()
 
 
-def main(args: ChunkInputs, _outs: ChunkOutputs):
+def main(args: ChunkInputs, _outs: ChunkOutputs):  # noqa: ANN201
     try:
         run_preflight_checks(args)
     except cr_preflight.PreflightException as e:

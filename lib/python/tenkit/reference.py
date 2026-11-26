@@ -1,4 +1,5 @@
 # Copyright (c) 2019 10x Genomics, Inc. All rights reserved.
+"""Loading reference genome FASTA files."""
 
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ def get_fasta(reference_path: str) -> str:
 
 
 def is_tenx(reference_path: str | None) -> bool:
-    return not reference_path is None and get_genome(reference_path) in KNOWN_GENOMES
+    return reference_path is not None and get_genome(reference_path) in KNOWN_GENOMES
 
 
 def get_genome(reference_path: str) -> str | None:

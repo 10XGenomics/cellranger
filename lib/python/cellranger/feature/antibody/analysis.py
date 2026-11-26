@@ -1,17 +1,20 @@
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
+"""Detection of aggregate and highly-corrected barcodes in antibody capture data."""
 
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pandas as pd
+from six import ensure_binary
 
 import cellranger.rna.library as rna_library
 from cellranger.feature.utils import get_feature_counts_as_df
 
 if TYPE_CHECKING:
-    import pandas as pd
-
     from cellranger.matrix import CountMatrix
 
 # fraction of reads necessary for a bc to be deemed highly corrected
@@ -24,8 +27,13 @@ FRACTION_CORRECTED_READS = "frac_corrected_reads"
 FRACTION_TOTAL_READS = "frac_total_reads"
 FRACTION_SAMPLE_READS = "frac_sample_reads"
 
+# Rows of the barcode correction CSV parsed per block when keeping one sample's rows.
+_CORRECTION_CSV_BLOCK_ROWS = 1 << 16
 
-def augment_correction_table_with_corrected_reads_fraction(correction_data: pd.DataFrame):
+
+def augment_correction_table_with_corrected_reads_fraction(  # noqa: ANN201
+    correction_data: pd.DataFrame,
+):
     """Add a fractional corrected barcodes column to the barcode correction table.
 
     The dataframe is modified in-place.
@@ -35,7 +43,7 @@ def augment_correction_table_with_corrected_reads_fraction(correction_data: pd.D
     )
 
 
-def augment_correction_table_with_read_fraction(
+def augment_correction_table_with_read_fraction(  # noqa: ANN201
     correction_data: pd.DataFrame, col_name: str = FRACTION_TOTAL_READS
 ):
     """Add a column to the correction data with fractional read data by library type.
@@ -54,6 +62,70 @@ def augment_correction_table_with_read_fraction(
     del correction_data["total_reads"]
 
 
+def load_correction_table(path: str) -> pd.DataFrame:
+    """Load the barcode correction CSV with its corrected and total read fractions.
+
+    Barcodes are bytes. ``FRACTION_TOTAL_READS`` is each barcode's fraction of
+    its library type's reads.
+    """
+    correction_data = pd.read_csv(path, converters={"barcode": ensure_binary})
+    correction_data["barcode"] = correction_data["barcode"].astype("S")
+    augment_correction_table_with_corrected_reads_fraction(correction_data)
+    augment_correction_table_with_read_fraction(correction_data)
+    return correction_data
+
+
+def load_correction_table_for_probe_barcodes(
+    path: str,
+    probe_bc_seqs: Iterable[str | bytes],
+    probe_bc_offset: int,
+    probe_bc_length: int,
+) -> pd.DataFrame:
+    """Load the barcode correction rows of one probe-barcode sample.
+
+    Equal to ``load_correction_table`` followed by keeping the rows where
+    ``barcode[probe_bc_offset:probe_bc_offset + probe_bc_length]`` is in
+    ``probe_bc_seqs``, including the row index. The CSV is parsed in blocks,
+    so memory holds one block and the kept rows rather than the whole table.
+    ``FRACTION_TOTAL_READS`` still divides by the reads of every row of the
+    library type, which are summed while streaming.
+
+    Raises:
+        pandas.errors.EmptyDataError: The CSV is empty.
+    """
+    probe_bc_seq = {ensure_binary(seq) for seq in probe_bc_seqs}
+    ending_idx = probe_bc_offset + probe_bc_length
+    reads_by_library: dict[str, int] = defaultdict(int)
+    # The barcode column's fixed width is the longest barcode of the whole table.
+    barcode_width = 0
+    kept: list[pd.DataFrame] = []
+    with pd.read_csv(
+        path, converters={"barcode": ensure_binary}, chunksize=_CORRECTION_CSV_BLOCK_ROWS
+    ) as reader:
+        for block in reader:
+            for library_type, reads in (
+                block.groupby(rna_library.LIBRARY_TYPE)["reads"].sum().items()
+            ):
+                reads_by_library[library_type] += int(reads)
+            barcodes = block["barcode"]
+            if len(barcodes):
+                barcode_width = max(barcode_width, int(barcodes.str.len().max()))
+            kept.append(block[barcodes.str[probe_bc_offset:ending_idx].isin(probe_bc_seq)])
+    if kept:
+        correction_data = pd.concat(kept)
+        correction_data["barcode"] = correction_data["barcode"].astype(f"S{max(barcode_width, 1)}")
+    else:
+        # The reader produced no blocks, so read the header for the columns.
+        correction_data = pd.read_csv(path, converters={"barcode": ensure_binary})
+        correction_data["barcode"] = correction_data["barcode"].astype("S")
+    augment_correction_table_with_corrected_reads_fraction(correction_data)
+    total_reads = pd.Series(reads_by_library, dtype=np.int64)
+    correction_data[FRACTION_TOTAL_READS] = correction_data["reads"].divide(
+        correction_data[rna_library.LIBRARY_TYPE].map(total_reads)
+    )
+    return correction_data
+
+
 def filter_correction_table(correction_data: pd.DataFrame, library_type: str) -> pd.DataFrame:
     """Filter the correction table by library type.
 
@@ -65,7 +137,7 @@ def filter_correction_table(correction_data: pd.DataFrame, library_type: str) ->
     return filtered
 
 
-def subselect_augmented_table(barcode_list, augmented_table: pd.DataFrame):
+def subselect_augmented_table(barcode_list, augmented_table: pd.DataFrame):  # noqa: ANN001, ANN201
     """Make a slice of the barcode summary csv with the given list of barcodes."""
     if isinstance(barcode_list, set):
         barcode_list = list(barcode_list)
@@ -75,7 +147,11 @@ def subselect_augmented_table(barcode_list, augmented_table: pd.DataFrame):
     return subselected_table
 
 
-def detect_outlier_umis_bcs(matrix, multiplier=3, lib_type=rna_library.ANTIGEN_LIBRARY_TYPE):
+def detect_outlier_umis_bcs(  # noqa: ANN201
+    matrix,  # noqa: ANN001
+    multiplier=3,  # noqa: ANN001
+    lib_type=rna_library.ANTIGEN_LIBRARY_TYPE,  # noqa: ANN001
+):
     """Find barcodes with UMI counts in excess of IQR * multiplier defined on the top 100 barcodes."""
     counts = matrix.select_features_by_type(lib_type).get_counts_per_bc()
     top100_idx = np.argsort(-counts)[:100]
@@ -89,18 +165,21 @@ def detect_outlier_umis_bcs(matrix, multiplier=3, lib_type=rna_library.ANTIGEN_L
     return matrix.select_barcodes(outlier_idx).bcs
 
 
-def detect_highly_corrected_bcs(augmented_table: pd.DataFrame):
+def detect_highly_corrected_bcs(augmented_table: pd.DataFrame):  # noqa: ANN201
     """Given the augmented correction table, find barcodes that exceed.
 
     pre-defined thresholds of fraction corrected reads and fraction total reads
     """
-    high = augmented_table[FRACTION_CORRECTED_READS].values > HIGH_UMI_CORRECTION_THRESHOLD
+    high = (
+        augmented_table[FRACTION_CORRECTED_READS].values  # noqa: PD011
+        > HIGH_UMI_CORRECTION_THRESHOLD
+    )
     high &= augmented_table["reads"] > NUM_READS_THRESHOLD
     highly_corrected_bcs = set(augmented_table.index[high])
     return highly_corrected_bcs
 
 
-def _calculate_fraction_to_use(num_total_signal_antibodies):
+def _calculate_fraction_to_use(num_total_signal_antibodies):  # noqa: ANN001, ANN202
     """Given the total number of antibodies used in this experiments, decide how many to use for aggregate detection.
 
     Use a linear model where coefficients satisfy the following constraints: 100% of the 5-antibody panel and
@@ -131,7 +210,9 @@ def _calculate_fraction_to_use(num_total_signal_antibodies):
     return fraction_to_use
 
 
-def detect_aggregate_barcodes(matrix: CountMatrix, *, num_probe_barcodes: int | None = None):
+def detect_aggregate_barcodes(  # noqa: ANN201
+    matrix: CountMatrix, *, num_probe_barcodes: int | None = None
+):
     """Given the antibody UMI counts, find barcodes which are enriched in a certain number of antibodies,.
 
     which is a dynamically adjusted fraction of the number of signal antibodies from the panel
@@ -144,7 +225,9 @@ def detect_aggregate_barcodes(matrix: CountMatrix, *, num_probe_barcodes: int | 
     # data that hogs memory.
     # See: https://github.com/pandas-dev/pandas/issues/16788
     background_columns = raw_ab_counts.columns[
-        np.where(raw_ab_counts.values.sum(axis=0) < BACKGROUND_ANTIBODY_UMI_THRESHOLD)
+        np.where(
+            raw_ab_counts.values.sum(axis=0) < BACKGROUND_ANTIBODY_UMI_THRESHOLD  # noqa: PD011
+        )
     ]
     raw_ab_counts = raw_ab_counts.drop(labels=background_columns, axis=1)
     num_signal_antibodies = len(raw_ab_counts.columns)
@@ -154,7 +237,7 @@ def detect_aggregate_barcodes(matrix: CountMatrix, *, num_probe_barcodes: int | 
 
     # select a list of barcodes based on their total antibody UMI counts
     top_umi_barcodes = (num_probe_barcodes or 1) * TOP_UMI_BCS
-    total_sum = raw_ab_counts.values.sum(axis=1)
+    total_sum = raw_ab_counts.values.sum(axis=1)  # noqa: PD011
     top_indices = np.argsort(total_sum)[-top_umi_barcodes:]
     del total_sum
     candidate_barcodes = raw_ab_counts.index[top_indices]

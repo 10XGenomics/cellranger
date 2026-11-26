@@ -1,6 +1,5 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
-//
+
 // Align a sequence to a concatenated V(D)J reference, encouraging insertions exactly at
 // junction points and deletions that bridge junction points.
 //
@@ -22,21 +21,14 @@
 // "merge_html BUILD" and then manually examine the D gene page.  Note carefully that we do not
 // want to worsen the placement of indels.  Also run the above big test.
 
-use super::alignment::{Aligner, scoring_from_scores};
-use bio::alignment::AlignmentMode;
+use crate::core::alignment::{Aligner, scoring_from_scores};
 use bio::alignment::AlignmentOperation::{Del, Ins, Match, Subst};
-use bio::alignment::pairwise::MIN_SCORE;
-
-// ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+use bio::alignment::{AlignmentMode, AlignmentOperation};
 
 // Create zero-one vectors corresponding to indel-free aligned parts of the D gene; a zero denotes
 // a mismatch.
 
-pub(crate) fn zero_one(
-    ops: &Vec<bio::alignment::AlignmentOperation>,
-    start: usize,
-    stop: usize,
-) -> Vec<Vec<u8>> {
+pub(crate) fn zero_one(ops: &[AlignmentOperation], start: usize, stop: usize) -> Vec<Vec<u8>> {
     let mut zos = Vec::<Vec<u8>>::new();
     {
         let mut rpos = 0;
@@ -62,11 +54,9 @@ pub(crate) fn zero_one(
                     }
                     rpos += 1;
                 }
-                Ins => {
-                    if !zo.is_empty() {
-                        zos.push(zo.clone());
-                        zo.clear();
-                    }
+                Ins if !zo.is_empty() => {
+                    zos.push(zo.clone());
+                    zo.clear();
                 }
                 _ => {}
             };
@@ -78,11 +68,9 @@ pub(crate) fn zero_one(
     zos
 }
 
-// ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
-
 // Compute a match bit score.
 
-pub(crate) fn match_bit_score(zos: &Vec<Vec<u8>>) -> f64 {
+pub(crate) fn match_bit_score(zos: &[Vec<u8>]) -> f64 {
     let mut bits = 0.0_f64;
     for zo in zos {
         for start in 0..zo.len() {
@@ -118,8 +106,6 @@ pub(crate) fn match_bit_score(zos: &Vec<Vec<u8>>) -> f64 {
     bits
 }
 
-// ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn align_to_vdj_ref(
     seq: &[u8],
     vref: &[u8],
@@ -128,23 +114,19 @@ pub(crate) fn align_to_vdj_ref(
     jref: &[u8],
     drefname: &str, // useful for debugging
     left: bool,
-    jscore_match: i32,
-    jscore_mismatch: i32,
-    jscore_gap_open: i32,
-    jscore_gap_extend: i32,
-    jscore_bits_multiplier: f64,
-) -> (Vec<bio::alignment::AlignmentOperation>, f64) {
-    // Define penalties.
+) -> (Vec<AlignmentOperation>, f64) {
+    // Alignment scoring parameters
+    const BITS_MULTIPLIER: f64 = 2.2;
+    const DEL_GAP_OPEN_AT_BOUNDARY: i32 = -60;
+    const DEL_GAP_EXTEND_AT_BOUNDARY: i32 = -20;
+    const GAP_EXTEND_AT_BOUNDARY: i32 = -10;
+    const GAP_EXTEND: i32 = -20;
+    const GAP_OPEN_AT_BOUNDARY: i32 = -50;
+    const GAP_OPEN: i32 = -140;
+    const MATCH: i32 = 20;
+    const MISMATCH: i32 = -20;
 
-    let matchp = jscore_match;
-    let mismatch = jscore_mismatch;
-    let gap_open = jscore_gap_open;
-    let gap_extend = jscore_gap_extend;
-    let gap_open_at_boundary = -40_i32;
-    let gap_extend_at_boundary = -10_i32;
-    let del_gap_extend_at_boundary = -20_i32;
-    let align_div = 10.0;
-    let bits_multiplier = jscore_bits_multiplier;
+    const ALIGN_DIV: f64 = 10.0;
     const MIN_BITS_FOR_D2: f64 = 14.0;
     const D2_PENALTY: f64 = -15.0;
 
@@ -155,8 +137,14 @@ pub(crate) fn align_to_vdj_ref(
     // chosen a suboptimal placement in the first place.
     //
     // Note handling of deletions that bridge boundaries.
+    let rescore_alignment = |ops: &[AlignmentOperation]| {
+        // Maintain historical re-scoring behaviour. Typically `GAP_EXT_LEN_ADJ` would be 1.
+        // Gap size 1: GAP_OPEN - 1 * GAP_EXTEND
+        // Gap size 2: GAP_OPEN
+        // Gap size 3: GAP_OPEN + 1 * GAP_EXTEND
+        // Gap size n: GAP_OPEN + (n - 2) * GAP_EXTEND
+        const GAP_EXT_LEN_ADJ: i32 = 2;
 
-    let rescore = |ops: &Vec<bio::alignment::AlignmentOperation>| -> f64 {
         let mut score = 0_i32;
         let mut i = 0;
         let mut rpos = 0;
@@ -166,43 +154,45 @@ pub(crate) fn align_to_vdj_ref(
         while i < ops.len() {
             if ops[i] == Match {
                 rpos += 1;
-                score += matchp;
+                score += MATCH;
                 i += 1;
             } else if ops[i] == Subst {
                 rpos += 1;
-                score += mismatch;
+                score += MISMATCH;
                 i += 1;
             } else if ops[i] == Ins {
                 let mut j = i + 1;
                 while j < ops.len() && ops[j] == Ins {
                     j += 1;
                 }
-                if (rpos == vref.len() + dref.len() + d2ref.len())
+                let gap_ext_len = j as i32 - i as i32 - GAP_EXT_LEN_ADJ;
+                score += if (rpos == vref.len() + dref.len() + d2ref.len())
                     || (rpos == vref.len() || rpos == vref.len() + dref.len())
                 {
-                    score += gap_open_at_boundary + (j - i - 1) as i32 * gap_extend_at_boundary;
+                    GAP_OPEN_AT_BOUNDARY + gap_ext_len * GAP_EXTEND_AT_BOUNDARY
                 } else {
-                    score += gap_open + (j - i - 1) as i32 * gap_extend;
-                }
+                    GAP_OPEN + gap_ext_len * GAP_EXTEND
+                };
                 i = j;
             } else if ops[i] == Del {
                 let mut j = i + 1;
                 while j < ops.len() && ops[j] == Del {
                     j += 1;
                 }
-                if (rpos <= b1 && rpos + j - i >= b1)
+                let gap_ext_len = j as i32 - i as i32 - GAP_EXT_LEN_ADJ;
+                score += if (rpos <= b1 && rpos + j - i >= b1)
                     || (rpos <= b2 && rpos + j - i >= b2)
                     || (rpos <= b3 && rpos + j - i >= b3)
                 {
-                    score += gap_open_at_boundary + (j - i - 1) as i32 * del_gap_extend_at_boundary;
+                    DEL_GAP_OPEN_AT_BOUNDARY + gap_ext_len * DEL_GAP_EXTEND_AT_BOUNDARY
                 } else {
-                    score += gap_open + (j - i - 1) as i32 * gap_extend;
-                }
+                    GAP_OPEN + gap_ext_len * GAP_EXTEND
+                };
                 rpos += j - i;
                 i = j;
             }
         }
-        score as f64 / align_div
+        score as f64 / ALIGN_DIV
     };
 
     // Build concatenation.
@@ -213,42 +203,32 @@ pub(crate) fn align_to_vdj_ref(
     concat.extend(d2ref);
     concat.extend(jref);
 
-    // Set clip penalties.  Note that yclip_suffix was set to zero.   This was
-    // accompanied by a change to bio_edit in commit ccabb0dd1768738bdeee5b62458048d74f6dcfab,
-    // and the entire commit is very flaky.  The alignment of these two sequences illustrates
-    // the problem if one does not make the commit:
+    // Set alignment score parameters, and set yclip_suffix to zero.
+    // The alignment of these two sequences illustrates why:
     // TTACTGTAAAGTCATGCTCTATGATAGTCGTGGTTCTGACTACTACTACGTTATGGACGTCTGGGGC
-    // TTACTGTGCGAGACAGTATTACTATGATAGTAGTGGTTATTACTACATTACTACTACTACTACGGTATGGACGTCTGGGGC.
-
-    // Make alignment.
-
-    let mut scoring = scoring_from_scores(gap_open, gap_extend, matchp, mismatch);
-    scoring.xclip_prefix = MIN_SCORE;
-    scoring.xclip_suffix = MIN_SCORE;
-    scoring.yclip_prefix = MIN_SCORE;
-    scoring.yclip_suffix = 0;
-    let mut aligner = Aligner::with_scoring(scoring);
+    // TTACTGTGCGAGACAGTATTACTATGATAGTAGTGGTTATTACTACATTACTACTACTACTACGGTATGGACGTCTGGGGC
+    let mut aligner = Aligner::with_scoring(scoring_from_scores(MATCH, MISMATCH).yclip_suffix(0));
     let mut gap_open_fn = vec![0_i32; concat.len() + 1];
     for (j, gap) in gap_open_fn.iter_mut().enumerate().skip(1) {
-        if j == vref.len()
+        *gap = if j == vref.len()
             || j == vref.len() + dref.len()
             || j == vref.len() + dref.len() + d2ref.len()
         {
-            *gap = gap_open_at_boundary;
+            GAP_OPEN_AT_BOUNDARY
         } else {
-            *gap = gap_open;
-        }
+            GAP_OPEN
+        };
     }
     let mut gap_extend_fn = vec![0_i32; concat.len() + 1];
     for (j, gap) in gap_extend_fn.iter_mut().enumerate().skip(1) {
-        if j == vref.len()
+        *gap = if j == vref.len()
             || j == vref.len() + dref.len()
             || j == vref.len() + dref.len() + d2ref.len()
         {
-            *gap = gap_extend_at_boundary;
+            GAP_EXTEND_AT_BOUNDARY
         } else {
-            *gap = gap_extend;
-        }
+            GAP_EXTEND
+        };
     }
     let mut al = aligner.custom_with_gap_fns(seq, &concat, &gap_open_fn, &gap_extend_fn);
     al.mode = AlignmentMode::Semiglobal;
@@ -256,7 +236,7 @@ pub(crate) fn align_to_vdj_ref(
 
     // Fix alignments.
 
-    let mut edits = Vec::<(usize, bio::alignment::AlignmentOperation)>::new();
+    let mut edits: Vec<(usize, AlignmentOperation)> = Vec::new();
     let mut i = 0;
     let mut pos = 0;
     let mut rpos = 0;
@@ -352,7 +332,7 @@ pub(crate) fn align_to_vdj_ref(
             bits = -1000.0;
         }
     }
-    let mut full_score = rescore(&ops) + bits_multiplier * bits;
+    let mut full_score = rescore_alignment(&ops) + BITS_MULTIPLIER * bits;
     if drefname.contains(':') {
         full_score += D2_PENALTY;
     }

@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 #
 # Calculate data required for rarefaction and extrapolation curves.
@@ -33,23 +31,23 @@ stage CALCULATE_CLONOTYPE_DIVERSITY(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """CALCULATE_CLONOTYPE_DIVERSITY stage inputs."""
 
     per_origin_clonotype_hist: mro_filetypes.json
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """CALCULATE_CLONOTYPE_DIVERSITY stage outputs."""
 
     plotly_diversity_chart: mro_filetypes.json
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """CALCULATE_CLONOTYPE_DIVERSITY chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """CALCULATE_CLONOTYPE_DIVERSITY chunk outputs."""
 
 
@@ -85,7 +83,13 @@ DIVERSITY_CHART_TEMPLATE = {
             "hovermode": "closest",
             "xaxis": {"title": "Number of Cells"},
             "yaxis": {"title": "Number of Unique Clonotypes"},
-            "legend": dict(yanchor="top", y=0.99, xanchor="left", x=0.01, bgcolor="rgba(0,0,0,0)"),
+            "legend": {
+                "yanchor": "top",
+                "y": 0.99,
+                "xanchor": "left",
+                "x": 0.01,
+                "bgcolor": "rgba(0,0,0,0)",
+            },
         },
     },
     "help": {
@@ -95,14 +99,14 @@ DIVERSITY_CHART_TEMPLATE = {
 }
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
     with open(args.per_origin_clonotype_hist) as f:
         per_origin_clonotype_hist = json.load(f)
 
     data = []
-    for index, (origin, hist) in enumerate(per_origin_clonotype_hist):
+    for index_raw, (origin, hist) in enumerate(per_origin_clonotype_hist):
         # In the very unlikely case of more than 10 origins, we will cycle through colors
-        index = index % len(PLOTLY_COLORS)
+        index = index_raw % len(PLOTLY_COLORS)
         values = hist.values()
         data.extend(
             Diversity(values).calc_rarefaction_curve_plotly(
@@ -132,7 +136,7 @@ class Curve:
               for number of unique clonotypes in a curve
     """
 
-    def __init__(self):
+    def __init__(self):  # noqa: ANN204
         """Initialize an empty curve."""
         self.x: list[int] = []
         self.y: list[float] = []
@@ -146,9 +150,7 @@ class Curve:
         Returns:
             bool
         """
-        if len(self.y) == 0 or len(self.x) == 0:
-            return True
-        return False
+        return bool(len(self.y) == 0 or len(self.x) == 0)
 
     def is_consistent(self) -> bool:
         """Check if calculated curve is consistent (length match).
@@ -157,9 +159,7 @@ class Curve:
             bool
         """
         len_list = [len(i) for i in [self.x, self.y, self.y_cil, self.y_ciu]]
-        if len_list.count(len_list[0]) != len(len_list):
-            return False
-        return True
+        return len_list.count(len_list[0]) == len(len_list)
 
 
 class Diversity:
@@ -174,7 +174,7 @@ class Diversity:
         extrapolation_curve (Curve): Extrapolation curve information
     """
 
-    def __init__(self, hist):
+    def __init__(self, hist):  # noqa: ANN001, ANN204
         self.sorted_hist = sorted(hist, reverse=True)
         self.N: int = self._calc_n()
         self.freq_counts: dict[int, int] = self._get_freq_counts()
@@ -184,9 +184,7 @@ class Diversity:
         self.extrapolation_curve: Curve = Curve()
 
     def is_diversity_curve_possible(self) -> bool:
-        if self.N == 0 or self.f_0_chao1() in [0, -1]:
-            return False
-        return True
+        return not (self.N == 0 or self.f_0_chao1() in [0, -1])
 
     def _get_freq_counts(self) -> dict[int, int]:
         """Get frequency counts (f_k in Colwell et al 2012).
@@ -258,7 +256,7 @@ class Diversity:
             ) / self.assemblage_size_estimate()
         return exp_val, np.sqrt(sum_helper_std_dev)
 
-    def calc_rarefaction_curve(self, num_steps: int = 40):
+    def calc_rarefaction_curve(self, num_steps: int = 40):  # noqa: ANN201
         """Calculates rarefaction curve for num_steps between 1 and N.
 
         Args:
@@ -286,8 +284,12 @@ class Diversity:
         self.rarefaction_curve.y_cil = rc_y_cil
         self.rarefaction_curve.y_ciu = rc_y_ciu
 
-    def calc_rarefaction_curve_plotly(
-        self, origin: str, color, num_steps: int = 40, stdev: bool = True
+    def calc_rarefaction_curve_plotly(  # noqa: ANN201
+        self,
+        origin: str,
+        color,  # noqa: ANN001
+        num_steps: int = 40,
+        stdev: bool = True,
     ):
         """Create a plotly curve for rarefaction.
 
@@ -329,7 +331,7 @@ class Diversity:
 
     # eq (9) in Colwell et al 2012
     # not using the approximation used in eq (9)
-    def _extrapolation(self, n_plus_m):
+    def _extrapolation(self, n_plus_m):  # noqa: ANN001, ANN202
         """Calculates extrapolation for a single point (N + m).
 
         standard deviation is not implemented.
@@ -358,7 +360,7 @@ class Diversity:
 
         return exp_val, std_dev
 
-    def calc_extrapolation_curve(self, num_steps: int = 40, max_n: int = 2000):
+    def calc_extrapolation_curve(self, num_steps: int = 40, max_n: int = 2000):  # noqa: ANN201
         """Calculates extrapolation curve for num_steps between N and max_n.
 
         Args:
@@ -387,7 +389,7 @@ class Diversity:
         self.extrapolation_curve.y_cil = ec_y_cil
         self.extrapolation_curve.y_ciu = ec_y_ciu
 
-    def f_0_chao1(self):
+    def f_0_chao1(self):  # noqa: ANN201
         """Estimate f0 (number of clonotypes that we haven't seen yet) using chao1 estimator.
 
         Based on: Colwell et al 2012
@@ -403,7 +405,7 @@ class Diversity:
             # print "Error in f_0_chao1" # TODO log message
             return -1.0
 
-    def assemblage_size_estimate(self):
+    def assemblage_size_estimate(self):  # noqa: ANN201
         """Estimate assemblage size (number of total unique clonotypes) using chao1 estimator.
 
         Based on: Colwell et al 2012
@@ -413,8 +415,12 @@ class Diversity:
         """
         return self.N + self.f_0_chao1()
 
-    def create_both_curves(
-        self, outfile, rc_steps: int = 40, ec_steps: int = 40, max_n: int = 2000
+    def create_both_curves(  # noqa: ANN201
+        self,
+        outfile,  # noqa: ANN001
+        rc_steps: int = 40,
+        ec_steps: int = 40,
+        max_n: int = 2000,
     ):
         """Calculate rarefaction and extrapolation diversity curves.
 

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 
-"""Downloads IMGT sequences and creates a FASTA file suitable for input into `cellranger mkvdjref --seqs`.
+"""Downloads IMGT sequences and creates a FASTA file suitable for input into `cellranger buildref vdj --seqs`.
 
 Creates two files:
  <prefix>-imgt-raw.fasta
  <prefix>-mkvdjref-input.fasta
 Where <prefix> is the string given via the --genome arg,
   *-imgt-raw is the IMGT segments translated to FASTA,
-  and *-mkvdjref-input is in the format expected by `cellranger mkvdjref --seqs`
+  and *-mkvdjref-input is in the format expected by `cellranger buildref vdj --seqs`
 
 NOTE: Writes several downloaded HTML files to the current working dir.
 """
@@ -41,7 +41,7 @@ import cellranger.vdj.reference as vdj_reference
 IMGT_GENEDB_URL = "https://www.imgt.org/genedb/GENElect"
 
 
-def main():
+def main():  # noqa: ANN201
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--genome", help="V(D)J reference package name, e.g., my-vdj-ref", required=True
@@ -97,8 +97,8 @@ def fasta_parse(f: IO) -> Iterable[Record]:
     """Parse FASTA records from an input source."""
     current_header = None
     current_seq = []
-    for line in f:
-        line = line.strip()
+    for line_raw in f:
+        line = line_raw.strip()
         if not line:
             continue
 
@@ -120,7 +120,7 @@ def fasta_parse(f: IO) -> Iterable[Record]:
         yield Record(description, seq)
 
 
-def make_queries(species):
+def make_queries(species):  # noqa: ANN001, ANN201
     """IMGT GENE-DB queries."""
     v_genes = ["TRAV", "TRBV", "TRDV", "TRGV", "IGHV", "IGKV", "IGLV"]
     v_label = "L-PART1 V-EXON"  # let requests turn the ' ' into a '+'
@@ -140,10 +140,7 @@ def make_queries(species):
 
     c_genes2 = ["IGKC", "IGLC"]
     c_label2 = None
-    if species == "Mus musculus":
-        c_query2 = "7.2"
-    else:
-        c_query2 = "14.1"
+    c_query2 = "7.2" if species == "Mus musculus" else "14.1"
 
     return list(
         itertools.chain(
@@ -156,7 +153,7 @@ def make_queries(species):
     )
 
 
-def download_files(species, queries):
+def download_files(species, queries):  # noqa: ANN001, ANN201
     """Download the sequences.
 
     e.g. https://www.imgt.org/genedb/GENElect?query=8.1+TRBV&species=Homo+sapiens&IMGTlabel=L-PART1+V-EXON
@@ -187,33 +184,31 @@ def download_files(species, queries):
         used_url = f"{IMGT_GENEDB_URL}?{encoded_args}"
         try:
             print(f"Downloading {used_url} to {filename} ...")
-            with urllib.request.urlopen(used_url, context=context) as r:
+            with urllib.request.urlopen(used_url, context=context) as r:  # noqa: S310 # FIXME
                 if r.status != 200:
-                    raise urllib.error.URLError(used_url)
+                    raise urllib.error.URLError(used_url)  # noqa: TRY301
 
                 with open(filename, "wb") as f:
                     f.write(r.read())
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, ssl.SSLCertVerificationError):
                 print(
-                    dedent(
-                        """\
+                    dedent("""\
                     Error: Failed to verify certificate, contact your system admin.
                     Updated certificates can be installed in Ubuntu/Debian by running:
                     $ apt install -y ca-certificates
                     and in Centos/RHEL using
                     $ yum install -y ca-certificates
-                    """
-                    )
+                    """)
                 )
-            raise exc
+            raise exc  # noqa: TRY201
 
         # Don't hammer the server
         time.sleep(5)
     return filenames
 
 
-def make_feature(record, fid):
+def make_feature(record, fid):  # noqa: ANN001, ANN201
     """Create a VdjAnnotationFeature from a record.
 
     Args:
@@ -258,22 +253,22 @@ def make_feature(record, fid):
     )
 
 
-class _GetLastPreTag(HTMLParser):  # pylint: disable=abstract-method
-    def __init__(self):
+class _GetLastPreTag(HTMLParser):
+    def __init__(self):  # noqa: ANN204
         super().__init__()
         self._last_data = None
         self.last_pre = None
 
-    def handle_data(self, data):
+    def handle_data(self, data):  # noqa: ANN001, ANN202
         self._last_data = data
 
-    def handle_endtag(self, tag):
+    def handle_endtag(self, tag):  # noqa: ANN001, ANN202
         if tag == "pre":
             self.last_pre = self._last_data
 
 
 # Parse the HTML files
-def get_region_type(imgt_label):
+def get_region_type(imgt_label):  # noqa: ANN001, ANN201
     """Convert IMGT labels into CR region type strings."""
     if imgt_label == "L-PART1+V-EXON":
         return "L-REGION+V-REGION"
@@ -291,24 +286,24 @@ def get_region_type(imgt_label):
         return None
 
 
-def infer_imgt_vdj_chain_type(gene_name):
+def infer_imgt_vdj_chain_type(gene_name):  # noqa: ANN001, ANN201
     """Infer e.g., TR or IG from the IMGT gene name."""
     return gene_name[0:2]
 
 
-def infer_imgt_vdj_chain(gene_name):
+def infer_imgt_vdj_chain(gene_name):  # noqa: ANN001, ANN201
     """Infer e.g., TRA or IGH from the IMGT gene name."""
     return gene_name[0:3]
 
 
-def infer_imgt_isotype(gene_name):
+def infer_imgt_isotype(gene_name):  # noqa: ANN001, ANN201
     """Infer, e.g., E from IGHE."""
     if len(gene_name) <= 3:
         return None
     return re.sub("[*].*$", "", gene_name)[3:]
 
 
-def infer_imgt_allele(gene_name):
+def infer_imgt_allele(gene_name):  # noqa: ANN001, ANN201
     return re.sub("^.*[*]", "", gene_name) or None
 
 

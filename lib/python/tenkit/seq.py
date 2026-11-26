@@ -1,9 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2014 10X Genomics, Inc. All rights reserved.
 #
-# General utilities for manipulating nucleotide sequences
-#
+"""General utilities for manipulating nucleotide sequences."""
 
 from __future__ import annotations
 
@@ -32,8 +29,10 @@ def hamming_distance(a: str | bytes, b: str | bytes) -> int:
     if isinstance(b, bytes):
         b = b.decode("ascii")
     if len(a) != len(b):
-        raise ValueError(f"Sequences must be equal length, got {len(a)} and {len(b)}")
-    return sum(c1 != c2 for c1, c2 in zip(a, b))
+        raise ValueError(  # noqa: TRY003
+            f"Sequences must be equal length, got {len(a)} and {len(b)}"
+        )
+    return sum(c1 != c2 for c1, c2 in zip(a, b, strict=False))
 
 
 def is_near_palindrome(seq: str | bytes, max_distance: int = 1) -> bool:

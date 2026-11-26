@@ -1,28 +1,28 @@
 //! Martian stage BUILD_PER_SAMPLE_VDJ_WS_CONTENTS
-#![deny(missing_docs)]
 
 use crate::SequencingMetricsFormat;
 use crate::stages::parse_multi_config::VdjGenInputs;
 use anyhow::Result;
 use cr_types::{
     BarcodeMultiplexingType, CellLevel, CrMultiGraph, LibraryType, MetricsFile, ReadLevel,
-    SampleAssignment, SequencingPlatform,
+    SampleAssignment, SequencingPlatform, VdjChainType,
 };
-use cr_websummary::multi::metrics::{
+use cr_websummary::metrics::{
     ActiveConditions, CountAndPercentTransformer, MetricsProcessor, load_metrics_etl_special,
     load_metrics_etl_vdj,
 };
-use cr_websummary::multi::websummary::{JsonMetricSummary, MetricsTraitWrapper, Section};
-#[allow(clippy::wildcard_imports)]
-use cr_websummary::multi::websummary_vdj::*;
+use cr_websummary::websummary::{JsonMetricSummary, MetricsTraitWrapper, Section};
+use cr_websummary::websummary_vdj::{
+    ClonotypeInfo, LibraryVdjWebSummary, SampleVdjWebSummary, VdjDiagnostics, VdjParametersTable,
+};
 use cr_websummary::{AlertContext, ChartWithHelp, TitleWithHelp};
 use json_report_derive::JsonReport;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro, martian_filetype};
 use martian_filetypes::json_file::{JsonFile, JsonFormat};
 use martian_filetypes::{FileTypeRead, FileTypeWrite};
-use metric::TxHashMap;
-use multi::config::{MultiConfigCsv, MultiConfigCsvFile};
+use metric::{TxHashMap, join_metric_name};
+use multi::{MultiConfigCsv, MultiConfigCsvFile};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -158,6 +158,9 @@ fn build_metrics_per_tag(
         Some(BarcodeMultiplexingType::ReadLevel(ReadLevel::OH)) => {
             "vdj_library_metrics_per_ocm_barcode"
         }
+        Some(BarcodeMultiplexingType::ReadLevel(ReadLevel::RTL)) => {
+            "vdj_library_metrics_per_probe_barcode"
+        }
         _ => {
             return Ok(vec![]);
         }
@@ -280,13 +283,19 @@ impl MartianStage for BuildPerSampleVdjWsContents {
             VdjReceptor::IG => Section::VdjB,
         };
 
-        // Look up the sequencing platform for this library type from the multi config.
+        let vdj_chain_library_type = match args.receptor {
+            VdjReceptor::TR => LibraryType::Vdj(VdjChainType::VdjT),
+            VdjReceptor::TRGD => LibraryType::Vdj(VdjChainType::VdjTGD),
+            VdjReceptor::IG => LibraryType::Vdj(VdjChainType::VdjB),
+        };
         let platform = multi_config
-            .libraries
-            .libs
-            .iter()
-            .find(|lib| lib.feature_type == LibraryType::VdjAuto)
-            .map(|lib| lib.platform);
+            .library_platform(vdj_chain_library_type)
+            .expect("a VDJ library (specific chain type or VdjAuto) must exist for this VDJ web summary stage to run");
+        let inferred_platform = library_metrics
+            .get(&join_metric_name(LibraryType::VdjAuto, "inferred_platform"))
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<SequencingPlatform>().ok());
+        let has_q30_scores = SequencingPlatform::display_q30_scores(platform, inferred_platform);
 
         let active_conditions = ActiveConditions {
             section,
@@ -298,7 +307,6 @@ impl MartianStage for BuildPerSampleVdjWsContents {
             has_gdna: false,        //FIXME CELLRANGER-8444
             include_introns: false, //FIXME CELLRANGER-8444
             has_vdj_reference: vdj_reference.is_some(),
-            has_q30_scores: platform != Some(SequencingPlatform::Sbx),
         };
 
         let alert_context = AlertContext {
@@ -330,13 +338,22 @@ impl MartianStage for BuildPerSampleVdjWsContents {
             args.vdj_cells_per_tag_json.as_ref(),
         )?);
 
-        for seq_metrics in args
+        for mut seq_metrics in args
             .sequencing_metrics
             .read()?
             // CELLRANGER-7889 this may need to be updated eventually
             .remove(&LibraryType::VdjAuto)
             .unwrap()
         {
+            if !has_q30_scores {
+                // Q30 thresholds aren't valid for this platform (see `display_q30_scores`);
+                seq_metrics.q30_barcode = None;
+                seq_metrics.q30_gem_barcode = None;
+                seq_metrics.q30_probe_barcode = None;
+                seq_metrics.q30_umi = None;
+                seq_metrics.q30_read1 = None;
+                seq_metrics.q30_read2 = None;
+            }
             lib_metrics_out.extend(special_metrics_proc.process_group(
                 "sequencing_metrics",
                 section,
@@ -361,10 +378,10 @@ impl MartianStage for BuildPerSampleVdjWsContents {
                 .unwrap()
                 .to_string(),
             vdj_reference,
-            vdj_reference_path: args
-                .vdj_gen_inputs
-                .vdj_reference_path
-                .map(|p| p.display().to_string()),
+            vdj_reference_path: multi_config
+                .vdj
+                .as_ref()
+                .and_then(|x| x.user_provided_reference_path().map(ToString::to_string)),
             lib_contents: VdjWsLibraryContents {
                 metrics: lib_metrics_out,
                 barcode_rank_plot: lib_bc_rank_plot,

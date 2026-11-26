@@ -83,6 +83,17 @@ func readFile(
 		}
 		return
 	}
+	processContent(ctx, content, sinks, rawListeners)
+}
+
+// processContent delivers the content of a file, or of a document that is
+// treated as one, to the waiting listeners.
+func processContent(
+	ctx context.Context,
+	content []byte,
+	sinks map[converter.Converter]*jsonSink,
+	rawListeners []chan<- []byte,
+) {
 	for _, c := range rawListeners {
 		if ctx.Err() == nil {
 			c <- content
@@ -98,6 +109,8 @@ func readFile(
 			converted, err := conv.Convert(content)
 			if err == nil {
 				sink.process(converted)
+			} else {
+				sink.close()
 			}
 		} else {
 			sink.process(content)
@@ -137,6 +150,10 @@ func unmarshalPrimative(b json.RawMessage) (any, bool) {
 
 func (j *jsonSink) process(content json.RawMessage) {
 	content = bytes.TrimSpace(content)
+	if len(content) == 0 {
+		j.close()
+		return
+	}
 	if content[0] == '[' {
 		// Take the first array element.
 		// This is mostly to simplify handling of `_perf`, from which
@@ -232,6 +249,24 @@ func (sink *fileSink) subscribe(filter FileFilter, conv converter.Converter, res
 		root.subscribe(f, result)
 	default:
 		validateFilterType(filter)
+	}
+}
+
+// notifyContent is like notify, for a document that is already in memory.
+func (sink *fileSink) notifyContent(ctx context.Context, content []byte) {
+	if sink.jsonListeners != nil || len(sink.rawListeners) > 0 {
+		go processContent(ctx, content, sink.jsonListeners, sink.rawListeners)
+		sink.jsonListeners = nil
+		sink.rawListeners = nil
+	}
+	if len(sink.lineListeners) > 0 {
+		lineListeners := sink.lineListeners
+		sink.lineListeners = nil
+		go func() {
+			for conv, filters := range lineListeners {
+				matchConverted(ctx, content, conv, filters)
+			}
+		}()
 	}
 }
 
@@ -350,8 +385,27 @@ func convertLines(ctx context.Context, p string,
 		filters.close()
 		return
 	}
-	converted, err := conv.Convert(b)
-	if err != nil || ctx.Err() != nil {
+	matchConverted(ctx, b, conv, filters)
+}
+
+// matchConverted evaluates line filters against content, after passing it
+// through the converter if there is one.
+func matchConverted(ctx context.Context, b []byte,
+	conv converter.Converter, filters lineFilterSet) {
+	var converted []byte
+	if conv != nil {
+		var err error
+		if converted, err = conv.Convert(b); err != nil {
+			filters.close()
+			return
+		}
+	} else {
+		// Match the line splitting of `readRawLines`, which drops the carriage
+		// return of a CRLF line ending.
+		converted = bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
+		converted = bytes.TrimSuffix(converted, []byte("\r"))
+	}
+	if ctx.Err() != nil {
 		filters.close()
 		return
 	}

@@ -1,16 +1,14 @@
-#![expect(missing_docs)]
 use crate::iter::H5Iterator;
 use crate::probe_reference_io::ProbeMaybeWithFiltering;
 use crate::{
-    ChunkedWriter, ColumnAction, feature_reference_io, probe_reference_io, scalar_attribute,
+    ChunkedWriter, ColumnAction, feature_reference_io, feature_reference_to_h5, probe_reference_io,
+    scalar_attribute,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use barcode::{Barcode, BarcodeContent, MAX_BARCODE_LENGTH};
-use cr_types::chemistry::BarcodeReadComponent;
-use cr_types::probe_set::Probe;
-use cr_types::reference::feature_reference::{FeatureDef, FeatureReference};
 use cr_types::{
-    BcUmiInfo, GenomeName, LibraryInfo, LibraryType, PROBE_IDX_SENTINEL_VALUE, UmiCount,
+    BarcodeReadComponent, BcUmiInfo, FeatureDef, FeatureReference, GenomeName, LibraryInfo,
+    LibraryType, PROBE_IDX_SENTINEL_VALUE, Probe, UmiCount,
 };
 use hdf5::types::{FixedAscii, TypeDescriptor, VarLenAscii, VarLenUnicode};
 use hdf5::{Dataset, Extents, File, Group};
@@ -23,7 +21,7 @@ use rand_distr::{Binomial, Distribution};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::cmp::min;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -95,10 +93,15 @@ const CURRENT_VERSION: i64 = 6;
 type FA256 = FixedAscii<256>;
 type FALibraryInfo = FixedAscii<{ 256 * 1024 }>;
 type FABc = FixedAscii<MAX_BARCODE_LENGTH>;
+/// Barcode index type.
 pub type BarcodeIdxType = u64;
+/// Feature index type.
 pub type FeatureIdxType = u32;
+/// GEM group type.
 pub type GemGroupType = u16;
+/// Library index type.
 pub type LibraryIdxType = u16;
+/// Probe index type.
 pub type ProbeIdxType = i32;
 type UmiTypeType = u32;
 // Capital T to distinguish names from other variables
@@ -108,6 +111,7 @@ type CountType = u32;
 /// Read umi count data from a molecule_info.h5 file.
 pub struct MoleculeInfoReader;
 
+/// Molecule info datasets from HDF5 file.
 pub struct MolInfoDatasets {
     barcode_idx: Dataset,
     feature_idx: Dataset,
@@ -121,11 +125,14 @@ pub struct MolInfoDatasets {
 }
 
 /// A single UMI count with minimal BC information (bc index and gem group)
-/// used when we don't want to pass around a bunch of barcode sequences
+/// used when we don't want to pass around a bunch of barcode sequences.
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct FullUmiCount {
+    /// Barcode index.
     pub barcode_idx: BarcodeIdxType,
+    /// GEM group.
     pub gem_group: GemGroupType,
+    /// UMI count data.
     pub umi_data: UmiCount,
 }
 
@@ -140,12 +147,14 @@ fn binomial_sample(umi: &FullUmiCount, sample_rate: f64, rng: &mut SmallRng) -> 
     }
 }
 
+/// Per-library subsampler for molecule info.
 pub struct PerLibrarySubSampler {
     rate_per_lib: Vec<f64>,
     rng: SmallRng,
 }
 
 impl PerLibrarySubSampler {
+    /// Create a new per-library subsampler.
     pub fn new(rate_per_lib: Vec<f64>, seed: u64) -> Self {
         Self {
             rate_per_lib,
@@ -153,6 +162,7 @@ impl PerLibrarySubSampler {
         }
     }
 
+    /// Downsample a UMI count.
     pub fn down_sample(&mut self, mut umi: FullUmiCount) -> FullUmiCount {
         let lib_index = umi.umi_data.library_idx as usize;
         let sample_rate = self.rate_per_lib[lib_index];
@@ -164,12 +174,14 @@ impl PerLibrarySubSampler {
     }
 }
 
+/// Uniform downsampler for molecule info.
 pub struct UniformDownSampler {
     downsample_rate: f64,
     rng: SmallRng,
 }
 
 impl UniformDownSampler {
+    /// Create a new uniform downsampler.
     pub fn new(downsample_rate: f64, seed: u64) -> Self {
         Self {
             downsample_rate,
@@ -177,6 +189,7 @@ impl UniformDownSampler {
         }
     }
 
+    /// Downsample a UMI count.
     pub fn down_sample(&mut self, mut umi: FullUmiCount) -> FullUmiCount {
         let new_count = binomial_sample(&umi, self.downsample_rate, &mut self.rng);
         umi.umi_data.read_count = new_count;
@@ -184,14 +197,15 @@ impl UniformDownSampler {
     }
 }
 
-// Workaround for the rust hdf5 bindings not seeming to have a
-// an easy way to iterate through the data.
+/// Workaround for the rust hdf5 bindings not seeming to have a
+/// an easy way to iterate through the data.
 pub struct MolInfoCache {
-    // Start of slice in molecule info this section is from
+    /// Start of slice in molecule info this section is from
+    #[expect(dead_code)]
     pub start: usize,
-    // End of slice in molecule info this section is from
+    /// End of slice in molecule info this section is from
     pub end: usize,
-    // Data from between start and end
+    /// Data from between start and end
     pub data: Vec<FullUmiCount>,
 }
 
@@ -265,9 +279,11 @@ impl MolInfoDatasets {
 }
 
 const ITERATOR_CHUNK_SIZE: usize = 262144;
-// Iterate through the file producing BcUmiInfo
+/// Iterate through the file producing BcUmiInfo.
 pub struct MoleculeInfoIterator {
+    /// Feature reference.
     pub feature_ref: FeatureReference,
+    /// Probes.
     pub probes: Option<Vec<Probe>>,
     //Barcodes should probably be next, but not currently used
     datasets: MolInfoDatasets,
@@ -288,11 +304,12 @@ fn check_version(f: &File) -> Result<i64> {
 }
 
 impl MoleculeInfoIterator {
+    /// Create a new molecule info iterator.
     pub fn new(path: &Path) -> Result<MoleculeInfoIterator> {
         let file = File::open(path).with_context(|| path.display().to_string())?;
         let mol_info_dsets = MolInfoDatasets::new(&file)?;
         let size = mol_info_dsets.barcode_idx.size();
-        let features = feature_reference_io::from_h5(&file.group("features")?)?;
+        let features = feature_reference_io::feature_reference_from_h5(&file.group("features")?)?;
         let probes = match &file.group(PROBE_GROUP_NAME) {
             Ok(value) => Some(
                 probe_reference_io::from_h5(
@@ -322,6 +339,7 @@ impl MoleculeInfoIterator {
         })
     }
 
+    /// Only iterate over cell barcodes.
     pub fn cell_barcodes_only(mut self, enable: bool) -> Result<Self> {
         if !enable {
             return Ok(self);
@@ -331,6 +349,7 @@ impl MoleculeInfoIterator {
         Ok(self)
     }
 
+    /// Filter features by predicate.
     pub fn filter_features<F: Fn(&FeatureDef) -> bool>(mut self, f: F) -> Result<Self> {
         let feature_ids: TxHashSet<_> = self
             .feature_ref
@@ -427,7 +446,7 @@ impl MoleculeInfoReader {
         };
 
         let barcode_seqs = file.dataset("barcodes")?.read_1d::<FABc>()?;
-        let features = feature_reference_io::from_h5(&file.group("features")?)?;
+        let features = feature_reference_io::feature_reference_from_h5(&file.group("features")?)?;
 
         let mut cur_bc = barcode_idx[0];
         let mut cur_gg = gem_group[0];
@@ -528,10 +547,12 @@ impl MoleculeInfoReader {
         )
     }
 
+    /// Read gem groups size from the molecule info file.
     pub fn read_gem_groups_size(path: &Path) -> Result<usize> {
         Ok(Self::open(path)?.dataset(GEM_GROUP_COL_NAME)?.size())
     }
 
+    /// Read filtered barcode IDs from the molecule info file.
     pub fn read_filtered_barcode_ids(path: &Path) -> Result<TxHashSet<u64>> {
         let barcode_info_pass_filter = MoleculeInfoReader::read_barcode_info_pass_filter(path)?;
         Ok(barcode_info_pass_filter
@@ -541,13 +562,15 @@ impl MoleculeInfoReader {
             .collect())
     }
 
+    /// Read feature reference from the molecule info file.
     pub fn read_feature_ref(path: &Path) -> Result<FeatureReference> {
-        feature_reference_io::from_h5(&Self::open(path)?.group("features")?)
+        feature_reference_io::feature_reference_from_h5(&Self::open(path)?.group("features")?)
     }
 
+    /// Read probes from the molecule info file.
     pub fn read_probes(path: &Path) -> Result<Option<ProbeMaybeWithFiltering>> {
         let file = File::open(path).with_context(|| path.display().to_string())?;
-        let features = feature_reference_io::from_h5(&file.group("features")?)?;
+        let features = feature_reference_io::feature_reference_from_h5(&file.group("features")?)?;
         match &file.group(PROBE_GROUP_NAME) {
             Ok(value) => Ok(Some(probe_reference_io::from_h5(
                 value,
@@ -642,11 +665,12 @@ impl MoleculeInfoReader {
         ))
     }
 
+    /// Return the number of rows in the molecule info file.
     pub fn nrows(path: &Path) -> Result<usize> {
         Ok(Self::open(path)?.dataset(GEM_GROUP_COL_NAME)?.size())
     }
 
-    // Return the filtered barcodes of the specified library type.
+    /// Return the filtered barcodes of the specified library type.
     pub fn read_filtered_barcodes(path: &Path, library_type: LibraryType) -> Result<Vec<Barcode>> {
         let lib_to_gem_group: TxHashMap<LibraryIdxType, GemGroupType> =
             MoleculeInfoReader::read_library_info(path)?
@@ -727,10 +751,127 @@ pub struct MoleculeInfoWriter {
     writers: ColumnWriters,
 }
 
-const MOL_INFO_BUFFER_SZ: usize = 1 << 20;
+/// The /barcode_info datasets of a molecule info file.
+pub struct BarcodeInfo {
+    /// The pass_filter table of barcode, library and genome. The first column holds the index of
+    /// the barcode in the full list of barcodes.
+    pub pass_filter: Array2<u64>,
+    /// The genomes.
+    pub genomes: Vec<GenomeName>,
+}
+
+/// Renumber the barcode indices of molecules that are written in barcode order, so that the barcodes
+/// that are dropped are skipped. A barcode is kept when it is in the pass filter or has molecules.
+struct BarcodeRenumberer {
+    /// Sorted, distinct indices of the pass filter barcodes that are not yet kept.
+    pass_filter: VecDeque<usize>,
+    /// Indices of the kept barcodes in increasing order. The position is the new index.
+    kept: Vec<usize>,
+}
+
+impl BarcodeRenumberer {
+    /// Create a renumberer for the barcodes in the first column of the pass filter table.
+    fn new(pass_filter: &Array2<u64>) -> Self {
+        Self {
+            pass_filter: pass_filter
+                .column(0)
+                .iter()
+                .map(|&barcode_idx| barcode_idx as usize)
+                .sorted()
+                .dedup()
+                .collect(),
+            kept: Vec::new(),
+        }
+    }
+
+    /// Return the new index of a barcode. Keep the barcode, and the barcodes of the pass filter
+    /// that precede it. Calling it again with the same barcode returns the same new index.
+    /// `barcode_idx`: the old index, which is not less than the index of the previous call
+    fn renumber(&mut self, barcode_idx: u64) -> u64 {
+        let barcode_idx = barcode_idx as usize;
+        assert!(self.kept.last().is_none_or(|&last| last <= barcode_idx));
+        while self.pass_filter.front().is_some_and(|&x| x < barcode_idx) {
+            self.kept.extend(self.pass_filter.pop_front());
+        }
+        if self.pass_filter.front() == Some(&barcode_idx) {
+            self.pass_filter.pop_front();
+        }
+        if self.kept.last() != Some(&barcode_idx) {
+            self.kept.push(barcode_idx);
+        }
+        (self.kept.len() - 1) as u64
+    }
+
+    /// Return the old indices of the kept barcodes in increasing order. Keep the barcodes of the
+    /// pass filter that follow the last barcode.
+    fn finish(mut self) -> Vec<usize> {
+        self.kept.extend(self.pass_filter);
+        self.kept
+    }
+}
+
+/// Default number of molecules buffered per column before flushing to disk.
+pub const MOL_INFO_BUFFER_SZ: usize = 1 << 20;
+
+/// Create a molecule_info.h5 file with everything but the barcodes, the barcode info and the metrics,
+/// and the writers of the molecule columns, which buffer `buffer_size` molecules per column.
+fn create_file(
+    path: &Path,
+    feature_ref: &FeatureReference,
+    probes: Option<&[Probe]>,
+    filtered_probes: Option<&[bool]>,
+    library_info: &[LibraryInfo],
+    buffer_size: usize,
+) -> Result<(File, ColumnWriters)> {
+    ensure!(buffer_size > 0, "buffer_size must be positive");
+    let f = File::create(path)?;
+
+    let library_info_json = serde_json::to_string(library_info)?;
+    if library_info_json.len() < FALibraryInfo::capacity() {
+        // Use FixedAscii for compatibility with CR prior to version 10.
+        f.new_dataset_builder()
+            .with_data(&[FALibraryInfo::from_ascii(&library_info_json)?])
+            .create(LIBRARY_INFO)?;
+    } else {
+        f.new_dataset_builder()
+            .with_data(&[VarLenAscii::from_ascii(&library_info_json)?])
+            .create(LIBRARY_INFO)?;
+    }
+
+    // h5 headers
+    scalar_attribute(
+        &f,
+        H5_FILETYPE_KEY,
+        VarLenUnicode::from_str(MOLECULE_H5_FILETYPE)?,
+    )?;
+
+    // Version 5:
+    // - adds `umi_type` uint32 dataset to distinguish between transcriptomic and non-transcriptomic
+    //   umi's in intron mode. We only use 1 bit of information and the remaining 31 bits will be used
+    //   in the future to further annotate umis.
+    scalar_attribute(&f, FILE_VERSION_KEY, CURRENT_VERSION)?;
+
+    feature_reference_to_h5(feature_ref, &mut f.create_group("features")?)?;
+    if let Some(probes) = probes {
+        let mut probe_group = f.create_group(PROBE_GROUP_NAME)?;
+        probe_reference_io::to_h5(probes, filtered_probes.unwrap(), &mut probe_group)?;
+    }
+
+    let writers = ColumnWriters::new(&f, probes.is_some(), ColumnAction::CreateNew, buffer_size)?;
+    Ok((f, writers))
+}
+
+/// Write a metrics JSON string to the /metrics_json dataset.
+fn write_metrics_json(file: &File, metrics: &str) -> Result<()> {
+    file.new_dataset::<VarLenAscii>()
+        .shape(())
+        .create(METRICS_JSON)?
+        .write_scalar(&VarLenAscii::from_ascii(metrics)?)?;
+    Ok(())
+}
 
 impl MoleculeInfoWriter {
-    /// Create a molecule_info.h5 writer.
+    /// Create a molecule_info.h5 writer that buffers `MOL_INFO_BUFFER_SZ` molecules per column.
     pub fn new(
         path: &Path,
         feature_ref: &FeatureReference,
@@ -739,55 +880,46 @@ impl MoleculeInfoWriter {
         barcodes: impl IntoIterator<Item = BarcodeContent>,
         library_info: &[LibraryInfo],
     ) -> Result<MoleculeInfoWriter> {
-        let f = File::create(path)?;
+        Self::with_buffer_size(
+            path,
+            feature_ref,
+            probes,
+            filtered_probes,
+            barcodes,
+            library_info,
+            MOL_INFO_BUFFER_SZ,
+        )
+    }
 
-        let library_info_json = serde_json::to_string(library_info)?;
-        if library_info_json.len() < FALibraryInfo::capacity() {
-            // Use FixedAscii for compatibility with CR prior to version 10.
-            f.new_dataset_builder()
-                .with_data(&[FALibraryInfo::from_ascii(&library_info_json)?])
-                .create(LIBRARY_INFO)?;
-        } else {
-            f.new_dataset_builder()
-                .with_data(&[VarLenAscii::from_ascii(&library_info_json)?])
-                .create(LIBRARY_INFO)?;
-        }
-
-        // h5 headers
-        scalar_attribute(
-            &f,
-            H5_FILETYPE_KEY,
-            VarLenUnicode::from_str(MOLECULE_H5_FILETYPE)?,
+    /// Create a molecule_info.h5 writer that buffers `buffer_size` molecules per column.
+    ///
+    /// Each buffered molecule occupies 32 bytes across all columns with probes, or 28 without.
+    /// Use a smaller buffer when many writers are open at once. The logical contents of the
+    /// molecule columns do not depend on `buffer_size`.
+    pub fn with_buffer_size(
+        path: &Path,
+        feature_ref: &FeatureReference,
+        probes: Option<&[Probe]>,
+        filtered_probes: Option<&[bool]>,
+        barcodes: impl IntoIterator<Item = BarcodeContent>,
+        library_info: &[LibraryInfo],
+        buffer_size: usize,
+    ) -> Result<MoleculeInfoWriter> {
+        let (file, writers) = create_file(
+            path,
+            feature_ref,
+            probes,
+            filtered_probes,
+            library_info,
+            buffer_size,
         )?;
-
-        // Version 5:
-        // - adds `umi_type` uint32 dataset to distinguish between transcriptomic and non-transcriptomic
-        //   umi's in intron mode. We only use 1 bit of information and the remaining 31 bits will be used
-        //   in the future to further annotate umis.
-        scalar_attribute(&f, FILE_VERSION_KEY, CURRENT_VERSION)?;
-
-        Self::write_barcodes(&f, barcodes)?;
-
-        feature_reference_io::to_h5(feature_ref, &mut f.create_group("features")?)?;
-        if let Some(probes) = probes {
-            let mut probe_group = f.create_group(PROBE_GROUP_NAME)?;
-            probe_reference_io::to_h5(probes, filtered_probes.unwrap(), &mut probe_group)?;
-        }
-
-        Ok(MoleculeInfoWriter {
-            writers: ColumnWriters::new(&f, probes.is_some(), ColumnAction::CreateNew)?,
-            file: f,
-        })
+        Self::write_barcodes(&file, barcodes)?;
+        Ok(MoleculeInfoWriter { file, writers })
     }
 
     /// Write a metrics JSON string to /metrics_json dataset.
     pub fn write_metrics(&mut self, metrics: &str) -> Result<()> {
-        self.file
-            .new_dataset::<VarLenAscii>()
-            .shape(())
-            .create(METRICS_JSON)?
-            .write_scalar(&VarLenAscii::from_ascii(metrics)?)?;
-        Ok(())
+        write_metrics_json(&self.file, metrics)
     }
 
     /// write the /barcode_info/pass_filter and /barcode_info/genomes datsets
@@ -872,6 +1004,7 @@ impl MoleculeInfoWriter {
         self.flush()
     }
 
+    /// Concatenate metrics from multiple molecule info files.
     pub fn concatenate_metrics(metrics_list: Vec<Map<String, Value>>) -> Result<String> {
         let mut combined_metrics: Option<Map<String, Value>> = None;
         let mut gg_metrics = Map::default();
@@ -936,6 +1069,7 @@ impl MoleculeInfoWriter {
         Ok(serde_json::to_string(&combined_metrics)?)
     }
 
+    /// Merge barcode infos from multiple molecule info files.
     pub fn merge_barcode_infos(
         mut bc_infos: Vec<(Array2<u64>, Vec<GenomeName>)>,
     ) -> (Array2<u64>, Vec<GenomeName>) {
@@ -956,6 +1090,90 @@ impl MoleculeInfoWriter {
     }
 }
 
+/// Write per-bc UMI count data progressively to a molecule_info.h5 file that keeps only some of the
+/// barcodes of the full list: those in the pass filter and those that have molecules. The barcode
+/// indices of the molecules and of the pass filter table refer to the kept barcodes, and /barcodes
+/// lists only those. The molecules must be written in increasing order of barcode index.
+pub struct RetainedMoleculeInfoWriter {
+    file: File,
+    writers: ColumnWriters,
+    renumberer: BarcodeRenumberer,
+    barcode_info: BarcodeInfo,
+}
+
+impl RetainedMoleculeInfoWriter {
+    /// Create a molecule_info.h5 writer that buffers `buffer_size` molecules per column.
+    /// `barcode_info`: the barcode info with the indices of the full list of barcodes
+    pub fn new(
+        path: &Path,
+        feature_ref: &FeatureReference,
+        probes: Option<&[Probe]>,
+        filtered_probes: Option<&[bool]>,
+        library_info: &[LibraryInfo],
+        barcode_info: BarcodeInfo,
+        buffer_size: usize,
+    ) -> Result<Self> {
+        let (file, writers) = create_file(
+            path,
+            feature_ref,
+            probes,
+            filtered_probes,
+            library_info,
+            buffer_size,
+        )?;
+        Ok(Self {
+            file,
+            writers,
+            renumberer: BarcodeRenumberer::new(&barcode_info.pass_filter),
+            barcode_info,
+        })
+    }
+
+    /// Write the umi counts of one barcode. A barcode without molecules is kept only when it is in
+    /// the pass filter.
+    /// `barcode_idx`: the index of the barcode in the full list, which is not less than the index
+    /// of the previous call
+    pub fn fill(&mut self, barcode_idx: u64, count_data: &BcUmiInfo) -> Result<()> {
+        if count_data.umi_counts.is_empty() {
+            return Ok(());
+        }
+        let barcode_idx = self.renumberer.renumber(barcode_idx);
+        for c in &count_data.umi_counts {
+            self.writers
+                .write(count_data.barcode.gem_group(), barcode_idx, c)?;
+        }
+        Ok(())
+    }
+
+    /// Write a metrics JSON string to /metrics_json dataset.
+    pub fn write_metrics(&mut self, metrics: &str) -> Result<()> {
+        write_metrics_json(&self.file, metrics)
+    }
+
+    /// Write the /barcode_info group and the /barcodes dataset, and flush buffered data to disk.
+    /// `barcode`: the barcode at an index of the full list
+    pub fn finish(mut self, barcode: impl Fn(usize) -> BarcodeContent) -> Result<()> {
+        let kept = self.renumberer.finish();
+        let BarcodeInfo {
+            mut pass_filter,
+            genomes,
+        } = self.barcode_info;
+        pass_filter.column_mut(0).mapv_inplace(|barcode_idx| {
+            kept.binary_search(&(barcode_idx as usize)).unwrap() as u64
+        });
+        write_barcode_info(
+            &self.file.create_group(BARCODE_INFO_GROUP_NAME)?,
+            &pass_filter,
+            &genomes,
+        )?;
+        MoleculeInfoWriter::write_barcodes(
+            &self.file,
+            kept.iter().map(|&barcode_idx| barcode(barcode_idx)),
+        )?;
+        self.writers.flush()
+    }
+}
+
 /// Manage writers for individual molecule info columns.
 struct ColumnWriters {
     gem_group: ChunkedWriter<GemGroupType>,
@@ -969,51 +1187,31 @@ struct ColumnWriters {
 }
 
 impl ColumnWriters {
-    /// Initialize buffer writers for new columns.
-    pub fn new(group: &Group, with_probes: bool, action: ColumnAction) -> Result<Self> {
+    /// Initialize buffer writers for new columns, buffering `buffer_size` items per column.
+    pub fn new(
+        group: &Group,
+        with_probes: bool,
+        action: ColumnAction,
+        buffer_size: usize,
+    ) -> Result<Self> {
         let probe_idx = if with_probes {
             Some(ChunkedWriter::in_group(
                 group,
                 PROBE_IDX_COL_NAME,
-                MOL_INFO_BUFFER_SZ,
+                buffer_size,
                 action,
             )?)
         } else {
             None
         };
         Ok(Self {
-            gem_group: ChunkedWriter::in_group(
-                group,
-                GEM_GROUP_COL_NAME,
-                MOL_INFO_BUFFER_SZ,
-                action,
-            )?,
-            barcode_idx: ChunkedWriter::in_group(
-                group,
-                BARCODE_IDX_COL_NAME,
-                MOL_INFO_BUFFER_SZ,
-                action,
-            )?,
-            feature_idx: ChunkedWriter::in_group(
-                group,
-                FEATURE_IDX_COL_NAME,
-                MOL_INFO_BUFFER_SZ,
-                action,
-            )?,
-            library_idx: ChunkedWriter::in_group(
-                group,
-                LIBRARY_IDX_COL_NAME,
-                MOL_INFO_BUFFER_SZ,
-                action,
-            )?,
-            umi: ChunkedWriter::in_group(group, UMI_COL_NAME, MOL_INFO_BUFFER_SZ, action)?,
-            count: ChunkedWriter::in_group(group, COUNT_COL_NAME, MOL_INFO_BUFFER_SZ, action)?,
-            umi_type: ChunkedWriter::in_group(
-                group,
-                UMI_TYPE_COL_NAME,
-                MOL_INFO_BUFFER_SZ,
-                action,
-            )?,
+            gem_group: ChunkedWriter::in_group(group, GEM_GROUP_COL_NAME, buffer_size, action)?,
+            barcode_idx: ChunkedWriter::in_group(group, BARCODE_IDX_COL_NAME, buffer_size, action)?,
+            feature_idx: ChunkedWriter::in_group(group, FEATURE_IDX_COL_NAME, buffer_size, action)?,
+            library_idx: ChunkedWriter::in_group(group, LIBRARY_IDX_COL_NAME, buffer_size, action)?,
+            umi: ChunkedWriter::in_group(group, UMI_COL_NAME, buffer_size, action)?,
+            count: ChunkedWriter::in_group(group, COUNT_COL_NAME, buffer_size, action)?,
+            umi_type: ChunkedWriter::in_group(group, UMI_TYPE_COL_NAME, buffer_size, action)?,
             probe_idx,
         })
     }
@@ -1075,7 +1273,7 @@ pub fn open_for_modification(path: &Path) -> Result<File> {
 mod visium_hd {
     use super::{
         BARCODE_DATASET_NAME, BARCODE_INFO_GROUP_NAME, BarcodeIdxType, ColumnWriters, FA256, FABc,
-        FullUmiCount, GENOMES_DATASET_NAME, GemGroupType, ITERATOR_CHUNK_SIZE,
+        FullUmiCount, GENOMES_DATASET_NAME, GemGroupType, ITERATOR_CHUNK_SIZE, MOL_INFO_BUFFER_SZ,
         MoleculeInfoIterator, MoleculeInfoWriter, PASS_FILTER_DATASET_NAME, PROBE_IDX_COL_NAME,
         open_for_modification, write_barcode_info,
     };
@@ -1121,12 +1319,13 @@ mod visium_hd {
 
         // Write binned barcodes
         file.unlink(BARCODE_DATASET_NAME)?;
-        MoleculeInfoWriter::write_barcodes(&file, binned_barcodes_unique_sorted.into_iter())?;
+        MoleculeInfoWriter::write_barcodes(&file, binned_barcodes_unique_sorted)?;
         // Write the columns in sorted order
         let mut column_writers = ColumnWriters::new(
             &file,
             file.link_exists(PROBE_IDX_COL_NAME),
             ColumnAction::ReplaceExisting,
+            MOL_INFO_BUFFER_SZ,
         )?;
         for umi_count in
             ShardReader::<FullUmiCount, GemGroupBarcodeOrder>::open(tmp_shard_path)?.iter()?
@@ -1180,7 +1379,7 @@ mod visium_hd {
         bin_scale: u32,
     ) -> Result<(Vec<BarcodeContent>, Vec<u64>)> {
         let file = File::open(molecule_h5)?;
-        let binned_barcodes =
+        let binned_barcodes: Vec<BarcodeContent> =
             H5Iterator::<FABc>::new(file.dataset(BARCODE_DATASET_NAME)?, ITERATOR_CHUNK_SIZE)
                 .map(|x| x.and_then(|y| BarcodeContent::from_bytes(y.as_bytes())))
                 .process_results(|iter| {
@@ -1190,7 +1389,7 @@ mod visium_hd {
                         }
                         _ => unreachable!("bin_barcodes called on non-spatial barcode"),
                     })
-                    .collect::<Vec<_>>()
+                    .collect()
                 })?;
 
         let binned_barcodes_unique_sorted: Vec<BarcodeContent> =
@@ -1265,7 +1464,42 @@ pub fn trim_barcodes(path: &Path, pass_only: bool) -> Result<()> {
     let file = File::open_rw(path)?;
     // TODO: check barcodes here
     let old_barcodes = file.dataset(BARCODE_DATASET_NAME)?;
+    let bc_idx_to_retain = renumber_retained_barcodes(&file, pass_only, old_barcodes.size())?;
 
+    // Write new barcodes by streaming the old dataset directly into a new dataset.
+    let temp_new_bc_ds_name = "temp_new_bcs";
+    H5Iterator::<FABc>::new(old_barcodes, ITERATOR_CHUNK_SIZE)
+        .enumerate()
+        .filter_map(|(i, bc_read_result)| {
+            if !bc_idx_to_retain.contains(&i) {
+                return None;
+            }
+            Some(bc_read_result)
+        })
+        .process_results(|new_barcodes_iter| {
+            ChunkedWriter::write_all(
+                &file,
+                temp_new_bc_ds_name,
+                MOL_INFO_BUFFER_SZ,
+                ColumnAction::CreateNew,
+                new_barcodes_iter,
+            )
+        })??;
+    file.unlink(BARCODE_DATASET_NAME)?;
+    file.relink(temp_new_bc_ds_name, BARCODE_DATASET_NAME)?;
+    Ok(())
+}
+
+/// Renumber the barcode indices in a molecule info file to skip the barcodes that are dropped.
+/// Retain the barcodes in the pass_filter table, and optionally those with >0 counts. Rewrite the
+/// barcode_idx column and the barcode_info group to use the new indices. Return the old indices
+/// of the retained barcodes.
+/// `num_barcodes`: the number of barcodes that the old indices refer to
+fn renumber_retained_barcodes(
+    file: &File,
+    pass_only: bool,
+    num_barcodes: usize,
+) -> Result<BTreeSet<usize>> {
     let old_barcode_info = file.group(BARCODE_INFO_GROUP_NAME)?;
     let mut new_pass_filter = old_barcode_info
         .dataset(PASS_FILTER_DATASET_NAME)?
@@ -1293,7 +1527,7 @@ pub fn trim_barcodes(path: &Path, pass_only: bool) -> Result<()> {
     // Implementation note: this is an optimization to avoid checking a hashmap for
     // new indices for the old barcodes, but 0 is a valid position and so can result
     // in wrong positions.
-    let mut new_positions = vec![None; old_barcodes.size()];
+    let mut new_positions = vec![None; num_barcodes];
     for (pos, &v) in bc_idx_to_retain.iter().enumerate() {
         new_positions[v] = Some(pos);
     }
@@ -1332,31 +1566,7 @@ pub fn trim_barcodes(path: &Path, pass_only: bool) -> Result<()> {
         &new_pass_filter,
         &genomes,
     )?;
-
-    // Write new barcodes by streaming the old dataset directly into a new dataset.
-    let temp_new_bc_ds_name = "temp_new_bcs";
-    process_results(
-        H5Iterator::<FABc>::new(old_barcodes, ITERATOR_CHUNK_SIZE)
-            .enumerate()
-            .filter_map(|(i, bc_read_result)| {
-                if !bc_idx_to_retain.contains(&i) {
-                    return None;
-                }
-                Some(bc_read_result)
-            }),
-        |new_barcodes_iter| {
-            ChunkedWriter::write_all(
-                &file,
-                temp_new_bc_ds_name,
-                MOL_INFO_BUFFER_SZ,
-                ColumnAction::CreateNew,
-                new_barcodes_iter,
-            )
-        },
-    )??;
-    file.unlink(BARCODE_DATASET_NAME)?;
-    file.relink(temp_new_bc_ds_name, BARCODE_DATASET_NAME)?;
-    Ok(())
+    Ok(bc_idx_to_retain)
 }
 
 /// write the /barcode_info/pass_filter and /barcode_info/genomes datsets
@@ -1396,11 +1606,11 @@ fn write_barcode_info(
 mod molecule_info_tests {
 
     use super::*;
-    use cr_types::reference::feature_reference::FeatureType;
-    use cr_types::types::FeatureBarcodeType;
+    use cr_types::{FeatureBarcodeType, FeatureType, ProbeType};
     use std::fs::{Permissions, copy, set_permissions};
     use std::os::unix::fs::PermissionsExt;
     use tempfile::NamedTempFile;
+    use transcriptome::Gene;
 
     #[test]
     fn concatenate_metrics_1() {
@@ -1582,5 +1792,223 @@ mod molecule_info_tests {
 
         assert_eq!(num_nz_bcs, MoleculeInfoReader::read_barcodes_size(path)?);
         Ok(())
+    }
+
+    /// Write the same records with the full barcode list and trim it, and with
+    /// `RetainedMoleculeInfoWriter`. Check that the two files hold the same data. There is a record
+    /// for every barcode up to the last with molecules, and every third record has no molecules.
+    /// `with_probes`: write a probe set and probe indices.
+    fn check_retained_matches_trim_barcodes(
+        with_probes: bool,
+        pass_filter: Array2<u64>,
+    ) -> Result<()> {
+        let template = Path::new("test/h5/pbmc_1k_v2_molecule_info.h5");
+        let feature_ref = MoleculeInfoReader::read_feature_ref(template)?;
+        let library_info = MoleculeInfoReader::read_library_info(template)?;
+        let genomes = MoleculeInfoReader::read_barcode_info_genomes(template)?;
+        let barcodes: Vec<BarcodeContent> =
+            MoleculeInfoReader::read_barcodes(template)?.try_collect()?;
+        let probes: Option<Vec<Probe>> = with_probes.then(|| {
+            (0..2)
+                .map(|i| Probe {
+                    probe_id: format!("probe{i}"),
+                    probe_seq: String::new(),
+                    gene: Gene {
+                        id: feature_ref.feature_defs[0].id.clone(),
+                        name: feature_ref.feature_defs[0].name.clone(),
+                    },
+                    included: true,
+                    region: None,
+                    probe_type: ProbeType::RTL,
+                    ref_sequence_name: String::from("chr1"),
+                    ref_sequence_pos: Some(i),
+                    cigar_string: String::from("1M"),
+                    genome: genomes[0].clone(),
+                })
+                .collect()
+        });
+        let filtered_probes = [true, false];
+        let molecules: Vec<FullUmiCount> =
+            MoleculeInfoIterator::new(template)?.take(50_000).collect();
+        let last_barcode_idx = molecules.last().unwrap().barcode_idx;
+        let mut molecules_of_barcode = molecules
+            .into_iter()
+            .filter(|x| x.barcode_idx % 3 != 0)
+            .into_group_map_by(|x| x.barcode_idx);
+        let records: Vec<(u64, BcUmiInfo)> = (0..=last_barcode_idx)
+            .map(|barcode_idx| {
+                let molecules = molecules_of_barcode
+                    .remove(&barcode_idx)
+                    .unwrap_or_default();
+                let record = BcUmiInfo {
+                    barcode: Barcode::with_content(1, barcodes[barcode_idx as usize], true),
+                    umi_counts: molecules
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, x)| UmiCount {
+                            probe_idx: with_probes.then_some(i32::from(i % 2 == 0)),
+                            ..x.umi_data
+                        })
+                        .collect(),
+                };
+                (barcode_idx, record)
+            })
+            .collect();
+        assert!(
+            records
+                .iter()
+                .any(|(_, record)| record.umi_counts.is_empty())
+        );
+        let buffer_size = 1 << 12;
+
+        let old_file = NamedTempFile::new()?;
+        let mut old_writer = MoleculeInfoWriter::with_buffer_size(
+            old_file.path(),
+            &feature_ref,
+            probes.as_deref(),
+            with_probes.then_some(&filtered_probes[..]),
+            barcodes.iter().copied(),
+            &library_info,
+            buffer_size,
+        )?;
+        old_writer.write_barcode_info(&pass_filter, &genomes)?;
+        let new_file = NamedTempFile::new()?;
+        let mut new_writer = RetainedMoleculeInfoWriter::new(
+            new_file.path(),
+            &feature_ref,
+            probes.as_deref(),
+            with_probes.then_some(&filtered_probes[..]),
+            &library_info,
+            BarcodeInfo {
+                pass_filter,
+                genomes: genomes.clone(),
+            },
+            buffer_size,
+        )?;
+        for (barcode_idx, record) in &records {
+            old_writer.fill(*barcode_idx, record)?;
+            new_writer.fill(*barcode_idx, record)?;
+        }
+        old_writer.flush()?;
+        new_writer.finish(|barcode_idx| barcodes[barcode_idx])?;
+        drop(old_writer);
+        trim_barcodes(old_file.path(), false)?;
+
+        let read_barcodes = |path: &Path| -> Result<Vec<BarcodeContent>> {
+            MoleculeInfoReader::read_barcodes(path)?.try_collect()
+        };
+        let (old, new) = (old_file.path(), new_file.path());
+        let new_barcodes = read_barcodes(new)?;
+        assert_eq!(read_barcodes(old)?, new_barcodes);
+        assert!(new_barcodes.len() < barcodes.len());
+        assert_eq!(
+            MoleculeInfoIterator::new(old)?.collect::<Vec<_>>(),
+            MoleculeInfoIterator::new(new)?.collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            MoleculeInfoReader::read_barcode_info_pass_filter(old)?,
+            MoleculeInfoReader::read_barcode_info_pass_filter(new)?,
+        );
+        assert_eq!(
+            MoleculeInfoReader::read_barcode_info_genomes(old)?,
+            MoleculeInfoReader::read_barcode_info_genomes(new)?,
+        );
+        Ok(())
+    }
+
+    fn template_pass_filter() -> Result<Array2<u64>> {
+        MoleculeInfoReader::read_barcode_info_pass_filter(Path::new(
+            "test/h5/pbmc_1k_v2_molecule_info.h5",
+        ))
+    }
+
+    #[test]
+    fn test_retained_writer_matches_trim_barcodes() -> Result<()> {
+        check_retained_matches_trim_barcodes(false, template_pass_filter()?)
+    }
+
+    #[test]
+    fn test_retained_writer_matches_trim_barcodes_with_probes() -> Result<()> {
+        check_retained_matches_trim_barcodes(true, template_pass_filter()?)
+    }
+
+    #[test]
+    fn test_retained_writer_with_empty_pass_filter_and_no_molecules() -> Result<()> {
+        let template = Path::new("test/h5/pbmc_1k_v2_molecule_info.h5");
+        let feature_ref = MoleculeInfoReader::read_feature_ref(template)?;
+        let library_info = MoleculeInfoReader::read_library_info(template)?;
+        let genomes = MoleculeInfoReader::read_barcode_info_genomes(template)?;
+        let barcodes: Vec<BarcodeContent> =
+            MoleculeInfoReader::read_barcodes(template)?.try_collect()?;
+        let file = NamedTempFile::new()?;
+        let writer = RetainedMoleculeInfoWriter::new(
+            file.path(),
+            &feature_ref,
+            None,
+            None,
+            &library_info,
+            BarcodeInfo {
+                pass_filter: Array2::zeros((0, 3)),
+                genomes,
+            },
+            1 << 12,
+        )?;
+        writer.finish(|barcode_idx| barcodes[barcode_idx])?;
+
+        assert_eq!(0, MoleculeInfoReader::read_barcodes_size(file.path())?);
+        assert_eq!(0, MoleculeInfoReader::nrows(file.path())?);
+        assert_eq!(
+            0,
+            MoleculeInfoReader::read_barcode_info_pass_filter(file.path())?.nrows()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_barcode_renumberer_repeated_barcode() {
+        let mut renumberer = BarcodeRenumberer::new(&Array2::from(vec![[2, 0, 0], [5, 0, 0]]));
+        assert_eq!(0, renumberer.renumber(1));
+        assert_eq!(0, renumberer.renumber(1));
+        // The pass filter barcode 2 is kept once, whether or not it has molecules.
+        assert_eq!(1, renumberer.renumber(2));
+        assert_eq!(1, renumberer.renumber(2));
+        assert_eq!(2, renumberer.renumber(3));
+        assert_eq!(2, renumberer.renumber(3));
+        assert_eq!(vec![1, 2, 3, 5], renumberer.finish());
+    }
+
+    /// Check `BarcodeRenumberer` against the rank of the barcode in the sorted set of the barcodes
+    /// of the pass filter and of the molecules, on random inputs.
+    #[test]
+    fn test_barcode_renumberer_matches_rank_in_kept_barcodes() {
+        use rand::RngExt;
+        let mut rng = SmallRng::seed_from_u64(7);
+        for _ in 0..2000 {
+            let num_barcodes: usize = rng.random_range(1..40);
+            // Several rows may share a barcode (one row per library), and rows may be absent.
+            let pass_filter_rows: Vec<[u64; 3]> = (0..rng.random_range(0..30))
+                .map(|_| [rng.random_range(0..num_barcodes) as u64, 0, 0])
+                .sorted()
+                .collect();
+            let pass_filter = Array2::from(pass_filter_rows.clone());
+            // Barcodes of the molecules in increasing order, with repeats and the boundary barcodes.
+            let molecule_barcodes: Vec<u64> = (0..rng.random_range(0..60))
+                .map(|_| rng.random_range(0..num_barcodes) as u64)
+                .sorted()
+                .collect();
+
+            let kept: BTreeSet<u64> = pass_filter_rows
+                .iter()
+                .map(|row| row[0])
+                .chain(molecule_barcodes.iter().copied())
+                .collect();
+            let mut renumberer = BarcodeRenumberer::new(&pass_filter);
+            for &barcode_idx in &molecule_barcodes {
+                let expected = kept.range(..barcode_idx).count() as u64;
+                assert_eq!(expected, renumberer.renumber(barcode_idx));
+            }
+            let expected_kept: Vec<usize> = kept.iter().map(|&x| x as usize).collect();
+            assert_eq!(expected_kept, renumberer.finish());
+        }
     }
 }

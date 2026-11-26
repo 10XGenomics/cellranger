@@ -40,7 +40,12 @@ if TYPE_CHECKING:
     from typing import Any
 
 
-def library_on_projection_plot(sample_data, gg_id_to_name, *, projection: Projection):
+def library_on_projection_plot(  # noqa: ANN201
+    sample_data,  # noqa: ANN001
+    gg_id_to_name,  # noqa: ANN001
+    *,
+    projection: Projection,
+):
     """Get the tSNE/UMAP colored by batch; only makes sense in aggregataions."""
     if sample_data is None:
         return None
@@ -94,7 +99,7 @@ def library_on_projection_plot(sample_data, gg_id_to_name, *, projection: Projec
     return batch_projection_plot
 
 
-def build_web_summary_html_aggr(
+def build_web_summary_html_aggr(  # noqa: ANN201
     filename: str,
     sample_properties: wsp.AggrCountSampleProperties,
     gg_id_to_name_map: dict[int, Any],
@@ -129,7 +134,7 @@ def build_web_summary_html_aggr(
     write_html_file(filename, web_sum_data)
 
 
-def build_web_summary_data_aggr(
+def build_web_summary_data_aggr(  # noqa: ANN201
     sample_properties: wsp.AggrCountSampleProperties,
     gg_id_to_name_map: dict[int, Any],
     sample_data_paths: wsp.SampleDataPaths,
@@ -186,6 +191,7 @@ def build_web_summary_data_aggr(
         projection=projection,
         sample_defs=sample_defs,
         cell_type_websummary_bundle_value=cell_type_websummary_bundle_value,
+        sample_data=sample_data,
     )
 
     clustering_plot = library_on_projection_plot(

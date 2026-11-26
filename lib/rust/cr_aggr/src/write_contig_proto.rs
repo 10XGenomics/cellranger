@@ -1,18 +1,16 @@
-//! WriteContigProto stage code
-#![expect(missing_docs)]
+//! Martian stage WRITE_CONTIG_PROTO
 
 use anyhow::Result;
-use cr_types::{BarcodeMultiplexingType, CellLevel, MetricsFile, ReadLevel};
+use cr_types::{BarcodeMultiplexingType, MetricsFile};
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro, martian_filetype};
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::{FileTypeRead, LazyFileTypeIO};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use vdj_ann::annotate::ContigAnnotation;
+use vdj_ann::ContigAnnotation;
 use vdj_asm_asm::BarcodeDataBriefFile;
-use vdj_proto::io::{PROTOBUF_VERSION, VdjProtoWriter};
-use vdj_proto::types::{MetricsSummary, VdjMetadata, VdjReferenceRaw};
+use vdj_proto::{MetricsSummary, PROTOBUF_VERSION, VdjMetadata, VdjProtoWriter, VdjReferenceRaw};
 use vdj_reference::VdjReceptor;
 
 martian_filetype! {ProtoFile, "pb"}
@@ -37,10 +35,10 @@ pub struct WriteContigProtoStageOutputs {
     vdj_contig_info: ProtoFile,
 }
 
-// This is our stage struct
+/// Martian stage WRITE_CONTIG_PROTO
 pub struct WriteContigProto;
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for WriteContigProto {
     type StageInputs = WriteContigProtoStageInputs;
     type StageOutputs = WriteContigProtoStageOutputs;
@@ -51,19 +49,16 @@ impl MartianMain for WriteContigProto {
 
         let cell_barcodes = args.cell_barcodes.read()?;
         let multiplexing_method = match args.multiplexing_method {
-            None => vdj_proto::types::MultiplexingMethod::None,
-            Some(BarcodeMultiplexingType::ReadLevel(ReadLevel::OH)) => {
-                vdj_proto::types::MultiplexingMethod::Ocm
-            }
-            Some(BarcodeMultiplexingType::CellLevel(CellLevel::Hashtag)) => {
-                vdj_proto::types::MultiplexingMethod::Hashtag
-            }
+            None => vdj_proto::MultiplexingMethod::None,
+            Some(BarcodeMultiplexingType::Hashtag) => vdj_proto::MultiplexingMethod::Hashtag,
+            Some(BarcodeMultiplexingType::OH) => vdj_proto::MultiplexingMethod::Ocm,
+            Some(BarcodeMultiplexingType::RTL) => vdj_proto::MultiplexingMethod::Rtl,
             Some(_) => panic!("Unsupported Vdj multiplexing method!"),
         };
         let metadata = VdjMetadata {
             reference_fasta_hash: reference.fasta_hash(),
             pipeline_version: rover.pipelines_version(),
-            receptor: vdj_proto::types::Receptor::from(args.receptor).into(),
+            receptor: vdj_proto::Receptor::from(args.receptor).into(),
             gem_wells: args.gem_wells,
             number_of_cells: cell_barcodes.len() as u32,
             sample_id: args.sample_id,
@@ -95,9 +90,9 @@ mod tests {
     use itertools::Itertools;
     use martian_filetypes::FileTypeWrite;
     use metric::JsonReporter;
-    use vdj_ann::annotate::ContigAnnotation;
-    use vdj_asm_utils::barcode_data::BarcodeDataBrief;
-    use vdj_proto::io::VdjProtoReader;
+    use vdj_ann::ContigAnnotation;
+    use vdj_asm_utils::BarcodeDataBrief;
+    use vdj_proto::VdjProtoReader;
 
     #[test]
     fn test_write_proto() -> Result<()> {

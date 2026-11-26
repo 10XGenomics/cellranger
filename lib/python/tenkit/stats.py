@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2014 10X Genomics, Inc. All rights reserved.
 #
 
@@ -10,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 
-def NX(lengths: Iterable[int], fraction: float) -> int:
+def NX(lengths: Iterable[int], fraction: float) -> int:  # noqa: N802
     """Calculates the N50 for a given set of lengths."""
     lengths = sorted(lengths, reverse=True)
     tot_length = sum(lengths)
@@ -19,10 +17,10 @@ def NX(lengths: Iterable[int], fraction: float) -> int:
         cum_length += length
         if cum_length >= fraction * tot_length:
             return length
-    raise ArithmeticError("this should be impossible")
+    raise ArithmeticError("this should be impossible")  # noqa: TRY003
 
 
-def robust_divide(a: float | int | str | bytes, b: float | int | str | bytes) -> float:
+def robust_divide(a: float | str | bytes, b: float | str | bytes) -> float:
     """Handles 0 division and conversion to floats automatically."""
     a = float(a)
     b = float(b)

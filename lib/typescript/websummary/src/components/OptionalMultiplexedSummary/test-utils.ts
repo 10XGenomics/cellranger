@@ -90,6 +90,7 @@ export function makeExperimentalDesign(
   design: Partial<ExperimentalDesign> = {},
 ) {
   return {
+    command_line: "",
     csv: "",
     include_introns: false,
     is_barnyard: false,

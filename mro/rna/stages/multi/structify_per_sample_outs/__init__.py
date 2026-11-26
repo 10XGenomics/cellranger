@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 #
 """A helper stage to put all of the per sample outputs together into a struct."""
@@ -43,10 +41,14 @@ struct SampleMatrices(
     h5     filtered_matrix_h5,
     path   filtered_matrix_mex,
     h5     raw_matrix_h5, # per-sample matrix but not filtered by target panel
-    h5     raw_probe_bc_matrix,
     path   raw_matrix_mex,
     csv    filtered_barcodes,
     csv    aggregate_barcodes,
+)
+
+struct SampleProbeFiles(
+    string sample,
+    h5     raw_probe_bc_matrix,
     csv    per_probe_metrics,
 )
 
@@ -69,50 +71,55 @@ struct SampleSlfeOuts(
 )
 
 stage STRUCTIFY_PER_SAMPLE_OUTS(
-    in  SampleBamFile[]      sample_bams,
-    in  SampleMetrics[]      sample_metrics,
-    in  SampleMoleculeInfo[] sample_molecule_infos,
-    in  SampleMatrices[]     sample_matrices,
-    in  json                 multi_graph,
-    out map<SampleSlfeOuts>  sample_outs,
-    out bam                  unassigned_alignments,
-    out bam.bai              unassigned_alignments_bai_index,
-    out bam.csi              unassigned_alignments_csi_index,
-    src py                   "stages/multi/structify_per_sample_outs",
+    in  SampleBamFile[]       sample_bams,
+    in  SampleMetrics[]       sample_metrics,
+    in  SampleMoleculeInfo[]  sample_molecule_infos,
+    in  SampleMatrices[]      sample_matrices,
+    in  map<SampleProbeFiles> sample_probe_files,
+    in  json                  multi_graph,
+    in  csv                   feature_reference,
+    in  csv                   target_panel,
+    in  csv                   probe_set,
+    out map<SampleSlfeOuts>   sample_outs,
+    out bam                   unassigned_alignments,
+    out bam.bai               unassigned_alignments_bai_index,
+    out bam.csi               unassigned_alignments_csi_index,
+    src py                    "stages/multi/structify_per_sample_outs",
 ) using (
     volatile = false,
 )
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """STRUCTIFY_PER_SAMPLE_OUTS stage inputs."""
 
-    sample_bams: None | list[mro_structs.SampleBamFile]
-    sample_metrics: None | list[mro_structs.SampleMetrics]
-    sample_molecule_infos: None | list[mro_structs.SampleMoleculeInfo]
-    sample_matrices: None | list[mro_structs.SampleMatrices]
-    multi_graph: None | mro_filetypes.json
+    sample_bams: list[mro_structs.SampleBamFile] | None
+    sample_metrics: list[mro_structs.SampleMetrics] | None
+    sample_molecule_infos: list[mro_structs.SampleMoleculeInfo] | None
+    sample_matrices: list[mro_structs.SampleMatrices] | None
+    sample_probe_files: dict[str, mro_structs.SampleProbeFiles] | None
+    multi_graph: mro_filetypes.json | None
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """STRUCTIFY_PER_SAMPLE_OUTS stage outputs."""
 
-    sample_outs: dict[str, None | mro_structs.SampleSlfeOuts]
-    unassigned_alignments: None | mro_filetypes.bam
-    unassigned_alignments_bai_index: None | mro_filetypes.bam_bai
-    unassigned_alignments_csi_index: None | mro_filetypes.bam_csi
+    sample_outs: dict[str, mro_structs.SampleSlfeOuts | None]
+    unassigned_alignments: mro_filetypes.bam | None
+    unassigned_alignments_bai_index: mro_filetypes.bam_bai | None
+    unassigned_alignments_csi_index: mro_filetypes.bam_csi | None
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """STRUCTIFY_PER_SAMPLE_OUTS chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """STRUCTIFY_PER_SAMPLE_OUTS chunk outputs."""
 
 
-def mappify(sample_structs):
+def mappify(sample_structs):  # noqa: ANN001, ANN201
     """Convert list of structs to map of structs keyed by sample name."""
     structs = {}
     for item in sample_structs:
@@ -121,7 +128,7 @@ def mappify(sample_structs):
     return structs
 
 
-def hard_link(f, relative_path=None):
+def hard_link(f, relative_path=None):  # noqa: ANN001, ANN201
     """Make a new hard link in this stage directory to the file f, defaulting to the basename of f."""
     if relative_path is None:
         relative_path = os.path.basename(f)
@@ -132,7 +139,7 @@ def hard_link(f, relative_path=None):
     return new_path
 
 
-def hard_link_index_files(sample_bam: mro_structs.SampleBamFile):
+def hard_link_index_files(sample_bam: mro_structs.SampleBamFile):  # noqa: ANN201
     """Either a CSI or BAI index file will be present, we check for which one exists, and link it.
 
     Args:
@@ -149,7 +156,7 @@ def hard_link_index_files(sample_bam: mro_structs.SampleBamFile):
     return (bai_file, csi_file)
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
     if args.multi_graph is None:
         return
 
@@ -199,6 +206,7 @@ def main(args: ChunkInputs, outs: ChunkOutputs):
             molecule_info,
             sample_bams,
             sample_matrices[sample],
+            args.sample_probe_files[sample],
             sample_metrics[sample],
         )
 
@@ -206,7 +214,13 @@ def main(args: ChunkInputs, outs: ChunkOutputs):
 
 
 def link_sample_files(
-    args, sample, molecule_info, sample_bams, sample_data, sample_metrics
+    args,  # noqa: ANN001, ARG001 FIXME
+    sample,  # noqa: ANN001
+    molecule_info,  # noqa: ANN001
+    sample_bams,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    sample_probe_files,  # noqa: ANN001
+    sample_metrics,  # noqa: ANN001
 ) -> dict[str, Any]:
     """Copy or hardlink all sample-level files into stage outs."""
     sample_files = {}
@@ -223,7 +237,7 @@ def link_sample_files(
         sample_files["csi_index_file"] = csi_file
     sample_files["molecule_info"] = hard_link(molecule_info["h5_file"])
 
-    def hard_link_sample_data(key: str):
+    def hard_link_sample_data(key: str):  # noqa: ANN202
         if sample_data[key] is None:
             sample_files[key] = None
         else:
@@ -233,8 +247,12 @@ def link_sample_files(
     hard_link_sample_data("raw_matrix_h5")
     hard_link_sample_data("filtered_barcodes")
     hard_link_sample_data("aggregate_barcodes")
-    hard_link_sample_data("per_probe_metrics")
-    hard_link_sample_data("raw_probe_bc_matrix")
+
+    for key in ("per_probe_metrics", "raw_probe_bc_matrix"):
+        if sample_probe_files[key] is None:
+            sample_files[key] = None
+        else:
+            sample_files[key] = hard_link(sample_probe_files[key])
 
     # can't hard link a directory, have to hardlink the contents
     # do this for both the matrix MEX and the all_genes version of the matrix mex

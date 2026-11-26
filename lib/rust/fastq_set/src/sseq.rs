@@ -1,6 +1,3 @@
-// Copyright (c) 2018 10x Genomics, Inc. All rights reserved.
-#![expect(missing_docs)]
-
 //! Sized, stack-allocated container for a short DNA sequence.
 
 use crate::array::{ArrayContent, ByteArray};
@@ -120,9 +117,9 @@ impl<const N: usize> SSeqGen<N> {
     }
 
     /// Iterator over sequences one deletion away.
-    pub fn one_deletion_iter(&self) -> impl Iterator<Item = Self> + '_ {
+    pub fn one_deletion_iter(self) -> impl Iterator<Item = Self> {
         (0..self.len()).map(move |i| {
-            let mut seq = *self;
+            let mut seq = self;
             seq.remove(i);
             seq
         })
@@ -130,7 +127,7 @@ impl<const N: usize> SSeqGen<N> {
 
     /// Iterator over sequences one insertion away. The length of the sequence
     /// must be less than the capacity so that there is room for 1 insertion.
-    pub fn one_insertion_iter(&self, opt: InsertionIterOpt) -> impl Iterator<Item = Self> + '_ {
+    pub fn one_insertion_iter(self, opt: InsertionIterOpt) -> impl Iterator<Item = Self> {
         let last_index = N_BASE_INDEX
             + match opt {
                 InsertionIterOpt::IncludeNBase => 1,
@@ -138,7 +135,7 @@ impl<const N: usize> SSeqGen<N> {
             };
         (0..=self.len()).flat_map(move |pos| {
             UPPER_ACGTN[0..last_index].iter().map(move |base| {
-                let mut seq = *self;
+                let mut seq = self;
                 seq.insert_unchecked(pos, *base);
                 seq
             })
@@ -158,6 +155,7 @@ impl<const N: usize> SSeqGen<N> {
     }
 }
 
+/// Options for the insertion iterator.
 #[derive(Copy, Clone)]
 pub enum InsertionIterOpt {
     /// Insert N bases in addition to ACGT
@@ -166,43 +164,60 @@ pub enum InsertionIterOpt {
     ExcludeNBase,
 }
 
-/// Helper struct used to represent a subset of ACGTN characters
+/// Helper struct used to represent a subset of ACGTN characters.
 #[derive(Clone, Copy)]
 pub struct SSeqChars(SSeqGen<5>);
 
 impl SSeqChars {
+    /// Create a new SSeqChars from a slice of bytes.
     pub fn new(chars: &[u8]) -> Self {
         SSeqChars(chars.iter().unique().collect())
     }
+
+    /// Return a set containing ACGT.
     pub fn actg() -> Self {
         SSeqChars(SSeqGen::from_bytes_unchecked(b"ACGT"))
     }
+
+    /// Return a set containing ACTGN.
     pub fn actgn() -> Self {
         SSeqChars(SSeqGen::from_bytes_unchecked(b"ACGTN"))
     }
+
+    /// Return a set containing only N.
     pub fn n() -> Self {
         SSeqChars(SSeqGen::from_bytes_unchecked(b"N"))
     }
+
+    /// Return an empty set.
     pub fn none() -> Self {
         SSeqChars(SSeqGen::new())
     }
+
+    /// Check if the set contains the given character.
     pub fn contains(&self, char: &u8) -> bool {
         self.0.as_bytes().contains(char)
     }
+
+    /// Return the number of characters in the set.
     pub fn len(&self) -> usize {
         self.0.len()
     }
+
+    /// Check if the set is empty.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 }
 
+/// Options for the Hamming distance iterator.
 #[derive(Copy, Clone)]
 pub enum HammingIterOpt {
     /// Mutate the N base. The allowed mutations at each base is ACGT
     MutateNBase,
     /// Don't mutate the N base. The allowed mutations for other bases are ACGT
     SkipNBase,
+    /// Custom configuration for skip and mutation characters.
     Custom {
         /// Characters to skip.
         skip_chars: SSeqChars,
@@ -315,7 +330,6 @@ impl<const N: usize> Iterator for SSeqOneHammingIter<N> {
 #[cfg(test)]
 mod sseq_test {
     use super::*;
-    use bincode;
     use itertools::{Itertools, assert_equal};
     use proptest::collection::vec;
     use proptest::{prop_assert, prop_assert_eq, proptest};

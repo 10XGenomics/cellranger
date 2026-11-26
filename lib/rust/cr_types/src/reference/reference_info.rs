@@ -1,5 +1,4 @@
-#![deny(missing_docs)]
-use super::probe_set_reference::TargetSetFile;
+use super::probe_set_reference::TargetSetPath;
 use crate::GenomeName;
 use crate::probe_set::ProbeSetReferenceMetadata;
 use anyhow::{Context, Result, ensure};
@@ -15,6 +14,7 @@ use serde_json::Value;
 use sha1::{Digest, Sha1};
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use universal_io::UniversalPath;
 
 /// Use this string to join multiple genome names in a multi-genome reference.
 pub const MULTI_GENOME_SEPARATOR: &str = "_and_";
@@ -40,7 +40,7 @@ struct TranscriptomeReferenceJson {
     #[serde(default)]
     pub mkref_version: String,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub path: PathBuf,
     pub version: Option<String>,
     pub genomes: Vec<GenomeName>,
@@ -66,6 +66,31 @@ pub struct TranscriptomeFileInfo {
     pub mkref_version: String,
     /// Path to the reference directory.
     pub reference_path: PathBuf,
+}
+
+/// The genomes and version a transcriptome reference was built for.
+///
+/// Read from the reference's `reference.json` alone, so it works for a remote
+/// reference that has not been localized. For the reference's files and their
+/// checksums, localize it and use [`ReferenceInfo`].
+#[derive(Clone, Debug)]
+pub struct ReferenceGenomes {
+    /// List of genomes in the reference.
+    pub genomes: Vec<GenomeName>,
+    /// Reference version.
+    pub version: Option<String>,
+}
+
+impl ReferenceGenomes {
+    /// Read the genomes and version from `<reference_path>/reference.json`.
+    pub fn from_reference_path(reference_path: &UniversalPath) -> Result<Self> {
+        let json = reference_path.join("reference.json");
+        let TranscriptomeReferenceJson {
+            genomes, version, ..
+        } = serde_json::from_reader(json.open_stream()?)
+            .with_context(|| format!("parsing {json:?}"))?;
+        Ok(Self { genomes, version })
+    }
 }
 
 /// Reference information extracted from a reference.json (if reference_path
@@ -103,7 +128,7 @@ impl ReferenceInfo {
     }
 
     /// Create a `ReferenceInfo` from a probe set CSV file.
-    pub fn from_probe_set_csv(probe_set: &TargetSetFile) -> Result<ReferenceInfo> {
+    pub fn from_probe_set_csv(probe_set: &TargetSetPath) -> Result<ReferenceInfo> {
         let metadata = ProbeSetReferenceMetadata::load_from(probe_set)?;
         Ok(ReferenceInfo {
             genomes: metadata.reference_genomes().into_iter().sorted().collect(),
@@ -241,10 +266,21 @@ mod test {
 
     #[test]
     fn test_reference_info_from_probe_set_report() -> Result<()> {
-        let ref_info = ReferenceInfo::from_probe_set_csv(&TargetSetFile::from(
+        let ref_info = ReferenceInfo::from_probe_set_csv(&TargetSetPath::from(
             "test/probe_set_merge/GRCh38-fmt3-refv24_a.csv",
         ))?;
         assert_json_snapshot!(ref_info.to_json_reporter());
+        Ok(())
+    }
+
+    #[test]
+    fn reference_genomes_from_a_remote_reference() -> Result<()> {
+        let dir = std::fs::canonicalize("test/reference/GRCh38-and-mm10_ref_tiny")?;
+        let local = ReferenceInfo::from_reference_path(&dir)?;
+        let remote =
+            ReferenceGenomes::from_reference_path(&format!("file://{}", dir.display()).into())?;
+        assert_eq!(remote.genomes, local.genomes);
+        assert_eq!(remote.version, local.version);
         Ok(())
     }
 

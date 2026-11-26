@@ -1,8 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10x Genomics, Inc. All rights reserved.
 #
-
+"""Write aggregated count matrices (HDF5 and MEX) and their summary metrics."""
 
 from __future__ import annotations
 
@@ -49,7 +47,7 @@ stage WRITE_MATRICES(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """WRITE_MATRICES stage inputs."""
 
     sample_defs: list[dict]  # TODO: be more specific with the type here
@@ -63,12 +61,12 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     is_pd: bool
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """WRITE_MATRICES stage outputs."""
 
     raw_matrix_h5: mro_filetypes.h5
     filtered_matrix_h5: mro_filetypes.h5
-    filtered_matrix_mex: None | mro_filetypes.path
+    filtered_matrix_mex: mro_filetypes.path | None
     barcode_summary_h5: mro_filetypes.h5  # TODO: Is this ever used?
     summary: mro_filetypes.json
 
@@ -77,15 +75,12 @@ ChunkInputs = StageInputs
 ChunkOutputs = StageOutputs
 
 
-def split(args: StageInputs):
+def split(args: StageInputs):  # noqa: ANN201
     with MoleculeCounter.open(args.molecules, "r") as mc:
         num_barcodes = mc.get_barcode_list_size()
 
     # Worst case number of nonzero elements in final matrix
-    if args.is_pd:
-        num_nonzero = args.raw_nnz
-    else:
-        num_nonzero = args.filtered_nnz
+    num_nonzero = args.raw_nnz if args.is_pd else args.filtered_nnz
     mem_gib = 3 + CountMatrix.get_mem_gb_from_matrix_dim(num_barcodes, num_nonzero, scale=2.4)
     print(f"{args.raw_nnz=},{args.filtered_nnz=},{num_nonzero=},{num_barcodes=},{mem_gib=}")
     return {
@@ -94,7 +89,7 @@ def split(args: StageInputs):
     }
 
 
-def join(
+def join(  # pylint: disable=too-many-locals  # noqa: ANN201
     args: StageInputs,
     outs: StageOutputs,
     _chunk_defs: list[ChunkInputs],
@@ -159,10 +154,7 @@ def join(
     for lib_type in lib_types:
         libtype_prefix = rna_library.get_library_type_metric_prefix(lib_type)
 
-        if rna_library.has_genomes(lib_type):
-            genomes = filt_mat.get_genomes()
-        else:
-            genomes = [None]
+        genomes = filt_mat.get_genomes() if rna_library.has_genomes(lib_type) else [None]
 
         mat_lib = filt_mat.view().select_features_by_type(lib_type)
 
@@ -233,7 +225,8 @@ def join(
         tk_safe_json.dump_numpy(summary, f, indent=4, sort_keys=True)
 
 
-def get_custom_aggr_columns(sample_defs):
+def get_custom_aggr_columns(sample_defs):  # noqa: ANN001, ANN201
+    """Collect per-sample custom aggregation CSV columns not already handled specially."""
     custom_attrs = {}
     n_samples = len(sample_defs)
 

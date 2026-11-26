@@ -1,5 +1,4 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 //
 // If NWEAK_ONESIES is not specified, disintegrate certain onesie clonotypes into single cell
 // clonotypes.  This requires editing of exact_clonotypes, info, eq, join_info and raw_joins.

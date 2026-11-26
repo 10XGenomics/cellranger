@@ -1,11 +1,10 @@
 //! Martian stage RUN_UMAP
-#![expect(missing_docs)]
 
 use crate::EXCLUDED_FEATURE_TYPES;
 use crate::io::{csv, h5};
 use crate::types::{EmbeddingResult, EmbeddingType, H5File, ReductionType};
 use anyhow::Result;
-use cr_types::reference::feature_reference::FeatureType;
+use cr_types::FeatureType;
 use hdf5_io::matrix::get_barcodes_between;
 use martian::{MartianRover, MartianStage, Resource, StageDef};
 use martian_derive::{MartianStruct, make_mro};
@@ -20,7 +19,6 @@ const MIN_DIST: f64 = 0.3;
 const N_COMPONENTS: usize = 2;
 
 #[derive(Clone, Debug, Deserialize, MartianStruct)]
-
 pub struct UmapStageInputs {
     pub matrix_h5: H5File,
     pub reduction_h5: H5File,
@@ -52,6 +50,7 @@ pub struct UmapChunkOutputs {
     umap_csv: PathBuf,
 }
 
+/// Martian stage for UMAP dimensionality reduction.
 pub struct UmapStage;
 
 #[make_mro(stage_name = RUN_UMAP, volatile = strict)]

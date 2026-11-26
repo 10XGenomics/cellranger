@@ -1,16 +1,12 @@
-// Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
+//! Functions to find alternate alleles and substitute them into references.
 
-// This file provides functions to find alternate alleles and substitute them into references.
-
-use self::refx::RefData;
 use crate::core::defs::{AltRef, CloneInfo, ExactClonotype};
 use crate::core::join_one::REF_V_TRIM;
 use debruijn::Mer;
 use rayon::prelude::*;
 use std::cmp::{PartialOrd, max};
 use std::iter::zip;
-use vdj_ann::refx;
+use vdj_ann::RefData;
 use vector_utils::{erase_if, next_diff, next_diff1_2, next_diff1_3, reverse_sort, unique_sort};
 
 /// Derive consensus sequences for alternate alleles of V segments.
@@ -227,16 +223,16 @@ pub(crate) fn find_alleles(refdata: &RefData, exact_clonotypes: &[ExactClonotype
                 // is frequent enough.
 
                 let x = refdata.refs[id].get(p);
-                let c;
-                if x == 0 {
-                    c = b'A';
+
+                let c = if x == 0 {
+                    b'A'
                 } else if x == 1 {
-                    c = b'C';
+                    b'C'
                 } else if x == 2 {
-                    c = b'G';
+                    b'G'
                 } else {
-                    c = b'T';
-                }
+                    b'T'
+                };
                 if (!freqs.is_empty() && freqs[0].0 >= MIN_ALT && freqs[0].3 != c)
                     || (freqs.len() > 1
                         && MIN_MULT * freqs[1].0 >= bases.len()
@@ -277,16 +273,16 @@ pub(crate) fn find_alleles(refdata: &RefData, exact_clonotypes: &[ExactClonotype
                 let mut is_ref = true;
                 for (z, p) in ps.iter().enumerate() {
                     let x = refdata.refs[id].get(*p);
-                    let c;
-                    if x == 0 {
-                        c = b'A';
+
+                    let c = if x == 0 {
+                        b'A'
                     } else if x == 1 {
-                        c = b'C';
+                        b'C'
                     } else if x == 2 {
-                        c = b'G';
+                        b'G'
                     } else {
-                        c = b'T';
-                    }
+                        b'T'
+                    };
                     if c != types[i].0[z] {
                         is_ref = false;
                     }
@@ -328,16 +324,16 @@ pub(crate) fn find_alleles(refdata: &RefData, exact_clonotypes: &[ExactClonotype
                     let mut is_ref = true;
                     for j in &keep {
                         let x = refdata.refs[id].get(p);
-                        let c;
-                        if x == 0 {
-                            c = b'A';
+
+                        let c = if x == 0 {
+                            b'A'
                         } else if x == 1 {
-                            c = b'C';
+                            b'C'
                         } else if x == 2 {
-                            c = b'G';
+                            b'G'
                         } else {
-                            c = b'T';
-                        }
+                            b'T'
+                        };
                         if c != j.0[i] {
                             is_ref = false;
                         }
@@ -363,16 +359,15 @@ pub(crate) fn find_alleles(refdata: &RefData, exact_clonotypes: &[ExactClonotype
                     if !x.3 {
                         let mut b = refdata.refs[id].clone();
                         for (&x0, &ps) in x.0.iter().zip(ps.iter()) {
-                            let c;
-                            if x0 == b'A' {
-                                c = 0;
+                            let c = if x0 == b'A' {
+                                0
                             } else if x0 == b'C' {
-                                c = 1;
+                                1
                             } else if x0 == b'G' {
-                                c = 2;
+                                2
                             } else {
-                                c = 3;
-                            }
+                                3
+                            };
                             b.set_mut(ps, c);
                         }
                         res.1.push(AltRef {
@@ -397,7 +392,6 @@ pub(crate) fn find_alleles(refdata: &RefData, exact_clonotypes: &[ExactClonotype
 
 /// Update reference sequences for V segments by substituting in alt alleles if better.
 /// Computational performance dubious because of full alt_refs traversal.
-#[allow(clippy::needless_range_loop)]
 pub(crate) fn sub_alts(
     refdata: &RefData,
     alt_refs: &[AltRef],
@@ -408,19 +402,19 @@ pub(crate) fn sub_alts(
         for ((v_seg, tig), vsid) in zip(zip(&mut info.vs, &info.tigs), &mut info.vsids) {
             if v_seg.len() - REF_V_TRIM <= tig.len() {
                 let mut errs = 0;
-                for l in 0..v_seg.len() - REF_V_TRIM {
+                for (l, &tig_l) in tig[..v_seg.len() - REF_V_TRIM].iter().enumerate() {
                     let x = v_seg.get(l);
-                    let c;
-                    if x == 0 {
-                        c = b'A';
+
+                    let c = if x == 0 {
+                        b'A'
                     } else if x == 1 {
-                        c = b'C';
+                        b'C'
                     } else if x == 2 {
-                        c = b'G';
+                        b'G'
                     } else {
-                        c = b'T';
-                    }
-                    if tig[l] != c {
+                        b'T'
+                    };
+                    if tig_l != c {
                         errs += 1;
                     }
                 }
@@ -439,19 +433,22 @@ pub(crate) fn sub_alts(
                             && alt_refs[m].alt_seq.len() - REF_V_TRIM <= tig.len()
                         {
                             let mut alt_errs = 0;
-                            for l in 0..alt_refs[m].alt_seq.len() - REF_V_TRIM {
+                            for (l, &tig_l) in tig[..alt_refs[m].alt_seq.len() - REF_V_TRIM]
+                                .iter()
+                                .enumerate()
+                            {
                                 let x = alt_refs[m].alt_seq.get(l);
-                                let c;
-                                if x == 0 {
-                                    c = b'A';
+
+                                let c = if x == 0 {
+                                    b'A'
                                 } else if x == 1 {
-                                    c = b'C';
+                                    b'C'
                                 } else if x == 2 {
-                                    c = b'G';
+                                    b'G'
                                 } else {
-                                    c = b'T';
-                                }
-                                if tig[l] != c {
+                                    b'T'
+                                };
+                                if tig_l != c {
                                     alt_errs += 1;
                                 }
                             }

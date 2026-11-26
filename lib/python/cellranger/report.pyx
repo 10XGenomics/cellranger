@@ -779,7 +779,7 @@ class Reporter:
 
         self.metrics_dict = metrics_dict
         self.metrics_data = {}
-        prefixes: list[list[str]] = []
+        prefixes: list[str] = []
         for base, (metric_cls, metric_dict) in self.metrics_dict.items():
             # Track prefixes for passing to the webshim
             prefixes.extend(metric_dict.get(_PREFIX_KEY, []))
@@ -821,7 +821,7 @@ class Reporter:
 
         return keys
 
-    def _get_metric_attr(self, *args):
+    def get_metric_attr(self, *args):
         return self.metrics_data[tuple(args)]
 
     def get_all_prefixes(self):
@@ -912,7 +912,7 @@ class Reporter:
             tk_safe_json.dump_numpy(self.to_json(), f, pretty=True)
 
     def report_barcodes_csv(self, filename):
-        barcodes = sorted(self._get_metric_attr("barcodes_detected").d)
+        barcodes = sorted(self.get_metric_attr("barcodes_detected").d)
         with open(filename, "w") as f:
             for bc in barcodes:
                 f.write(bc)

@@ -1,9 +1,8 @@
 //! I/O CSV helper functions
-#![deny(missing_docs)]
 
 use crate::types::{ClusteringResult, ClusteringType, EmbeddingResult, PcaResult, clustering_key};
 use anyhow::{Result, anyhow};
-use cr_types::reference::feature_reference::FeatureType;
+use cr_types::FeatureType;
 use ndarray::Array2;
 use std::fs::{File, copy, create_dir_all};
 use std::io::{BufWriter, Write};

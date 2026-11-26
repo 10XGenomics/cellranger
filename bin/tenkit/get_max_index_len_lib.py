@@ -10,8 +10,8 @@ import sys
 import xml.etree.ElementTree
 
 
-def main(loc):
-    tree = xml.etree.ElementTree.parse(loc)
+def main(loc):  # noqa: ANN001, ANN201
+    tree = xml.etree.ElementTree.parse(loc)  # noqa: S314
 
     maxilen = 0
     reads = tree.getroot().findall("./Run/Reads/Read")

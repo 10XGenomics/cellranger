@@ -1,4 +1,5 @@
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
+"""Websummary data structures and helpers for the VDJ pipeline."""
 
 from __future__ import annotations
 
@@ -39,7 +40,7 @@ VDJ_RANK_PLOT_HELP = [
 ]
 
 
-def vdj_hero_metrics(metadata, sample_data: SampleData):
+def vdj_hero_metrics(metadata, sample_data: SampleData):  # noqa: ANN001, ANN201
     """Make metrics.
 
     Args:
@@ -59,7 +60,10 @@ def vdj_hero_metrics(metadata, sample_data: SampleData):
         "multi_vdj_assembly_contig_pair_productive_full_len_bc_count": "filtered_bcs_median_unique_genes_detected",
     }
 
-    HERO_METRIC_KEYS = ["vdj_filtered_bcs", "vdj_total_raw_read_pairs_per_filtered_bc"]
+    HERO_METRIC_KEYS = [  # noqa: N806
+        "vdj_filtered_bcs",
+        "vdj_total_raw_read_pairs_per_filtered_bc",
+    ]
     if sample_data.summary.get(REFERENCE_GENOME_KEY, None):
         HERO_METRIC_KEYS.append("multi_vdj_assembly_contig_pair_productive_full_len_bc_count")
 
@@ -75,8 +79,14 @@ def vdj_hero_metrics(metadata, sample_data: SampleData):
     return data
 
 
-def create_table_with_alarms(
-    table_key, title, metric_keys, alarm_keys, metadata, sample_data, chain_type=None
+def create_table_with_alarms(  # noqa: ANN201
+    table_key,  # noqa: ANN001
+    title,  # noqa: ANN001
+    metric_keys,  # noqa: ANN001
+    alarm_keys,  # noqa: ANN001
+    metadata,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    chain_type=None,  # noqa: ANN001
 ):
     """Construct an instance.
 
@@ -118,7 +128,7 @@ def create_table_with_alarms(
     return result
 
 
-def vdj_enrichment_table(metadata, sample_data, chain_type):
+def vdj_enrichment_table(metadata, sample_data, chain_type):  # noqa: ANN001, ANN201
     """Make table.
 
     Args:
@@ -131,7 +141,7 @@ def vdj_enrichment_table(metadata, sample_data, chain_type):
             summary which contains the reads mapped to any vdj gene and reads
             mapped to individual chains.
     """
-    VDJ_ENRICHMENT_KEYS = [
+    VDJ_ENRICHMENT_KEYS = [  # noqa: N806
         "multi_vdj_recombinome_mapped_reads_frac",
         "{chain}_vdj_recombinome_mapped_reads_frac",
     ]
@@ -146,7 +156,7 @@ def vdj_enrichment_table(metadata, sample_data, chain_type):
     )
 
 
-def vdj_expression_table(metadata, sample_data, chain_type):
+def vdj_expression_table(metadata, sample_data, chain_type):  # noqa: ANN001, ANN201
     """Make table.
 
     Args:
@@ -158,7 +168,7 @@ def vdj_expression_table(metadata, sample_data, chain_type):
         (dict): Dictionary that will populate the expression table in the web
             summary which contains the median UMIs for each chain
     """
-    VDJ_EXPRESSION_KEYS = [
+    VDJ_EXPRESSION_KEYS = [  # noqa: N806
         "{chain}_vdj_assembly_umis_per_cell_median",
     ]
     return create_table_with_alarms(
@@ -172,7 +182,7 @@ def vdj_expression_table(metadata, sample_data, chain_type):
     )
 
 
-def vdj_sequencing_table(metadata, sample_data):
+def vdj_sequencing_table(metadata, sample_data):  # noqa: ANN001, ANN201
     """Make table.
 
     Args:
@@ -184,7 +194,7 @@ def vdj_sequencing_table(metadata, sample_data):
             summary which contains the number of read pairs, valid barcodes and
             various Q30 metrics
     """
-    VDJ_SEQUENCING_KEYS = [
+    VDJ_SEQUENCING_KEYS = [  # noqa: N806
         "VDJ_total_read_pairs",
         "VDJ_unprocessed_read_pairs",
         "vdj_good_bc_frac",
@@ -203,7 +213,8 @@ def vdj_sequencing_table(metadata, sample_data):
     )
 
 
-def load_paired_metrics_from_chain_type(chain_type):
+def load_paired_metrics_from_chain_type(chain_type):  # noqa: ANN001, ANN201
+    """Return the metric names for chain-pairing fractions applicable to a chain type."""
     chain_type = ensure_binary(chain_type)
     assert chain_type in chain_types.CHAIN_TYPE_SPECS
     if chain_type == chain_types.TR_CHAIN_TYPE:
@@ -221,7 +232,7 @@ def load_paired_metrics_from_chain_type(chain_type):
         ]
 
 
-def vdj_annotation_table(metadata, sample_data, chain_type):
+def vdj_annotation_table(metadata, sample_data, chain_type):  # noqa: ANN001, ANN201
     """Make table.
 
     Args:
@@ -232,7 +243,7 @@ def vdj_annotation_table(metadata, sample_data, chain_type):
     Returns:
         (dict): Dictionary that will populate the annotation table in the web summary
     """
-    VDJ_ANNOTATION_KEYS = [
+    VDJ_ANNOTATION_KEYS = [  # noqa: N806
         "multi_vdj_assembly_contig_pair_productive_full_len_bc_frac",
     ]
     VDJ_ANNOTATION_KEYS.extend(load_paired_metrics_from_chain_type(chain_type))
@@ -256,19 +267,18 @@ def vdj_annotation_table(metadata, sample_data, chain_type):
     )
 
 
-def vdj_cell_call_table(metadata, sample_data):
+def vdj_cell_call_table(metadata, sample_data):  # noqa: ANN001, ANN201
     """Make table.
 
     Args:
         metadata (VdjMetricAnnotation): object
-        sample_properties (webshim.constants.vdj.VdjSampleProperties): objet
         sample_data (webshim.data.SampleData): object
 
     Returns:
         (dict): Dictionary that will populate the cell calling table in the web
             summary and plots the barcode rank plot
     """
-    VDJ_CELL_CALL_KEYS = [
+    VDJ_CELL_CALL_KEYS = [  # noqa: N806
         "vdj_filtered_bcs",
         "vdj_total_raw_read_pairs_per_filtered_bc",
         "vdj_assemblable_read_pairs_per_filtered_bc",
@@ -343,7 +353,7 @@ def vdj_cell_call_table(metadata, sample_data):
     return data_dict
 
 
-def vdj_clonotype_table(sample_data):
+def vdj_clonotype_table(sample_data):  # noqa: ANN001, ANN201
     """Make table.
 
     Args:
@@ -385,11 +395,11 @@ def vdj_clonotype_table(sample_data):
     return result
 
 
-def vdj_clonotype_chart(sample_properties, sample_data):
+def vdj_clonotype_chart(_sample_properties, sample_data):  # noqa: ANN001, ANN201
     """Make chart.
 
     Args:
-        sample_properties (webshim.constants.vdj.VdjSampleProperties): object
+        _sample_properties: object
         sample_data (webshim.data.SampleData): the clonotype summary
 
     Returns:
@@ -441,10 +451,16 @@ def vdj_clonotype_chart(sample_properties, sample_data):
     return result
 
 
-def vdj_summary_tab(web_sum_data, metadata, sample_properties, sample_data: SampleData):
+def vdj_summary_tab(  # noqa: ANN201
+    web_sum_data,  # noqa: ANN001
+    metadata,  # noqa: ANN001
+    sample_properties,  # noqa: ANN001
+    sample_data: SampleData,
+):
     """Make tab.
 
     Args:
+        web_sum_data: WebSummaryData object to populate with the summary tab contents
         metadata: VdjMetricAnnotation object
         sample_properties: VdjSampleProperties
         sample_data: webshim.data.SampleData object
@@ -483,10 +499,11 @@ def vdj_summary_tab(web_sum_data, metadata, sample_properties, sample_data: Samp
     add_data(summary_tab_json, alarm_list, vdj_hero_metrics(metadata, sample_data))
 
 
-def vdj_analysis_tab(web_sum_data, sample_properties, sample_data):
+def vdj_analysis_tab(web_sum_data, sample_properties, sample_data):  # noqa: ANN001, ANN201
     """Make tab.
 
     Args:
+        web_sum_data: WebSummaryData object to populate with the analysis tab contents
         sample_properties: VdjSampleProperties
         sample_data: webshim.data.SampleData object
 
@@ -502,7 +519,7 @@ def vdj_analysis_tab(web_sum_data, sample_properties, sample_data):
     }
 
 
-def vdj_web_summary_json(metadata, sample_properties, sample_data):
+def vdj_web_summary_json(metadata, sample_properties, sample_data):  # noqa: ANN001, ANN201
     """Make json.
 
     Args:
@@ -523,7 +540,7 @@ def vdj_web_summary_json(metadata, sample_properties, sample_data):
     return web_sum_data
 
 
-def build_vdj_web_summary_html(filename, sample_properties, sample_data):
+def build_vdj_web_summary_html(filename, sample_properties, sample_data):  # noqa: ANN001, ANN201
     """Make html.
 
     Args:

@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::errors::DetectChemistryErrors;
 use crate::detect_chemistry::chemistry_filter::{
     ChemistryFilter, UnitsPerLibrary, named_candidates,
@@ -7,11 +5,11 @@ use crate::detect_chemistry::chemistry_filter::{
 use crate::detect_chemistry::length_filter::LengthFilter;
 use anyhow::Result;
 use barcode::BcSegSeq;
-use cr_types::LibraryType;
-use cr_types::chemistry::{BarcodeExtraction, ChemistryDef, ChemistryName};
-use cr_types::reference::feature_reference::{FeatureConfig, FeatureReferenceFile};
-use cr_types::rna_read::get_probe_barcode_range;
-use fastq_set::read_pair::ReadPart;
+use cr_types::{
+    BarcodeExtraction, ChemistryDef, ChemistryName, FeatureConfig, FeatureReferencePath,
+    LibraryType, get_probe_barcode_range,
+};
+use fastq_set::ReadPart;
 use itertools::Itertools;
 use metric::{Histogram, PercentMetric, SimpleHistogram, TxHashSet, set};
 
@@ -20,7 +18,7 @@ pub(crate) const MIN_VALID_PROBE_BCS: usize = 1_000;
 pub(crate) fn validate_no_probe_bc_mixture_in_sfrp(
     detected_chemistry: &ChemistryDef,
     units: &UnitsPerLibrary,
-    feature_ref: Option<&FeatureReferenceFile>,
+    feature_ref: Option<&FeatureReferencePath>,
     feature_config: Option<&FeatureConfig>,
     min_major_probe_bc_frac: f64,
 ) -> Result<()> {

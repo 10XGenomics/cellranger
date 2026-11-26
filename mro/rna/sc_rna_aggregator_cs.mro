@@ -52,6 +52,8 @@ stage BUILD_COMBINED_WEB_SUMMARY(
     out html web_summary,
     out json web_summary_data,
     src py   "stages/aggregator/build_combined_web_summary",
+) using (
+    volatile = strict,
 )
 
 pipeline COUNT_AGGR(

@@ -39,7 +39,7 @@ local subcommand_group(cmd, when) = { subcommands: [cmd], when: when };
     // Cell Ranger TXRNGR error codes
     [
       { exp: 'TXRNGR%d' % code }
-      for code in std.range(10001, 10128)
+      for code in std.range(10001, 10140)
     ] +
     [
       // Martian errors
@@ -5381,7 +5381,126 @@ local subcommand_group(cmd, when) = { subcommands: [cmd], when: when };
           ],
         },
         groups: perf_groups,
-        name: 'utime',
+        name: 'usertime',
+        values: {
+          float: true,
+        },
+      },
+      {
+        file_content: {
+          json_path: [
+            'forks',
+            'fork_stats',
+            'duration',
+          ],
+          path: [
+            '_perf',
+          ],
+        },
+        groups: perf_groups,
+        name: 'duration',
+        values: {
+          float: true,
+        },
+      },
+      {
+        file_content: {
+          json_path: [
+            'forks',
+            'fork_stats',
+            'maxrss',
+          ],
+          path: [
+            '_perf',
+          ],
+        },
+        groups: perf_groups,
+        name: 'maxrss',
+        values: {
+          float: true,
+        },
+      },
+      {
+        file_content: {
+          json_path: [
+            'forks',
+            'fork_stats',
+            'maxrss_requested',
+          ],
+          path: [
+            '_perf',
+          ],
+        },
+        groups: perf_groups,
+        name: 'maxrss_requested',
+        values: {
+          float: true,
+        },
+      },
+      {
+        file_content: {
+          json_path: [
+            'forks',
+            'fork_stats',
+            'num_jobs',
+          ],
+          path: [
+            '_perf',
+          ],
+        },
+        groups: perf_groups,
+        name: 'num_jobs',
+        values: {
+          float: true,
+        },
+      },
+      {
+        file_content: {
+          json_path: [
+            'forks',
+            'fork_stats',
+            'num_threads',
+          ],
+          path: [
+            '_perf',
+          ],
+        },
+        groups: perf_groups,
+        name: 'num_threads',
+        values: {
+          float: true,
+        },
+      },
+      {
+        file_content: {
+          json_path: [
+            'forks',
+            'fork_stats',
+            'systemtime',
+          ],
+          path: [
+            '_perf',
+          ],
+        },
+        groups: perf_groups,
+        name: 'systemtime',
+        values: {
+          float: true,
+        },
+      },
+      {
+        file_content: {
+          json_path: [
+            'forks',
+            'fork_stats',
+            'walltime',
+          ],
+          path: [
+            '_perf',
+          ],
+        },
+        groups: perf_groups,
+        name: 'walltime',
         values: {
           float: true,
         },
@@ -5436,6 +5555,18 @@ local subcommand_group(cmd, when) = { subcommands: [cmd], when: when };
           ],
         },
       },
+    ] +
+    // The resource limits set on the command line, null when not set.
+    [
+      {
+        groups: success_groups + failure_groups,
+        mro_flag: '--' + name,
+        name: name,
+        values: {
+          float: true,
+        },
+      }
+      for name in ['localcores', 'localmem', 'localvmem', 'maxjobs', 'mempercore']
     ],
   named_re_matcher: function(k, insensitive=false) {
     exp: '%s%s$' % [if insensitive then '(?i)^' else '^', k],

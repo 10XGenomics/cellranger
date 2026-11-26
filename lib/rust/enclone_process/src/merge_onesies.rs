@@ -1,5 +1,4 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 // Merge onesies where totally unambiguous.  Possibly inefficient and should optimize.
 

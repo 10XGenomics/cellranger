@@ -1,5 +1,5 @@
 //! Wrapping the Rust handling of the multi config.
-#![deny(missing_docs)]
+
 use cr_types::{BarcodeMultiplexingType, CellLevel, CrMultiGraph, Fingerprint, ReadLevel};
 use martian::MartianFileType;
 use martian_filetypes::FileTypeRead;

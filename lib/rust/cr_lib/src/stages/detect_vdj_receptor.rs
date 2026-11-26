@@ -1,12 +1,11 @@
 //! Martian stage DETECT_VDJ_RECEPTOR
-#![deny(missing_docs)]
 
 use crate::detect_chemistry::chemistry_filter::detect_chemistry_units;
-use anyhow::{Context, Result, anyhow, bail};
-use cr_types::reference::feature_reference::{BeamMode, FeatureConfig, FeatureReferenceFile};
-use cr_types::sample_def::SampleDef;
-use cr_types::{ERROR_CODE_INFO, LibraryType};
-use fastq_set::read_pair::{ReadHeader, ReadPart, WhichRead};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use cr_types::{
+    BeamMode, ERROR_CODE_INFO, FeatureConfig, FeatureReferencePath, LibraryType, SampleDef,
+};
+use fastq_set::{BamReadMetrics, ReadHeader, ReadPart, WhichRead};
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
@@ -28,7 +27,7 @@ const MIN_MARGIN_RECEPTOR_CLASSIFICATION: f64 = 3.0;
 pub struct DetectVdjReceptorStageInputs {
     pub force_receptor: Option<String>,
     pub vdj_reference_path: Option<PathBuf>,
-    pub feature_reference: Option<FeatureReferenceFile>,
+    pub feature_reference: Option<FeatureReferencePath>,
     pub gex_sample_def: Option<Vec<SampleDef>>,
     pub vdj_sample_def: Vec<SampleDef>,
     pub is_multi: bool,
@@ -100,7 +99,7 @@ impl ClassificationStats {
 }
 
 fn check_feature_ref_and_config(
-    feature_ref: Option<&FeatureReferenceFile>,
+    feature_ref: Option<&FeatureReferencePath>,
     vdj_receptor: Option<VdjReceptor>,
     gex_sample_def: Option<Vec<SampleDef>>,
     feature_config: Option<&FeatureConfig>,
@@ -127,18 +126,18 @@ fn check_feature_ref_and_config(
         if let Some(feature_config) = feature_config
             && let Some(specificity_controls) = &feature_config.specificity_controls
         {
-            if beam_mode == Some(BeamMode::BeamAB) && specificity_controls.has_mhc_allele_column {
-                bail!(
-                    "[antigen-specificity] section of multi config CSV contains `mhc_allele` which is \
-                    not supported by BCR Antigen Capture library (automatically detected based on VDJ chain detection)."
-                );
-            }
-            if beam_mode == Some(BeamMode::BeamT) && !specificity_controls.has_mhc_allele_column {
-                bail!(
-                    "[antigen-specificity] section of multi config CSV does not contain `mhc_allele` which is \
-                    required by TCR Antigen Capture library (automatically detected based on VDJ chain detection)."
-                );
-            }
+            ensure!(
+                beam_mode != Some(BeamMode::BeamAB) || !specificity_controls.has_mhc_allele_column,
+                "[antigen-specificity] section of config CSV contains `mhc_allele` which is \
+                 not supported by BCR Antigen Capture library (automatically detected based on \
+                 VDJ chain detection)."
+            );
+            ensure!(
+                beam_mode != Some(BeamMode::BeamT) || specificity_controls.has_mhc_allele_column,
+                "[antigen-specificity] section of config CSV does not contain `mhc_allele` \
+                 which is required by TCR Antigen Capture library (automatically detected based \
+                 on VDJ chain detection)."
+            );
         }
 
         feature_ref
@@ -204,8 +203,9 @@ impl MartianMain for DetectVdjReceptor {
         for unit in &units {
             let mut stats = ClassificationStats::default();
             for fastq in &unit.fastqs {
+                let mut bam_metrics = fastq.is_bam_path().then(BamReadMetrics::default);
                 for read_pair in fastq
-                    .read_iter(ReadHeader::KeepId, None)?
+                    .read_iter(ReadHeader::KeepId, None, None, bam_metrics.as_mut())?
                     .take(MAX_READS_RECEPTOR_CLASSIFICATION)
                 {
                     stats.total_reads += 1;
@@ -259,12 +259,11 @@ impl MartianMain for DetectVdjReceptor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cr_types::reference::feature_reference::SpecificityControls;
-    use cr_types::sample_def::{FastqMode, SampleDefBuilder};
-    use dui_tests::stage_test::StageFailTest;
-    use dui_tests::{DuiTest, stage_fail_dui_test};
+    use cr_types::{FastqMode, SampleDefBuilder, SpecificityControls};
+    use dui_tests::{DuiTest, StageFailTest, stage_fail_dui_test};
     use std::collections::HashMap;
     use strum::IntoEnumIterator;
+    use universal_io::UniversalPath;
 
     #[test]
     fn test_denovo_no_ref() {
@@ -446,7 +445,7 @@ mod tests {
                     "../dui_tests/test_resources/reference/vdj_GRCh38_alts_ensembl-4.0.0".into(),
                 ),
                 feature_reference: Some("test/multi/beam/feature_beam_t.csv".into()),
-                gex_sample_def: Some(vec![SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, PathBuf::new()).library_type(LibraryType::Antigen).build()]),
+                gex_sample_def: Some(vec![SampleDefBuilder::new(FastqMode::BCL_PROCESSOR, UniversalPath::default()).library_type(LibraryType::Antigen).build()]),
                 vdj_sample_def: vec![SampleDefBuilder::new(
                     FastqMode::ILMN_BCL2FASTQ,
                     "../dui_tests/test_resources/cellranger-vdj/vdj_v1_hs_pbmc3_b".into()

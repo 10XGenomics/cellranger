@@ -69,6 +69,7 @@ pipeline _ASSIGN_TAGS(
         multiplexing_method  = MULTIPLEXING_METHOD.multiplexing_method,
         sample_cell_barcodes = DETERMINE_SAMPLE_ASSIGNMENTS.sample_cell_barcodes,
         non_singlet_barcodes = DETERMINE_SAMPLE_ASSIGNMENTS.non_singlet_barcodes,
+        non_contaminant_tags = CALL_TAGS_JIBES.non_contaminant_tags,
         *                    = self,
     ) using (
         disabled = MULTIPLEXING_METHOD.multiplexing_is_not_cmo_or_hashtag,
@@ -96,7 +97,6 @@ pipeline _ASSIGN_TAGS(
             marginal_tag_frequencies:      CALL_TAGS_MARGINAL.marginal_tag_frequencies,
             multiplexing_method:           MULTIPLEXING_METHOD.multiplexing_method,
             non_singlet_barcodes:          DETERMINE_SAMPLE_ASSIGNMENTS.non_singlet_barcodes,
-            output_per_sample_raw_matrix:  MULTIPLEXING_METHOD.output_per_sample_raw_matrix,
             sample_assignment_metrics:     DETERMINE_SAMPLE_ASSIGNMENTS.sample_summaries,
             sample_barcodes:               DETERMINE_SAMPLE_ASSIGNMENTS.sample_barcodes,
             sample_cell_barcodes:          DETERMINE_SAMPLE_ASSIGNMENTS.sample_cell_barcodes,

@@ -11,14 +11,14 @@ from cellranger.barcodes.utils import load_barcode_whitelist
 from cellranger.chemistry import get_whitelist_name_from_chemistry_description
 
 
-class InvalidCellBarcode(Exception):
+class InvalidCellBarcode(Exception):  # noqa: N818
     """Barcode is not from a given whitelist."""
 
 
 class CellBarcodes(list[bytes]):
     """Python equivalent of file produced by Rust code, list of barcodes as bytes."""
 
-    def __init__(self, json_file_name):
+    def __init__(self, json_file_name):  # noqa: ANN001, ANN204
         """Load a JSON file with a list of barcodes.
 
         e.g. like
@@ -46,7 +46,7 @@ class CellBarcodes(list[bytes]):
             for bc in json.load(f):
                 self.append(bc.encode())
 
-    def verify_bcs_match_whitelist(self, chemistry_description: str | None):
+    def verify_bcs_match_whitelist(self, chemistry_description: str | None):  # noqa: ANN201
         """Given a chemistry description (which corresponds to a "description" in the chemistry_defs.json.
 
         try to load the whitelist and verify that everything in this list is on that whitelist.
@@ -65,6 +65,6 @@ class CellBarcodes(list[bytes]):
                 for barcode in self:
                     stripped_bc = barcode.split(b"-")[0]
                     if stripped_bc not in whitelist:
-                        raise InvalidCellBarcode(
+                        raise InvalidCellBarcode(  # noqa: TRY003
                             f"Barcode: {barcode.decode()} is invalid for the chemistry {chemistry_description}"
                         )

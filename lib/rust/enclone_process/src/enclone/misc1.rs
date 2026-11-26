@@ -1,5 +1,4 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 // Miscellaneous functions.
 
@@ -56,11 +55,11 @@ impl BarcodeFilter<BarcodeContigs> for CrossFilter<'_> {
             .sorted()
             .dedup()
             .collect();
-        let to_origin = self
+        let to_origin: Vec<_> = self
             .origin_info
             .iter()
             .map(|ds| bin_position(&origins, &(&ds.donor_id, &ds.origin_id)) as usize)
-            .collect::<Vec<_>>();
+            .collect();
 
         // For each dataset index, and each origin, compute the total number of productive pairs.
 

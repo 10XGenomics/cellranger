@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
 
@@ -33,7 +31,7 @@ class FeatureDef:
     """A more sophisticated object for FeatureDef that allows defaults."""
 
     index: int
-    id: bytes  # pylint: disable=invalid-name
+    id: bytes
     name: str | None
     feature_type: str
     tags: dict[str, str]
@@ -65,14 +63,14 @@ UNKNOWN_GENOME_SENTINEL = "Unknown"
 HASHTAG_TAG = "hashtag"
 
 
-class FeatureDefException(Exception):
+class FeatureDefException(Exception):  # noqa: N818
     """Exception type for trying to create a `FeatureReference` with non-distinct IDs."""
 
-    def __init__(self, msg):
+    def __init__(self, msg):  # noqa: ANN001, ANN204
         super().__init__(msg)
         self.msg = msg
 
-    def __str__(self):
+    def __str__(self):  # noqa: ANN204
         return self.msg
 
 
@@ -84,7 +82,7 @@ class TargetFeatureSets:
     """
 
     def __init__(
-        self, target_features: None | TargetFeatureSets | dict[str, Iterable[int]]
+        self, target_features: TargetFeatureSets | dict[str, Iterable[int]] | None
     ) -> None:
         self.target_feature_sets: dict[str, set[int]] = {}
         if target_features is not None:
@@ -93,12 +91,12 @@ class TargetFeatureSets:
                 _set = set(_set)
                 self.target_feature_sets[name] = _set
 
-    def __eq__(self, other):
+    def __eq__(self, other):  # noqa: ANN001, ANN204
         if not isinstance(other, TargetFeatureSets):
             return False
         return self.target_feature_sets == other.target_feature_sets
 
-    def __hash__(self):
+    def __hash__(self):  # noqa: ANN204
         return hash(self.target_feature_sets)
 
     @property
@@ -165,11 +163,11 @@ class TargetFeatureSets:
 class FeatureReference:  # pylint: disable=too-many-public-methods
     """Store a list of features (genes, antibodies, etc)."""
 
-    def __init__(
+    def __init__(  # noqa: ANN204
         self,
         feature_defs: list[FeatureDef],
         all_tag_keys: list[str],
-        target_features: None | TargetFeatureSets | dict[str, Iterable[int]] = None,
+        target_features: TargetFeatureSets | dict[str, Iterable[int]] | None = None,
     ):
         """Create a FeatureReference.
 
@@ -194,7 +192,7 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
             if fdef.id in id_map:
                 this_fd_str = f"ID: {fdef.id}; name: {fdef.name}; type: {fdef.feature_type}"
                 seen_fd_str = f"ID: {id_map[fdef.id].id}; name: {id_map[fdef.id].name}; type: {id_map[fdef.id].feature_type}"
-                raise FeatureDefException(
+                raise FeatureDefException(  # noqa: TRY003
                     "Found two feature definitions with the same ID: "
                     f"({this_fd_str}) and ({seen_fd_str}). All feature IDs must be distinct."
                 )
@@ -213,7 +211,7 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
                 total += 1
         return total
 
-    def __eq__(self, other):
+    def __eq__(self, other):  # noqa: ANN001, ANN204
         return (
             self.feature_defs == other.feature_defs
             and self.all_tag_keys == other.all_tag_keys
@@ -221,12 +219,12 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
             and self.target_features == other.target_features
         )
 
-    def __hash__(self):
+    def __hash__(self):  # noqa: ANN204
         if self.target_features is None:
             return hash((self.feature_defs, self.all_tag_keys))
         return hash((self.feature_defs, self.all_tag_keys, self.target_features))
 
-    def __ne__(self, other):
+    def __ne__(self, other):  # noqa: ANN001, ANN204
         return not self == other
 
     def get_feature_ids_excluding_deprecated_probes(self) -> list[bytes]:
@@ -264,17 +262,16 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
         The conent extracted in this function is what we expect to match between
         inputs to aggr.
         """
-        lst = []
-        for f in self.select_features_by_type(ANTIGEN_LIBRARY_TYPE).feature_defs:
-            lst.append(
-                (
-                    f.index,
-                    f.id,
-                    f.name,
-                    f.tags.get(MHC_ALLELE, None),
-                    f.tags.get(TARGETING_ANTIGEN, None),
-                )
+        lst = [
+            (
+                f.index,
+                f.id,
+                f.name,
+                f.tags.get(MHC_ALLELE, None),
+                f.tags.get(TARGETING_ANTIGEN, None),
             )
+            for f in self.select_features_by_type(ANTIGEN_LIBRARY_TYPE).feature_defs
+        ]
 
         return frozenset(lst)
 
@@ -288,8 +285,8 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
         antigen_content_1 = self.get_antigen_capture_content()
         antigen_content_2 = other.get_antigen_capture_content()
         if len(antigen_content_1.difference(antigen_content_2)) != 0:
-            sorted_antigen_content_1 = sorted(list(antigen_content_1), key=lambda x: x[0])
-            sorted_antigen_content_2 = sorted(list(antigen_content_2), key=lambda x: x[0])
+            sorted_antigen_content_1 = sorted(antigen_content_1, key=lambda x: x[0])
+            sorted_antigen_content_2 = sorted(antigen_content_2, key=lambda x: x[0])
             # number of antigen capture features should match, checked in equals_ignore_target_set
             assert len(sorted_antigen_content_1) == len(sorted_antigen_content_2)
             for i, _ in enumerate(sorted_antigen_content_1):
@@ -303,7 +300,7 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
                         False,
                         "TXRNGR10015: The datasets you are trying to aggregate have incompatible "
                         "MHC alleles for the same control feature id. Please re-run the original "
-                        "multi pipelines with uniform [antigen-specificity] sections.",
+                        "pipelines with uniform [antigen-specificity] sections.",
                     )
         return True, None
 
@@ -345,7 +342,7 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
         )
         return compatible_target_sets
 
-    def add_tags(
+    def add_tags(  # noqa: ANN201
         self,
         new_tags: list[str],
         new_labels: Collection[Collection[str]] | None = None,
@@ -366,14 +363,14 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
         assert len(new_tags) > 0
         for tag in new_tags:
             if tag in self.all_tag_keys:
-                raise ValueError("tag {} is already present in feature_ref")
+                raise ValueError("tag {} is already present in feature_ref")  # noqa: TRY003
 
         if new_labels is None:
             for tag in new_tags:
                 self.add_tag(tag, {})
         else:
             if len(self.feature_defs) != len(new_labels):
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     "number of labels does not match number of features in feature_ref"
                 )
             for labels in new_labels:
@@ -381,11 +378,11 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
             for ind, tag in enumerate(new_tags):
                 label_list = (x[ind] for x in new_labels)
                 feature_id_to_label_dict = {
-                    f.id: label for (f, label) in zip(self.feature_defs, label_list)
+                    f.id: label for (f, label) in zip(self.feature_defs, label_list, strict=False)
                 }
                 self.add_tag(tag, feature_id_to_label_dict)
 
-    def update_tag(
+    def update_tag(  # noqa: ANN201
         self,
         tag_to_update: str,
         feature_id_to_label_dict: dict[bytes, str],
@@ -415,7 +412,7 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
             if f_def.id in feature_id_to_label_dict:
                 f_def.tags[tag_to_update] = feature_id_to_label_dict.get(f_def.id, "")
 
-    def add_tag(
+    def add_tag(  # noqa: ANN201
         self,
         tag_to_add: str,
         feature_id_to_label_dict: dict[bytes, str],
@@ -491,7 +488,7 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
     def has_unknown_genomes(self) -> bool:
         return "" in (genomes := self.get_genomes()) or UNKNOWN_GENOME_SENTINEL in genomes
 
-    def set_genome(self, genome: str):
+    def set_genome(self, genome: str):  # noqa: ANN201
         """Set genome of all feature defs."""
         for ftr in self.feature_defs:
             ftr.tags[GENOME_FEATURE_TAG] = genome
@@ -503,7 +500,7 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
     def has_target_features(self) -> bool:
         return self.target_features is not None
 
-    def count_target_feature_indices(self):
+    def count_target_feature_indices(self):  # noqa: ANN201
         """Returns the number of feature indices.
 
         If there are no target features, returns zero.
@@ -575,10 +572,7 @@ class FeatureReference:  # pylint: disable=too-many-public-methods
         Returns:
             True | False
         """
-        for feat in reversed(self.feature_defs):
-            if feat.feature_type == feature_type:
-                return True
-        return False
+        return any(feat.feature_type == feature_type for feat in reversed(self.feature_defs))
 
     def get_feature_names(self) -> list[str]:
         """Get a list of feature names.

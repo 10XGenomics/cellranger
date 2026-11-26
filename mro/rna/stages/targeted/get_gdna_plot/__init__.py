@@ -1,10 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
 
 """Gets the sufficient statistics from rust stage and generate plotly plot."""
-
 
 import json
 
@@ -24,7 +21,7 @@ stage GET_GDNA_PLOT(
 """
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     with open(args.gdna_plot_sufficient_stats) as f:
         data_in = json.load(f)
     data_in["unspliced_counts"] = np.array(data_in["unspliced_counts"])

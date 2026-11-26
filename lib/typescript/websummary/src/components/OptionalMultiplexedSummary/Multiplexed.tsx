@@ -126,6 +126,7 @@ interface VdjTableConfigs {
   libraryQuality: MetricTableConfig;
   sequencing: MetricTableConfig;
   perOcmBarcode: MetricTableConfig;
+  perProbeBarcode: MetricTableConfig;
   perHashtag: MetricTableConfig;
 }
 
@@ -186,6 +187,14 @@ const VDJ = (
         />
       )}
 
+      {experimentalDesign.multiplexing_method == "RTL" && (
+        <Metrics
+          config={vdjConfig.perProbeBarcode}
+          experimentalDesign={experimentalDesign}
+          metrics={libraryMetrics}
+        />
+      )}
+
       {experimentalDesign.multiplexing_method == "Hashtag" && (
         <Metrics
           config={vdjConfig.perHashtag}
@@ -213,13 +222,6 @@ const AB = ({ content, metrics, experimentalDesign }: TabContentsProps) => {
   );
   return (
     <>
-      {content?.feature_histogram && (
-        <TitledPlot
-          dataTest={getDataTest("feature_histogram")}
-          {...content.feature_histogram}
-        />
-      )}
-
       <Metrics
         config={config.AB.hero}
         experimentalDesign={experimentalDesign}
@@ -244,6 +246,13 @@ const AB = ({ content, metrics, experimentalDesign }: TabContentsProps) => {
         experimentalDesign={experimentalDesign}
         metrics={libraryMetrics}
       />
+
+      {content?.feature_histogram && (
+        <TitledPlot
+          dataTest={getDataTest("feature_histogram")}
+          {...content.feature_histogram}
+        />
+      )}
 
       {experimentalDesign.multiplexing_method == "RTL" && (
         <Metrics

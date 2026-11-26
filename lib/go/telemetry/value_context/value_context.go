@@ -6,6 +6,7 @@ package value_context
 
 import (
 	"flag"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ type CollectFlags struct {
 	walltime float64
 	exitCode int
 	Verbose  bool
+	stdin    bool
 }
 
 func ParseFlags(args []string) CollectFlags {
@@ -35,6 +37,8 @@ func ParseFlags(args []string) CollectFlags {
 		"Exit code from mrp.")
 	flagset.BoolVar(&f.Verbose, "verbose", false,
 		"Log error messages")
+	flagset.BoolVar(&f.stdin, "stdin", false,
+		"Standard input carries a document for `stdin` file_content sources")
 	if err := flagset.Parse(args); err != nil {
 		panic(err)
 	}
@@ -50,6 +54,7 @@ type valueContext struct {
 	runtime     time.Duration
 	success     bool
 	mrpRan      bool
+	stdin       func() []byte
 }
 
 func (f CollectFlags) MakeValueContext(
@@ -86,7 +91,28 @@ func (f CollectFlags) MakeValueContext(
 	vc.success = f.exitCode == 0
 	vc.mrpRan = f.exitCode >= 0
 	vc.eventCounts = sync.OnceValue(eventCounts)
+	if f.stdin {
+		// Read lazily, so that the caller closing stdin late cannot delay
+		// collection unless a metric actually uses it.
+		vc.stdin = sync.OnceValue(readStdin)
+	}
 	return vc, nil
+}
+
+// The largest document accepted on stdin.
+const maxStdinBytes = 16 << 20
+
+func readStdin() []byte {
+	b, _ := io.ReadAll(io.LimitReader(os.Stdin, maxStdinBytes))
+	return b
+}
+
+// Stdin implements collector.ValueContext.
+func (v *valueContext) Stdin() []byte {
+	if v.stdin == nil {
+		return nil
+	}
+	return v.stdin()
 }
 
 // CommandLine implements collector.ValueContext.

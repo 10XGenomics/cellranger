@@ -1,7 +1,7 @@
-#![expect(missing_docs)]
 use clap::Parser;
 use clap::builder::NonEmptyStringValueParser;
 
+/// Martian parameters
 #[derive(Parser, Debug, Clone)]
 pub struct MrpArgs {
     /// Job manager to use. Valid options: local (default), sge,
@@ -90,17 +90,17 @@ impl MrpArgs {
     /// Convert this struct into a vector of command line arguments.
     pub(super) fn get_args(&self) -> Vec<String> {
         [
-            optional_arg(&self.jobmode, "jobmode"),
-            optional_arg(&self.jobinterval, "jobinterval"),
-            optional_arg(&self.localcores, "localcores"),
-            optional_arg(&self.localmem, "localmem"),
-            optional_arg(&self.localvmem, "localvmem"),
-            optional_arg(&self.maxjobs, "maxjobs"),
-            optional_arg(&self.mempercore, "mempercore"),
-            optional_arg(&self.overrides, "overrides"),
-            optional_arg(&self.uiport, "uiport"),
-            optional_arg(&self.vdrmode, "vdrmode"),
-            optional_arg(&self.output_dir, "psdir"),
+            optional_arg(self.jobmode.as_ref(), "jobmode"),
+            optional_arg(self.jobinterval.as_ref(), "jobinterval"),
+            optional_arg(self.localcores.as_ref(), "localcores"),
+            optional_arg(self.localmem.as_ref(), "localmem"),
+            optional_arg(self.localvmem.as_ref(), "localvmem"),
+            optional_arg(self.maxjobs.as_ref(), "maxjobs"),
+            optional_arg(self.mempercore.as_ref(), "mempercore"),
+            optional_arg(self.overrides.as_ref(), "overrides"),
+            optional_arg(self.uiport.as_ref(), "uiport"),
+            optional_arg(self.vdrmode.as_ref(), "vdrmode"),
+            optional_arg(self.output_dir.as_ref(), "psdir"),
             self.disable_ui.then_some("--disable-ui".to_string()),
             self.noexit.then_some("--noexit".to_string()),
             self.nopreflight.then_some("--nopreflight".to_string()),
@@ -111,6 +111,6 @@ impl MrpArgs {
     }
 }
 
-fn optional_arg<T: std::fmt::Display>(arg: &Option<T>, param_name: &str) -> Option<String> {
+fn optional_arg<T: std::fmt::Display>(arg: Option<&T>, param_name: &str) -> Option<String> {
     arg.as_ref().map(|x| format!("--{param_name}={x}"))
 }

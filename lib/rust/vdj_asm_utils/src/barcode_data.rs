@@ -1,93 +1,106 @@
 //! This captures and analyzes data about barcodes.
-#![expect(missing_docs)]
 
 use crate::constants::{CHAIN_TYPES, CHAIN_TYPESX, PRIMER_EXT_LEN};
 use crate::reverse_complement;
 use io_utils::{fwrite, fwriteln};
-use itertools::Itertools;
-use metric::{Histogram, JsonReporter, PercentMetric, SimpleHistogram, TxHashMap};
+use itertools::{Itertools, chain};
+use metric::{JsonReporter, PercentMetric, TxHashMap, TxHasher};
 use ordered_float::NotNan;
 use serde::{Deserialize, Serialize};
 use std::cmp::max;
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 use vector_utils::{contains_at, unique_sort};
 
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 // BARCODE DATA STRUCTURES
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
+/// Per-barcode data collected while assembling a barcode's reads into contigs
 #[derive(PartialEq, PartialOrd, Clone, Serialize, Deserialize)]
 pub struct BarcodeData {
-    // the barcode
+    /// The barcode
     pub barcode: String,
 
-    // number of reads in the barcode
+    /// Number of reads in the barcode
     pub nreads: i32,
-    // Number of subsampled reads used for assembly in barcode
-    // if nreads < vdj_max_reads_per_barcode, nreads = nreads_used_for_assembly
+    /// Number of subsampled reads used for assembly in barcode.
+    /// If nreads < vdj_max_reads_per_barcode, nreads = nreads_used_for_assembly
     pub nreads_used_for_assembly: i32,
 
-    // number of reads hitting TRAV, TRBV, TRGV, and TRDV
+    /// Number of reads hitting TRAV
     pub trav_reads: i32,
+    /// Number of reads hitting TRBV
     pub trbv_reads: i32,
+    /// Number of reads hitting TRGV
     pub trgv_reads: i32,
+    /// Number of reads hitting TRDV
     pub trdv_reads: i32,
 
-    // number of reads hitting TRAV..TRAJ, TRBV..TRBJ, TRGV..TRGJ, and TRDV..TRDJ
+    /// Number of reads hitting TRAV..TRAJ
     pub travj_reads: i32,
+    /// Number of reads hitting TRBV..TRBJ
     pub trbvj_reads: i32,
+    /// Number of reads hitting TRGV..TRGJ
     pub trgvj_reads: i32,
+    /// Number of reads hitting TRDV..TRDJ
     pub trdvj_reads: i32,
 
-    // total number of umis
+    /// Total number of UMIs
     pub total_ucounts: usize,
 
-    // sorted list of counts, one per umi, showing the number of read pairs
-    // assigned to the umi, and excluding umis having only one read pair
+    /// Sorted list of counts, one per UMI, showing the number of read pairs
+    /// assigned to the UMI, and excluding UMIs having only one read pair
     pub ucounts: Vec<i32>,
 
-    // surviving nonsolo ucounts, and their ids
+    /// Surviving nonsolo ucounts
     pub xucounts: Vec<i32>,
+    /// The IDs of the surviving nonsolo UMIs in `xucounts`
     pub xuids: Vec<i32>,
 
-    // one entry (npairs,chain-type,umi) for each umi
+    /// One entry (npairs, chain-type, umi) for each UMI
     pub umi_info: Vec<(i32, i8, String)>,
 
-    // number of reads whose umi was error corrected
+    /// Number of reads whose UMI was error corrected
     pub nreads_umi_corrected: i32,
 
-    // chain type of a sample of reads:
-    // 15 entries, giving counts for
-    // fw.IGH, fw.IGK, fw.IGL, fw.TRA, fw.TRB, fw.TRD, fw.TRG,
-    // rc.IGH, rc.IGK, rc.IGL, rc.TRA, rc.TRB, rc.TRD, rc.TRG, None.
-    // For a sample of reads, each is assigned to one of these categories,
-    // and the total in each category is given here.  Because the orientation
-    // of reads is normalized upstream of this, ideal behavior is for all to be fw.
+    /// Chain type of a sample of reads:
+    /// 15 entries, giving counts for
+    /// fw.IGH, fw.IGK, fw.IGL, fw.TRA, fw.TRB, fw.TRD, fw.TRG,
+    /// rc.IGH, rc.IGK, rc.IGL, rc.TRA, rc.TRB, rc.TRD, rc.TRG, None.
+    /// For a sample of reads, each is assigned to one of these categories,
+    /// and the total in each category is given here.  Because the orientation
+    /// of reads is normalized upstream of this, ideal behavior is for all to be fw.
     pub chain_sample: Vec<i32>,
 
-    // number of contigs
+    /// Number of contigs assembled for the barcode, before chimeric contig filtering
     pub ncontigs: i32,
 
-    // indices of reference segments appearing in good contigs
+    /// Indices of reference segments appearing in good contigs
     pub good_refseqs: Vec<i32>,
 
-    // stats for tracking primer counts in reads
+    /// Stats for tracking primer counts in reads: number of reads sampled
     pub primer_sample_count: u16,
-    pub inner_hit: Vec<u16>, // one entry for each inner primer
+    /// One entry for each inner primer: number of reads hit
+    pub inner_hit: Vec<u16>,
+    /// One entry for each inner primer: number of reads hit in good contigs
     pub inner_hit_good: Vec<u16>,
-    pub outer_hit: Vec<u16>, // one entry for each outer primer
+    /// One entry for each outer primer: number of reads hit
+    pub outer_hit: Vec<u16>,
+    /// One entry for each outer primer: number of reads hit in good contigs
     pub outer_hit_good: Vec<u16>,
 
-    // stats for tracking primer counts in good contigs
+    /// Stats for tracking primer counts in good contigs: one entry for each inner primer
     pub inner_hit_good_contigs: Vec<u16>,
+    /// Stats for tracking primer counts in good contigs: one entry for each outer primer
     pub outer_hit_good_contigs: Vec<u16>,
-    // Fraction of reads in barcode used for assembly
+    /// Fraction of reads in barcode used for assembly
     pub frac: f64,
 }
 
 impl BarcodeData {
+    /// Create a new, empty `BarcodeData`
     pub fn new() -> BarcodeData {
         BarcodeData {
             barcode: String::new(),
@@ -134,68 +147,73 @@ impl Default for BarcodeData {
     }
 }
 
+/// Junction data for a good contig, used to detect non-dominant/shadow junctions
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Serialize, Deserialize, Debug)]
 pub struct ContigJunctionData {
-    // compressed 80 bp of junction sequence, stopping at the end of the J segment
+    /// Compressed 80 bp of junction sequence, stopping at the end of the J segment
     pub jxn_seq: [u8; 20],
 
-    // umi support for junction (capped at 65535)
+    /// UMI support for junction (capped at 65535)
     pub umis: u16,
 
-    // high confidence barcode?
+    /// High confidence barcode?
     pub high_confidence: bool,
 
-    // igh contig?
+    /// IGH contig?
     pub is_igh: bool,
 }
 
+/// Chimera-detection data for a contig
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Serialize, Deserialize, Debug)]
 pub struct ContigChimeraData {
-    // cdr3_nt, assuming one was found
+    /// The nucleotide CDR3 sequence, assuming one was found
     pub cdr3: Vec<u8>,
 
-    // v segment id, assuming only one
+    /// The V segment id, assuming only one
     pub v_ref_id: usize,
 
-    // num umis assigned to this contig
+    /// Number of UMIs assigned to this contig
     pub umi_count: usize,
 
-    // is this a productive contig
+    /// Is this a productive contig in a cell barcode?
     pub is_cell_and_productive: bool,
 
-    // the barcode
+    /// The barcode
     pub barcode: String,
 }
 
 impl ContigChimeraData {
+    /// Update `is_cell_and_productive` to also require that the barcode is a cell
     pub fn update_productive(mut self, is_cell: bool) -> Self {
         self.is_cell_and_productive = self.is_cell_and_productive && is_cell;
         self
     }
 }
 
+/// A brief summary of a barcode's assembly data, used to call cells
 #[derive(PartialEq, PartialOrd, Clone, Serialize, Deserialize, Debug)]
 pub struct BarcodeDataBrief {
-    // the barcode
+    /// The barcode
     pub barcode: String,
 
-    // number of read pairs
+    /// Number of read pairs
     pub read_pairs: u64,
 
-    // total number of umis
+    /// Total number of UMIs
     pub total_ucounts: usize,
 
-    // surviving nonsolo ucounts,
+    /// Surviving nonsolo ucounts
     pub xucounts: Vec<i32>,
 
-    // number of contigs
+    /// Number of contigs assembled for the barcode, before chimeric contig filtering
     pub ncontigs: usize,
 
-    // Fraction of reads in barcode used for assembly
+    /// Fraction of reads in barcode used for assembly
     pub frac_reads_used: f64,
 }
 
 impl BarcodeDataBrief {
+    /// Create a new, empty `BarcodeDataBrief`
     pub fn new() -> BarcodeDataBrief {
         BarcodeDataBrief {
             barcode: String::new(),
@@ -227,34 +245,50 @@ impl From<BarcodeData> for BarcodeDataBrief {
     }
 }
 
-// The number of read pairs and Vdj chain-assignment of a single UMI
+/// The number of read pairs and VDJ chain-assignment of a single UMI
 #[derive(Debug, Serialize, Deserialize, Hash, PartialEq, Clone, PartialOrd, Ord, Eq)]
 pub struct VdjUmi {
     chain_type: String,
     npairs: usize,
 }
 
+/// Assembly data summed over a list of barcodes
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct BarcodeDataSum {
-    pub nreads: i64,                       // number of reads
-    pub nreads_used_for_assembly: i64,     // number of reads used for assembly
-    pub nreads_umi_corrected: i64,         // number of reads whose umi was corrected
-    pub ncontigs: i64,                     // number of contigs
-    pub xucount_sum: i64,                  // sum over xucounts
-    pub chain_sample: Vec<i64>,            // chain sample
-    pub adj_chain_sample: Vec<f64>, // adjusted chain_sample (summation done after scaling up based on frac)
-    pub umi_dist: SimpleHistogram<VdjUmi>, // (chain-type,npairs,multiplicity)
-    pub cs_good: SimpleHistogram<String>, // for each constant region, count in good
-    // contigs
+    /// Number of reads
+    pub nreads: i64,
+    /// Number of reads used for assembly
+    pub nreads_used_for_assembly: i64,
+    /// Number of reads whose UMI was corrected
+    pub nreads_umi_corrected: i64,
+    /// Number of contigs
+    pub ncontigs: i64,
+    /// Sum over xucounts
+    pub xucount_sum: i64,
+    /// Chain sample, summed over barcodes
+    pub chain_sample: Vec<i64>,
+    /// Adjusted chain_sample (summation done after scaling up based on frac)
+    pub adj_chain_sample: Vec<f64>,
+    /// Distribution of (chain-type, npairs, multiplicity) over UMIs
+    pub umi_dist: TxHashMap<VdjUmi, usize>,
+    /// For each constant region, count in good contigs
+    pub cs_good: TxHashMap<String, usize>,
+    /// One entry for each inner primer: total (subsample-corrected) reads hit
     pub inner_hit_total: Vec<NotNan<f64>>,
+    /// One entry for each inner primer: total (subsample-corrected) reads hit in good contigs
     pub inner_hit_good_total: Vec<NotNan<f64>>,
+    /// One entry for each outer primer: total (subsample-corrected) reads hit
     pub outer_hit_total: Vec<NotNan<f64>>,
+    /// One entry for each outer primer: total (subsample-corrected) reads hit in good contigs
     pub outer_hit_good_total: Vec<NotNan<f64>>,
+    /// One entry for each inner primer: total good contigs containing it
     pub inner_hit_good_contigs_total: Vec<usize>,
+    /// One entry for each outer primer: total good contigs containing it
     pub outer_hit_good_contigs_total: Vec<usize>,
 }
 
 impl BarcodeDataSum {
+    /// Create a new, empty `BarcodeDataSum`
     pub fn new() -> BarcodeDataSum {
         BarcodeDataSum {
             nreads: 0_i64,
@@ -264,8 +298,8 @@ impl BarcodeDataSum {
             xucount_sum: 0_i64,
             chain_sample: vec![0_i64; 15],
             adj_chain_sample: vec![0_f64; 15],
-            umi_dist: SimpleHistogram::<VdjUmi>::default(),
-            cs_good: SimpleHistogram::<String>::default(),
+            umi_dist: TxHashMap::default(),
+            cs_good: TxHashMap::default(),
             inner_hit_total: Vec::<NotNan<f64>>::new(),
             inner_hit_good_total: Vec::<NotNan<f64>>::new(),
             outer_hit_total: Vec::<NotNan<f64>>::new(),
@@ -274,6 +308,8 @@ impl BarcodeDataSum {
             outer_hit_good_contigs_total: Vec::<usize>::new(),
         }
     }
+
+    /// Sum the assembly data for a list of barcodes
     pub fn sum(barcode_data_list: &[BarcodeData], refdata: &RefData) -> BarcodeDataSum {
         BarcodeDataSum {
             nreads: barcode_data_list
@@ -317,21 +353,21 @@ impl BarcodeDataSum {
                 }
                 s
             },
-            umi_dist: {
-                let mut hist = SimpleHistogram::<VdjUmi>::default();
-                for bc_data in barcode_data_list {
-                    for (npairs, chain_type, _) in &bc_data.umi_info {
-                        hist.observe(&VdjUmi {
-                            chain_type: CHAIN_TYPES[*chain_type as usize].to_owned(),
-                            npairs: npairs.to_owned() as usize,
-                        });
-                    }
-                }
-
-                hist
-            },
-            cs_good: SimpleHistogram::<String>::from_iter_owned(barcode_data_list.iter().flat_map(
-                |bc_data| {
+            umi_dist: barcode_data_list
+                .iter()
+                .flat_map(|bc_data| {
+                    bc_data
+                        .umi_info
+                        .iter()
+                        .map(|&(npairs, chain_type, _)| VdjUmi {
+                            chain_type: CHAIN_TYPES[chain_type as usize].to_owned(),
+                            npairs: npairs as usize,
+                        })
+                })
+                .counts_with_hasher(TxHasher),
+            cs_good: barcode_data_list
+                .iter()
+                .flat_map(|bc_data| {
                     bc_data
                         .good_refseqs
                         .iter()
@@ -339,8 +375,8 @@ impl BarcodeDataSum {
                         .filter(|&&refseq_idx| refdata.cs.contains(&(refseq_idx as usize)))
                         // map refdata index to name
                         .map(|&refseq_idx| refdata.name[refseq_idx as usize].clone())
-                },
-            )),
+                })
+                .counts_with_hasher(TxHasher),
             inner_hit_total: {
                 // in single-end case, remember to divide by two later, and below
                 if barcode_data_list.is_empty() {
@@ -441,7 +477,8 @@ impl Default for BarcodeDataSum {
 // COMPUTE METRICS YIELDING JSON STRING
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
-#[allow(clippy::too_many_arguments)]
+/// Compute VDJ assembly metrics from summed barcode data, writing a primer analysis report to
+/// `report`
 pub fn metrics_json(
     x: &BarcodeDataSum,
     single_end: bool,
@@ -470,12 +507,12 @@ pub fn metrics_json(
     for name in refdata
         .cs
         .iter()
-        .map(|&const_seg_idx| refdata.name[const_seg_idx].clone())
+        .map(|&const_seg_idx| &refdata.name[const_seg_idx])
         .unique()
     {
         json.insert(
-            format!("productive_contigs_with_{}", &name),
-            x.cs_good.get(&name),
+            format!("productive_contigs_with_{name}"),
+            *x.cs_good.get(name).unwrap_or(&0),
         );
     }
 
@@ -493,34 +530,36 @@ pub fn metrics_json(
     // the distribution in order by numerical count, as opposed to ordering
     // alphabetically, which is how it was done before.
 
-    let mut chains = CHAIN_TYPES.to_vec();
-    chains.push("multi");
-    let mut umi_dist = x.umi_dist.clone();
-    for (vdj_umi, value) in &x.umi_dist {
-        if &vdj_umi.chain_type != "None" {
-            umi_dist.observe_by_owned(
-                VdjUmi {
-                    chain_type: "multi".to_owned(),
+    // Add the "multi" chain type to the UMI frequency table.
+    let umi_dist = x
+        .umi_dist
+        .iter()
+        .fold(x.umi_dist.clone(), |mut acc, (vdj_umi, &count)| {
+            if vdj_umi.chain_type != "None" {
+                *acc.entry(VdjUmi {
+                    chain_type: "multi".to_string(),
                     npairs: vdj_umi.npairs,
-                },
-                value.count(),
-            );
-        }
-    }
-    for chain in chains {
-        if chain == "None" {
-            continue;
-        }
-
-        let metric_key = format!("{chain}_vdj_recombinome_readpairs_per_umi_distribution");
-        let mut metric_val = TxHashMap::<usize, usize>::default();
-        for (vdj_umi, value) in &umi_dist {
-            if vdj_umi.chain_type == chain {
-                metric_val.insert(vdj_umi.npairs, value.count().try_into().unwrap());
+                })
+                .or_insert(0) += count;
             }
-        }
-        json.insert(metric_key, serde_json::to_value(metric_val).unwrap());
-    }
+            acc
+        });
+
+    json.extend(
+        chain(CHAIN_TYPES, ["multi"])
+            .filter(|&chain| chain != "None")
+            .map(|chain_type| {
+                let metric_val: TxHashMap<usize, usize> = umi_dist
+                    .iter()
+                    .filter(|(vdj_umi, _)| vdj_umi.chain_type == chain_type)
+                    .map(|(vdj_umi, &count)| (vdj_umi.npairs, count))
+                    .collect();
+                (
+                    format!("{chain_type}_vdj_recombinome_readpairs_per_umi_distribution"),
+                    serde_json::to_value(metric_val).unwrap(),
+                )
+            }),
+    );
 
     // Generate {IGH,IGK,IGL,TRA,TRB,TRD,TRG,multi}
     // _vdj_recombinome_antisense_reads_frac metrics.

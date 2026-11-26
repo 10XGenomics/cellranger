@@ -1,8 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2026 10x Genomics, Inc. All rights reserved.
 #
 """Compute segmentation plots for Visium HD data."""
+
 import json
 import os
 
@@ -16,9 +15,9 @@ stage VALIDATE_SEGMENTATION_DIRECTORY(
 """
 
 
-def main(
-    args,
-    outs,
+def main(  # noqa: ANN201
+    args,  # noqa: ANN001
+    outs,  # noqa: ANN001
 ):
     if args.segmented_outputs is None:
         outs.disable_segmentation_spatial_plot = True

@@ -1,5 +1,4 @@
-//! FilterExactClonotypes stage code
-#![expect(missing_docs)]
+//! Martian stage FILTER_EXACT_CLONOTYPES
 
 use anyhow::Result;
 use martian::prelude::*;
@@ -8,14 +7,15 @@ use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::{LazyFileTypeIO, LazyWrite};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use vdj_ann::annotate::ContigAnnotation;
-use vdj_asm_utils::exact_clonotyping::ExactClonotype;
-use vdj_filter_barcodes::filter_clonotype_level::{
-    build_wlcontaminfo_per_exact_clonotype, whitelist_contamination_filter,
+use vdj_ann::ContigAnnotation;
+use vdj_asm_utils::ExactClonotype;
+use vdj_filter_barcodes::{
+    VdjFilterLogFormat, build_wlcontaminfo_per_exact_clonotype, extend_filter_log,
+    whitelist_contamination_filter,
 };
-use vdj_filter_barcodes::filter_log::{VdjFilterLogFormat, extend_filter_log};
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+#[expect(missing_docs)]
 pub struct FilterExactClonotypesStageInputs {
     pub exact_clonotypes: JsonFile<Vec<ExactClonotype>>,
     pub contig_annotations: JsonFile<Vec<ContigAnnotation>>,
@@ -29,9 +29,10 @@ pub struct FilterExactClonotypesStageOutputs {
     pub filter_diagnostics: VdjFilterLogFormat,
 }
 
+/// Martian stage FILTER_EXACT_CLONOTYPES
 pub struct FilterExactClonotypes;
 
-#[make_mro(mem_gb = 4)]
+#[make_mro(mem_gb = 3, volatile = strict)]
 impl MartianMain for FilterExactClonotypes {
     type StageInputs = FilterExactClonotypesStageInputs;
     type StageOutputs = FilterExactClonotypesStageOutputs;

@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
+"""Stage SUMMARIZE_REANALYSIS: merge re-run secondary analysis results back into the analysis.h5."""
 
 from __future__ import annotations
 
@@ -41,7 +40,7 @@ stage SUMMARIZE_REANALYSIS(
 SUMMARIZE_REANALYSIS_MIN_MEM_GB = 3.0
 
 
-def split(args):
+def split(args):  # noqa: ANN001, ANN201
     if args.analysis:
         # Estimate memory usage from the matrix stored in the analysis h5
         h5_path = analysis_io.h5_path(args.analysis)
@@ -64,7 +63,7 @@ def split(args):
     return {"chunks": chunks, "join": {"__mem_gb": join_mem_gb}}
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     genomes = cr_matrix.CountMatrix.get_genomes_from_h5(args.filtered_matrices)
     chemistry = cr_matrix.CountMatrix.load_chemistry_from_h5(args.filtered_matrices)
     total_cells = cr_matrix.CountMatrix.count_cells_from_h5(args.filtered_matrices)
@@ -95,7 +94,7 @@ def main(args, outs):
     )
 
 
-def join(args, outs, chunk_defs, chunk_outs):
+def join(args, outs, chunk_defs, chunk_outs):  # noqa: ANN001, ANN201, ARG001 FIXME
     chunk_out = chunk_outs[0]
 
     shutil.copy(chunk_out.web_summary, outs.web_summary)

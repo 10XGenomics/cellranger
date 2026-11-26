@@ -1,6 +1,15 @@
 //! enclone_process
-// Copyright (c) 2021 10x Genomics, Inc. All rights reserved.
 #![deny(missing_docs)]
+
+use self::enclone::innate::species;
+use self::process::process_clonotypes::{process_clonotypes, write_fate};
+use self::start::{load_input_data, main_enclone_start};
+use crate::core::defs::EncloneControl;
+use anyhow::{Result, anyhow};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use vdj_ann::{RefData, make_vdj_ref_data_core};
+use vector_utils::next_diff;
 
 mod core;
 mod disintegrate;
@@ -17,22 +26,11 @@ mod split_candidate_clonotypes;
 mod start;
 mod weak_chains;
 
-pub use crate::core::barcode_fate::BarcodeFate;
-use crate::core::defs::EncloneControl;
-pub use crate::core::defs::{ClonotypingConfig, ClonotypingFilterConfig, Dataset, InputSpec};
-use anyhow::anyhow;
-use enclone::innate::species;
-use process::process_clonotypes::{process_clonotypes, write_fate};
-use refx::{RefData, make_vdj_ref_data_core};
-use start::{load_input_data, main_enclone_start};
-use std::fs::File;
-use std::io::{BufRead, BufReader};
-use vdj_ann::refx;
-pub use vdj_types::VdjReceptor;
-use vector_utils::next_diff;
+pub use self::core::barcode_fate::BarcodeFate;
+pub use self::core::defs::{ClonotypingConfig, ClonotypingFilterConfig, Dataset, InputSpec};
 
 /// Run clonotyping.
-pub fn run_enclone(cr_opt: ClonotypingConfig) -> anyhow::Result<()> {
+pub fn run_enclone(cr_opt: ClonotypingConfig) -> Result<()> {
     assert!(!cr_opt.dref_file.is_empty());
     assert!(cr_opt.max_cores.is_some());
     assert!(!cr_opt.proto.is_empty());
@@ -46,7 +44,7 @@ pub fn run_enclone(cr_opt: ClonotypingConfig) -> anyhow::Result<()> {
     process_clonotypes(&ctl, &refdata, &exacts)
 }
 
-fn setup(cr_opt: ClonotypingConfig) -> anyhow::Result<(EncloneControl, RefData)> {
+fn setup(cr_opt: ClonotypingConfig) -> Result<(EncloneControl, RefData)> {
     let mut ctl = EncloneControl {
         origin_info: cr_opt.input.origin_info.clone(),
         cr_opt,
@@ -100,11 +98,11 @@ fn setup(cr_opt: ClonotypingConfig) -> anyhow::Result<(EncloneControl, RefData)>
 fn validate_opts(ctl: &EncloneControl) -> Result<(), String> {
     // Check for duplicated directory paths.
 
-    let mut dp = ctl
+    let mut dp: Vec<String> = ctl
         .origin_info
         .iter()
         .map(|ds| ds.file.as_ref().to_str().unwrap().to_string())
-        .collect::<Vec<String>>();
+        .collect();
     dp.sort();
     let mut i = 0;
     while i < dp.len() {

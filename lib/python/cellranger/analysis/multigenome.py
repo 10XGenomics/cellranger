@@ -1,7 +1,6 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2016 10X Genomics, Inc. All rights reserved.
 #
+"""Multiplet/purity analysis for barnyard (multi-genome) samples."""
 
 from __future__ import annotations
 
@@ -28,7 +27,7 @@ if TYPE_CHECKING:
 NUM_MULTIPLET_BOOTSTRAP_SAMPLES = 1000
 
 
-def compute_count_purity(
+def compute_count_purity(  # pylint: disable=too-many-locals  # noqa: ANN201
     counts0: np.ndarray,
     counts1: np.ndarray,
     classifications: np.ndarray[int, np.dtype[np.bytes_]] | None = None,
@@ -58,10 +57,15 @@ def compute_count_purity(
             threshold1 = scipy.stats.beta.ppf(
                 analysis_constants.COUNT_PURITY_OUTLIER_PROB_THRESHOLD, alpha1, beta1
             )
-        except scipy.stats._continuous_distns.FitSolverError as e:
+        # scipy does not re-export these exception types from a public module.
+        except (
+            scipy.stats._continuous_distns.FitSolverError  # noqa: SLF001, pylint: disable=protected-access
+        ) as e:
             print(e, file=sys.stderr)
             threshold0, threshold1 = 1.0, 1.0
-        except scipy.stats._continuous_distns.FitDataError as e:
+        except (
+            scipy.stats._continuous_distns.FitDataError  # noqa: SLF001, pylint: disable=protected-access
+        ) as e:
             print(e, file=sys.stderr)
             threshold0, threshold1 = 1.0, 1.0
 
@@ -110,7 +114,7 @@ def compute_count_purity(
     )
 
 
-def infer_multiplets_from_observed(n_obs_multiplets, n_cells0, n_cells1):
+def infer_multiplets_from_observed(n_obs_multiplets, n_cells0, n_cells1):  # noqa: ANN001, ANN201
     """Given a number of observed multiplets and cell counts for two transcriptomes,.
 
     infer the total number of multiplets (observed + unobserved)
@@ -178,6 +182,8 @@ def classify_gems(
 
 
 class MultiGenomeAnalysisResult(TypedDict, total=False):
+    """Per-barcode multiplet-calling results for a barnyard sample."""
+
     barcode: list[bytes]
     call: list[bytes]
     count0: list[int]
@@ -190,7 +196,7 @@ class MultiGenomeAnalysisResult(TypedDict, total=False):
 class MultiGenomeAnalysis:
     """Analysis of matrices when >1 genome is present."""
 
-    def __init__(self, filtered_matrix: CountMatrix | None = None):
+    def __init__(self, filtered_matrix: CountMatrix | None = None):  # noqa: ANN204
         self.filtered_matrix = filtered_matrix
 
         self.summary = {}
@@ -199,19 +205,18 @@ class MultiGenomeAnalysis:
         self.suffix = ""
         self.n_gems = None
 
-    def is_zero_matrix(self):
+    def is_zero_matrix(self):  # noqa: ANN201
+        """Return True if the filtered matrix is absent or has no barcodes/features."""
         if self.filtered_matrix is None:
             return True
-        if self.filtered_matrix.bcs_dim == 0 or self.filtered_matrix.features_dim == 0:
-            return True
-        return False
+        return bool(self.filtered_matrix.bcs_dim == 0 or self.filtered_matrix.features_dim == 0)
 
-    def _infer_multiplets(
+    def _infer_multiplets(  # noqa: ANN202
         self,
         counts0: np.ndarray[int, np.dtype[np.int_]],
         counts1: np.ndarray[int, np.dtype[np.int_]],
         bootstraps: int = NUM_MULTIPLET_BOOTSTRAP_SAMPLES,
-        **kwargs,
+        **_kwargs,  # noqa: ANN003
     ):
         """An overridable method to determine the number of multiplets, should return.
 
@@ -248,7 +253,8 @@ class MultiGenomeAnalysis:
             )
         return n_multiplet_obs, n_multiplet_boot, classifications
 
-    def run_all(self):
+    def run_all(self):  # pylint: disable=too-many-locals  # noqa: ANN201
+        """Compute multiplet and purity metrics for the top two genomes and store the results."""
         d = {}
 
         # Compute N_cells > 1 between top two genomes
@@ -335,7 +341,7 @@ class MultiGenomeAnalysis:
         self.summary = d
         self._add_suffix_to_metrics()
 
-    def _add_suffix_to_metrics(self):
+    def _add_suffix_to_metrics(self):  # noqa: ANN202
         """Method to update the result and suffix to add a suffix if need be."""
         if self.suffix == "":
             return
@@ -347,13 +353,14 @@ class MultiGenomeAnalysis:
         for key in res_keys:
             self.result[key + self.suffix] = self.result.pop(key)
 
-    def _get_wo_suffix(self, column: str):
+    def _get_wo_suffix(self, column: str):  # noqa: ANN202
         """Get a value from the result with the suffix removed."""
         if self.suffix != "":
             column = column + self.suffix
         return self.result[column]
 
-    def save_gem_class_csv(self, base_dir: str):
+    def save_gem_class_csv(self, base_dir: str):  # noqa: ANN201
+        """Write the per-barcode GEM classification results as gem_classification.csv."""
         csv_file_path = os.path.join(base_dir, "gem_classification.csv")
         os.makedirs(os.path.dirname(csv_file_path), exist_ok=True)
         with open(csv_file_path, "w") as f:
@@ -383,18 +390,20 @@ class MultiGenomeAnalysis:
                     ]
                 )
 
-    def save_gem_class_json(self, base_dir: str):
+    def save_gem_class_json(self, base_dir: str):  # noqa: ANN201
+        """Write the per-barcode GEM classification results as a JSON file."""
         json_file_path = MultiGenomeAnalysis.json_path(base_dir)
         os.makedirs(os.path.dirname(json_file_path), exist_ok=True)
         with open(json_file_path, "w") as f:
             tk_safe_json.dump_numpy(self.result, f, indent=4, sort_keys=True)
 
-    def save_summary_json(self, filename):
+    def save_summary_json(self, filename):  # noqa: ANN001, ANN201
         with open(filename, "w") as f:
             tk_safe_json.dump_numpy(self.summary, f, indent=4, sort_keys=True)
 
     @staticmethod
-    def load_default_format(base_dir: str):
+    def load_default_format(base_dir: str):  # noqa: ANN205
+        """Load a MultiGenomeAnalysis from its default JSON path under base_dir, if present."""
         json_file_path = MultiGenomeAnalysis.json_path(base_dir)
         if os.path.exists(json_file_path):
             return MultiGenomeAnalysis.load_json(json_file_path)
@@ -402,7 +411,8 @@ class MultiGenomeAnalysis:
             return None
 
     @staticmethod
-    def load_json(filename):
+    def load_json(filename):  # noqa: ANN001, ANN205
+        """Load a MultiGenomeAnalysis result from a JSON file."""
         analysis = MultiGenomeAnalysis()
         with open(filename) as f:
             analysis.result = json.load(f)
@@ -420,5 +430,5 @@ class MultiGenomeAnalysis:
         return analysis
 
     @staticmethod
-    def json_path(base_path: str):
+    def json_path(base_path: str):  # noqa: ANN205
         return os.path.join(base_path, "analysis.json")

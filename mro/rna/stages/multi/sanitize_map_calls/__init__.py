@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 #
 """A helper stage to pipe through map called stages to sidestep martian issue."""
@@ -44,45 +42,46 @@ stage SANITIZE_MAP_CALLS(
     volatile = false,
 ) retain (
     metrics_summary,
+)
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """SANITIZE_MAP_CALLS stage inputs."""
 
-    multi_graph: None | mro_filetypes.json
-    in_crispr_analysis: None | dict[str, None | mro_filetypes.path]
-    in_rna_analysis: None | dict[str, None | mro_filetypes.path]
-    in_cloupe_file: None | dict[str, None | mro_filetypes.cloupe]
-    in_metrics_summary: None | dict[str, None | mro_filetypes.json]
-    in_sample_projection_plots: None | dict[str, None | mro_filetypes.json]
-    in_sample_barcode_rank_plots: None | dict[str, None | mro_filetypes.json]
-    in_sample_treemap_plots: None | dict[str, None | mro_filetypes.json]
-    in_vdj_t_analyzer: None | dict[str, Any]
-    in_vdj_t_gd_analyzer: None | dict[str, Any]
-    in_vdj_b_analyzer: None | dict[str, Any]
+    multi_graph: mro_filetypes.json | None
+    in_crispr_analysis: dict[str, mro_filetypes.path | None] | None
+    in_rna_analysis: dict[str, mro_filetypes.path | None] | None
+    in_cloupe_file: dict[str, mro_filetypes.cloupe | None] | None
+    in_metrics_summary: dict[str, mro_filetypes.json | None] | None
+    in_sample_projection_plots: dict[str, mro_filetypes.json | None] | None
+    in_sample_barcode_rank_plots: dict[str, mro_filetypes.json | None] | None
+    in_sample_treemap_plots: dict[str, mro_filetypes.json | None] | None
+    in_vdj_t_analyzer: dict[str, Any] | None
+    in_vdj_t_gd_analyzer: dict[str, Any] | None
+    in_vdj_b_analyzer: dict[str, Any] | None
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """SANITIZE_MAP_CALLS stage outputs."""
 
-    crispr_analysis: None | dict[str, None | mro_filetypes.path]
-    rna_analysis: None | dict[str, None | mro_filetypes.path]
-    cloupe_file: None | dict[str, None | mro_filetypes.cloupe]
-    metrics_summary: None | dict[str, None | mro_filetypes.json]
-    sample_projection_plots: None | dict[str, None | mro_filetypes.json]
-    sample_barcode_rank_plots: None | dict[str, None | mro_filetypes.json]
-    sample_treemap_plots: None | dict[str, None | mro_filetypes.json]
-    vdj_t_analyzer: None | dict[str, Any]
-    vdj_t_gd_analyzer: None | dict[str, Any]
-    vdj_b_analyzer: None | dict[str, Any]
+    crispr_analysis: dict[str, mro_filetypes.path | None] | None
+    rna_analysis: dict[str, mro_filetypes.path | None] | None
+    cloupe_file: dict[str, mro_filetypes.cloupe | None] | None
+    metrics_summary: dict[str, mro_filetypes.json | None] | None
+    sample_projection_plots: dict[str, mro_filetypes.json | None] | None
+    sample_barcode_rank_plots: dict[str, mro_filetypes.json | None] | None
+    sample_treemap_plots: dict[str, mro_filetypes.json | None] | None
+    vdj_t_analyzer: dict[str, Any] | None
+    vdj_t_gd_analyzer: dict[str, Any] | None
+    vdj_b_analyzer: dict[str, Any] | None
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """SANITIZE_MAP_CALLS chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """SANITIZE_MAP_CALLS chunk outputs."""
 
 
@@ -90,7 +89,7 @@ class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
 class VdjAnalyzerClonotypeOuts:
     """Python equivalent of martian BeamAnalyzerOutputs struct."""
 
-    def __init__(self):
+    def __init__(self):  # noqa: ANN204
         """Initiate an empty martian struct."""
         self.airr_rearrangement = None
         self.all_contig_annotations_csv = None
@@ -114,7 +113,7 @@ class VdjAnalyzerClonotypeOuts:
 class BeamAnalyzerOutputs:
     """Python equivalent of martian BeamAnalyzerOutputs struct."""
 
-    def __init__(self):
+    def __init__(self):  # noqa: ANN204
         """Initiate an empty martian struct."""
         self.antigen_specificity_scores = None
         self.antigen_assignment = None
@@ -130,7 +129,7 @@ class BeamAnalyzerOutputs:
 class VdjReport:
     """Python equivalent of martian VdjReport struct."""
 
-    def __init__(self):
+    def __init__(self):  # noqa: ANN204
         """Initiate an empty martian struct."""
         self.vdj_contig_info = None
         self.vloupe = None
@@ -158,18 +157,17 @@ class VdjReport:
         self.clonotype_info_json = None
 
 
-# pylint: disable=invalid-name
-class VDJ_ANALYZER:
+class VDJ_ANALYZER:  # noqa: N801
     """Python equivalent of martian VDJ_ANALYZER struct."""
 
-    def __init__(self):
+    def __init__(self):  # noqa: ANN204
         """Initiate an empty martian struct."""
         self.clonotype = VdjAnalyzerClonotypeOuts().__dict__
         self.beam_analyzer = BeamAnalyzerOutputs().__dict__
         self.report = VdjReport().__dict__
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
     outs.rna_analysis = cr_io.recursive_hard_link_dict(args.in_rna_analysis)
     outs.crispr_analysis = cr_io.recursive_hard_link_dict(args.in_crispr_analysis)
     outs.cloupe_file = cr_io.recursive_hard_link_dict(args.in_cloupe_file)

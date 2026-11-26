@@ -1,6 +1,6 @@
+//! Martian stage CREATE_BARCODE_CSV
 //! Compute per_barcode.csv for BEAM analysis. Note that this is different from the
 //! per_barcode_metrics.csv computed in BASIC_SC_RNA_COUNTER.
-#![expect(missing_docs)]
 
 use crate::matrix::{H5File, load_barcodes_from_matrix};
 use anyhow::{Result, ensure};
@@ -12,11 +12,11 @@ use metric::{TxHashMap, TxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
-use vdj_asm_asm::write_ann_csv::ContigAnnotationCsvRow;
+use vdj_asm_asm::ContigAnnotationCsvRow;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, MartianType)]
 #[serde(try_from = "GemInfoHelper", into = "GemInfoHelper")]
-pub struct GemInfo {
+struct GemInfo {
     sample_id: String,
     index: i64,
 }
@@ -93,9 +93,10 @@ struct VdjCellInfo {
     exact_subclonotype_id: String,
 }
 
+/// Martian stage CREATE_BARCODE_CSV
 pub struct CreateBarcodeCsv;
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for CreateBarcodeCsv {
     type StageInputs = StageInputs;
     type StageOutputs = StageOutputs;

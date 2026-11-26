@@ -1,22 +1,21 @@
-// This is code for a rust-only implementation of stage ASSEMBLE_VDJ.
-#![expect(missing_docs)]
-//
-// ◼ The way we generate a bam file here doesn't make sense.  In the current
-// ◼ implementation, we build sorted bam files, then merge them, which involves
-// ◼ interweaving the files.  It seems like we could avoid the interweaving.  For
-// ◼ each chunk, we could create two sorted bam files, one for the placed reads and
-// ◼ one for the unplaced reads.  Then in the join we should be able to
-// ◼ 'samtools reheader' the bam files, then 'samtools cat' all the placed bam
-// ◼ files, followed by the unplaced bam files, and that should be sorted without
-// ◼ doing any interweaving.
+//! Martian stage ASSEMBLE_VDJ
+//! The way we generate a bam file here doesn't make sense.  In the current
+//! implementation, we build sorted bam files, then merge them, which involves
+//! interweaving the files.  It seems like we could avoid the interweaving.  For
+//! each chunk, we could create two sorted bam files, one for the placed reads and
+//! one for the unplaced reads.  Then in the join we should be able to
+//! 'samtools reheader' the bam files, then 'samtools cat' all the placed bam
+//! files, followed by the unplaced bam files, and that should be sorted without
+//! doing any interweaving.
 
 use crate::assembly_types::{
-    AssemblyStageInputs, BamBaiFile, BamFile, ContigSummaryRow, FastqFile, UmiList, UmiSummaryRow,
+    AssemblyStageInputs, BamFile, ContigSummaryRow, FastqFile, UmiAssignmentSummaryRow, UmiList,
+    UmiSummaryRow,
 };
 use crate::contig_aligner::ContigAligner;
-use anyhow::{Context, Error, Result, bail};
-use cr_types::LibraryType;
-use cr_types::rna_read::RnaRead;
+use crate::split_contig_bam::ContigRenameMap;
+use anyhow::{Context, Error, Result, bail, ensure};
+use cr_types::{LibraryType, MetricsFile, RnaRead};
 use debruijn::Mer;
 use debruijn::dna_string::DnaString;
 use debruijn::kmer::Kmer20;
@@ -30,45 +29,45 @@ use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::lz4_file::Lz4;
 use martian_filetypes::tabular_file::{TsvFile, TsvFileNoHeader};
 use martian_filetypes::{FileTypeRead, FileTypeWrite, LazyFileTypeIO, LazyWrite};
-use metric::Histogram;
+use metric::{Histogram, JsonReporter};
 use rust_htslib::bam;
 use rust_htslib::bam::HeaderView;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, read_to_string, remove_file, rename};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 use string_utils::TextUtils;
-use vdj_ann::annotate::{ContigAnnotation, chain_type};
-use vdj_ann::refx::{RefData, make_vdj_ref_data_core};
-use vdj_asm_utils::asm::write_sam_record_simple;
-use vdj_asm_utils::barcode_data::{BarcodeData, BarcodeDataBrief};
-use vdj_asm_utils::constants::{
-    CHAIN_TYPESX, CLIP, GAP_EXTEND, GAP_OPEN, KMER_LEN_BANDED_ALIGN, MATCH_SCORE, MISMATCH_SCORE,
-    OR_CHAIN_TYPES, ReadType, WINDOW_SIZE_BANDED_ALIGN,
+use vdj_ann::{ContigAnnotation, RefData, chain_type, make_vdj_ref_data_core};
+use vdj_asm_utils::{
+    AlignmentPacket, BarcodeData, BarcodeDataBrief, CHAIN_TYPESX, CLIP, GAP_EXTEND, GAP_OPEN,
+    Heuristics, KMER_LEN_BANDED_ALIGN, LogOpts, MATCH_SCORE, MISMATCH_SCORE, OR_CHAIN_TYPES,
+    ProcessBarcodeResult, Read, ReadType, Scoring, UmiInfo, UmiTieCategory,
+    WINDOW_SIZE_BANDED_ALIGN, add_ref_to_bam_header, get_primer_exts, inner_primers, outer_primers,
+    process_barcode, read_to_bam_record_opts, write_sam_record_simple,
 };
-use vdj_asm_utils::heuristics::Heuristics;
-use vdj_asm_utils::log_opts::LogOpts;
-use vdj_asm_utils::primers::{get_primer_exts, inner_primers, outer_primers};
-use vdj_asm_utils::process::{ProcessBarcodeResult, process_barcode};
-use vdj_asm_utils::umi_data::UmiInfo;
-use vdj_asm_utils::{bam_utils, graph_read, sw};
+use vdj_filter_barcodes::{
+    ContigInfo, Contigs, InsertPrimingDiagnostics, build_chain_max_per_bc, contig_name_index,
+    identify_chimeric_contigs_to_filter,
+};
 use vdj_reference::VdjReceptor;
 use vdj_types::{VdjChain, get_max_read_pairs_per_barcode};
+/// Martian stage ASSEMBLE_VDJ
 pub struct Assembly;
 martian_filetype!(Lz4File, "lz4");
 martian_filetype!(TxtFile, "txt");
 
 martian_filetype!(_BarcodeDataBriefFile, "bdf");
+/// A brief per-barcode assembly data summary, used to call cells
 pub type BarcodeDataBriefFile = BinaryFormat<_BarcodeDataBriefFile, Vec<BarcodeDataBrief>>;
 
 martian_filetype!(_BarcodeDataFile, "bd");
-pub type BarcodeDataFile = BinaryFormat<_BarcodeDataFile, Vec<BarcodeData>>;
+pub(crate) type BarcodeDataFile = BinaryFormat<_BarcodeDataFile, Vec<BarcodeData>>;
 
 martian_filetype!(_UmiInfoFile, "uinfo");
-pub type UmiInfoFile = BinaryFormat<_UmiInfoFile, Vec<UmiInfo>>;
+pub(crate) type UmiInfoFile = BinaryFormat<_UmiInfoFile, Vec<UmiInfo>>;
 
 // martian_filetype!(_ContigAnnFile, "can");
 // impl FileStorage<Vec<ContigAnnotation>> for _ContigAnnFile {}
@@ -89,10 +88,7 @@ pub type UmiInfoFile = BinaryFormat<_UmiInfoFile, Vec<UmiInfo>>;
 // faster.
 
 fn merge_bams(paths: &[BamFile], out: &Path) -> Result<()> {
-    let mut paths = paths
-        .iter()
-        .map(|p| PathBuf::from(p.as_ref()))
-        .collect::<Vec<_>>();
+    let mut paths: Vec<_> = paths.iter().map(|p| PathBuf::from(p.as_ref())).collect();
     // if there's only a single input path, copy the input
     if paths.len() == 1 {
         let _ = fs::copy(&paths[0], out)?;
@@ -159,20 +155,10 @@ fn sort_bam(input: &str, output: &str) {
     Command::new("samtools")
         .args(["sort", "-l", "8G", "-m", "600M", "-o", output, input])
         .output()
-        .unwrap_or_else(|_| panic!("failed to sort {}", &input));
+        .unwrap_or_else(|_| panic!("failed to sort {input}"));
 }
 
-// Note that index_bam uses FOUR threads.  Not tested to determine if this makes
-// it faster.
-
-fn index_bam(bam: &Path) {
-    Command::new("samtools")
-        .args(["index", "-@", "3", bam.to_str().unwrap()])
-        .output()
-        .unwrap_or_else(|_| panic!("failed to index {}", bam.display()));
-}
-
-pub fn line_by_line_copy<R, W>(reader: &mut R, writer: &mut BufWriter<W>) -> Result<()>
+fn line_by_line_copy<R, W>(reader: &mut R, writer: &mut BufWriter<W>) -> Result<()>
 where
     R: BufRead,
     W: Write,
@@ -299,15 +285,25 @@ fn sam_to_bam(out_bam_file: &Path, sam_header: bam::header::Header, out_sam_file
 
 #[derive(Debug, Serialize, Deserialize, MartianStruct)]
 pub struct AssemblyStageOutputs {
-    pub contig_bam: BamFile,
-    pub contig_bam_bai: BamBaiFile,
+    /// All contigs' reads merged across chunks, under the assembly contig names. Split into the
+    /// output contig BAMs by `SPLIT_CONTIG_BAM`; empty when there are no chunks.
+    pub merged_contig_bam: BamFile,
+    /// The contigs that `SPLIT_CONTIG_BAM` removes and the new names of the ones it keeps.
+    pub contig_rename_map: JsonFile<ContigRenameMap>,
+    /// Retained diagnostic describing every putative chimeric contig found by the insert-priming
+    /// filter, along with the dominant contigs of each chimeric group.
+    #[mro_retain]
+    pub insert_priming_diagnostics: JsonFile<InsertPrimingDiagnostics>,
     pub summary_tsv: TsvFile<ContigSummaryRow>,
-    pub umi_summary_tsv: TsvFile<UmiSummaryRow>,
+    pub umi_summary_tsv: Option<TsvFile<UmiSummaryRow>>,
+    pub umi_assignment_summary_tsv: TsvFile<UmiAssignmentSummaryRow>,
     pub umi_info: UmiInfoFile,
     pub contig_annotations: JsonFile<Vec<ContigAnnotation>>,
     pub barcode_brief: BarcodeDataBriefFile,
     pub barcode_full: BarcodeDataFile,
     pub barcodes_in_chunks: Vec<JsonFile<Vec<String>>>,
+    /// Library-level metrics reported by the assembly: `VDJ_min_contig_length`.
+    pub summary: MetricsFile,
 
     // The outputs below are simply bubbled up to the outs folder
     pub align_info: TxtFile,
@@ -329,7 +325,8 @@ pub struct AssemblyChunkInputs {
 pub struct AssemblyChunkOutputs {
     pub contig_bam: BamFile,
     pub summary_tsv: TsvFileNoHeader<ContigSummaryRow>,
-    pub umi_summary_tsv: TsvFileNoHeader<UmiSummaryRow>,
+    pub umi_summary_tsv: Option<TsvFileNoHeader<UmiSummaryRow>>,
+    pub umi_assignment_summary_tsv: TsvFileNoHeader<UmiAssignmentSummaryRow>,
     pub contig_annotations: JsonFile<Vec<ContigAnnotation>>,
     pub barcodes_in_chunk: JsonFile<Vec<String>>,
     pub align_info: TxtFile,
@@ -345,7 +342,7 @@ pub struct VdjPrimers {
 }
 
 impl VdjPrimers {
-    pub fn new(
+    pub(crate) fn new(
         ref_path: Option<PathBuf>,
         primer_file: Option<PathBuf>,
         receptor: Option<VdjReceptor>,
@@ -381,7 +378,7 @@ impl VdjPrimers {
 // STAGE CODE BOILERPLATE
 // =================================================================================
 
-#[make_mro(stage_name = ASSEMBLE_VDJ)]
+#[make_mro(stage_name = ASSEMBLE_VDJ, volatile = strict)]
 impl MartianStage for Assembly {
     type StageInputs = AssemblyStageInputs;
     type StageOutputs = AssemblyStageOutputs;
@@ -405,9 +402,9 @@ impl MartianStage for Assembly {
             args.receptor,
         )?;
         // Set up chunks.
-        // ◼ Join memory highwater mark was 5.4 GB (rounded).
-        // ◼ See comments about memory inefficiency in the join step.
-        // 4 threads in join for `samtools merge/index`
+        // The join holds every contig annotation of the library in memory while filtering
+        // chimeric contigs, about 1.4 GiB per GB of contig annotation JSON, and runs
+        // `samtools merge` with 4 threads.
         Ok(args
             .bc_sorted_rna_reads
             .into_iter()
@@ -423,7 +420,7 @@ impl MartianStage for Assembly {
                 )
             })
             .collect::<StageDef<_>>()
-            .join_resource(Resource::with_mem_gb(6).threads(4)))
+            .join_resource(Resource::with_mem_gb(8).threads(4)))
     }
 
     // =============================================================================
@@ -455,7 +452,11 @@ impl MartianStage for Assembly {
         let contig_annotations_file: JsonFile<Vec<ContigAnnotation>> =
             rover.make_path("contig_annotations");
 
-        let umi_summary_file: TsvFileNoHeader<UmiSummaryRow> = rover.make_path("umi_summary");
+        let umi_summary_file: Option<TsvFileNoHeader<UmiSummaryRow>> =
+            args.is_pd.then(|| rover.make_path("umi_summary"));
+
+        let umi_assignment_summary_file: TsvFileNoHeader<UmiAssignmentSummaryRow> =
+            rover.make_path("umi_assignment_summary");
 
         let summary_file: TsvFileNoHeader<ContigSummaryRow> = rover.make_path("summary");
 
@@ -479,7 +480,8 @@ impl MartianStage for Assembly {
             &out_sam_filenamex,
             &contig_annotations_file,
             &align_info_file,
-            &umi_summary_file,
+            umi_summary_file.as_ref(),
+            &umi_assignment_summary_file,
             &summary_file,
             &unmapped_sample_fastq_file,
             &refdata,
@@ -516,6 +518,7 @@ impl MartianStage for Assembly {
             contig_bam: out_bam_filename,
             summary_tsv: summary_file,
             umi_summary_tsv: umi_summary_file,
+            umi_assignment_summary_tsv: umi_assignment_summary_file,
             contig_annotations: contig_annotations_file,
             barcodes_in_chunk: barcodes_in_chunk_file,
             align_info: align_info_file,
@@ -539,12 +542,126 @@ impl MartianStage for Assembly {
         // CELLRANGER-7889: "VDJ" is hardcoded in mro injection of chemistry defs map.
         let chemistry_def = &args.chemistry_defs[&LibraryType::VdjAuto];
 
+        // Identify chimeric contigs before writing any merged outputs, reading directly from
+        // chunk annotation files to avoid writing the merged file and immediately re-reading it.
+        // good_contigs / reject_contigs mirrors the split in ASM_CALL_CELLS: a contig is "good"
+        // if it has junction support, "reject" otherwise. build_chain_max_per_bc considers
+        // only good contigs as candidate dominants, so only junction-supported contigs can serve
+        // as the cross-barcode source that triggers filtering of a chimeric non-dominant contig.
+        // Reject contigs are included in identification so chimeric reject contigs paired with
+        // good contigs are also caught.
+        let mut contigs_by_bc = HashMap::<String, Contigs>::new();
+        for co in &chunk_outs {
+            for ann in co.contig_annotations.lazy_reader()? {
+                let ann: ContigAnnotation = ann?;
+                // Survivors are renumbered by the index in the contig name.
+                ensure!(
+                    contig_name_index(&ann.contig_name).is_some(),
+                    "contig name {} does not end in an assembly index",
+                    ann.contig_name
+                );
+                let contig = contigs_by_bc.entry(ann.barcode.clone()).or_default();
+                match ann.junction_support.is_some() {
+                    true => contig.good_contigs.push(ann),
+                    false => contig.reject_contigs.push(ann),
+                };
+            }
+        }
+        let chain_max_per_bc = build_chain_max_per_bc(&contigs_by_bc);
+        // Aggregate the per-barcode filter results into the library-wide diagnostic.
+        let mut insert_priming_diagnostics = InsertPrimingDiagnostics::default();
+        let mut chimeric_names: HashSet<String> = HashSet::new();
+        // Each barcode's surviving contigs are renumbered locally by the filter; union the
+        // per-barcode rename maps here into a single library-wide map.
+        let mut rename_map: HashMap<String, String> = HashMap::new();
+        for (barcode, contigs) in &contigs_by_bc {
+            let barcode_contigs: Vec<&ContigAnnotation> = contigs
+                .good_contigs
+                .iter()
+                .chain(contigs.reject_contigs.iter())
+                .collect();
+            let chimeric_result =
+                identify_chimeric_contigs_to_filter(&barcode_contigs, barcode, &chain_max_per_bc);
+            // Only contigs whose record is `filtered` are removed from the outputs; no-source
+            // records are kept but still reported in the diagnostic.
+            chimeric_names.extend(
+                chimeric_result
+                    .putative_chimera_records
+                    .iter()
+                    .filter(|r| r.filtered)
+                    .map(|r| r.putative_chimeric_contig.contig_name.clone()),
+            );
+            insert_priming_diagnostics
+                .putative_chimeric_records
+                .extend(chimeric_result.putative_chimera_records);
+            insert_priming_diagnostics
+                .primary_origin_contigs
+                .extend(chimeric_result.primary_origin_contigs);
+            rename_map.extend(chimeric_result.rename_map);
+        }
+
+        // Back-populate `output_name` on every retained ContigInfo in the diagnostic. A contig is
+        // retained iff it appears in `rename_map` (filtered contigs are absent and keep their
+        // `output_name = None`). This covers the top-level dominant contigs as well as each
+        // record's putative chimeric contig and its dominant contigs.
+        let fill_output_name = |info: &mut ContigInfo| {
+            info.output_name = rename_map.get(&info.contig_name).cloned();
+        };
+        for info in &mut insert_priming_diagnostics.primary_origin_contigs {
+            fill_output_name(info);
+        }
+        for record in &mut insert_priming_diagnostics.putative_chimeric_records {
+            fill_output_name(&mut record.putative_chimeric_contig);
+            for info in &mut record.primary_origin_contigs {
+                fill_output_name(info);
+            }
+            // A contig is removed from the outputs exactly when it has no output name.
+            ensure!(
+                record.filtered == record.putative_chimeric_contig.output_name.is_none(),
+                "chimeric contig {} has filtered = {} but output_name = {:?}",
+                record.putative_chimeric_contig.contig_name,
+                record.filtered,
+                record.putative_chimeric_contig.output_name
+            );
+        }
+
+        // Sort records for deterministic output.
+        insert_priming_diagnostics
+            .putative_chimeric_records
+            .sort_by(|a, b| {
+                a.barcode.cmp(&b.barcode).then_with(|| {
+                    a.putative_chimeric_contig
+                        .contig_name
+                        .cmp(&b.putative_chimeric_contig.contig_name)
+                })
+            });
+        insert_priming_diagnostics
+            .primary_origin_contigs
+            .sort_by(|a, b| a.contig_name.cmp(&b.contig_name));
+
+        let insert_priming_diagnostics_file: JsonFile<InsertPrimingDiagnostics> =
+            rover.make_path("insert_priming_diagnostics");
+        insert_priming_diagnostics_file.write(&insert_priming_diagnostics)?;
+
         // Merge summary_tsv and umi_summary_tsv files.
         let summary_tsv_file: TsvFile<ContigSummaryRow> = rover.make_path("summary_tsv");
-        write_contig_summary_tsv(&summary_tsv_file, &chunk_outs)?;
+        write_contig_summary_tsv(&summary_tsv_file, &chunk_outs, &chimeric_names, &rename_map)?;
 
-        let umi_summary_tsv_file: TsvFile<UmiSummaryRow> = rover.make_path("umi_summary_tsv");
-        write_umi_summary_tsv(&umi_summary_tsv_file, &chunk_outs)?;
+        let umi_summary_tsv_file: Option<TsvFile<UmiSummaryRow>> = if args.is_pd {
+            let f: TsvFile<UmiSummaryRow> = rover.make_path("umi_summary_tsv");
+            write_umi_summary_tsv(&f, &chunk_outs, &chimeric_names, &rename_map)?;
+            Some(f)
+        } else {
+            None
+        };
+
+        let umi_assignment_summary_tsv_file: TsvFile<UmiAssignmentSummaryRow> =
+            rover.make_path("umi_assignment_summary_tsv");
+        write_umi_assignment_summary_tsv(
+            &umi_assignment_summary_tsv_file,
+            &chunk_outs,
+            &chimeric_names,
+        )?;
 
         // Merge align info files.
 
@@ -616,24 +733,31 @@ impl MartianStage for Assembly {
                     max_read_pairs_per_barcode as f64 / used as f64
                 };
                 can.fraction_of_reads_for_this_barcode_provided_as_input_to_assembly = Some(frac);
+                // Skip chimeric contigs; renumber survivors to fill the gaps left by filtering.
+                if chimeric_names.contains(&can.contig_name) {
+                    continue;
+                }
+                can.contig_name = rename_map
+                    .get(&can.contig_name)
+                    .with_context(|| format!("contig {} missing from rename_map", can.contig_name))?
+                    .clone();
                 ann_writer.write_item(&can)?;
             }
         }
         ann_writer.finish()?;
 
-        // Merge bam files, then index.
-
-        let out_bam_filename: BamFile = rover.make_path("contig_bam.bam");
-
+        // Merge the chunk BAMs. Removing chimeric contigs from the merged BAM and renaming the
+        // surviving ones is left to SPLIT_CONTIG_BAM, which only needs the rename map.
+        let merged_contig_bam_filename: BamFile = rover.make_path("merged_contig_bam.bam");
         let bams: Vec<_> = chunk_outs.iter().map(|co| co.contig_bam.clone()).collect();
-        let contig_bam_bai_filename: BamBaiFile = rover.make_path("contig_bam.bam.bai");
-        if !chunk_outs.is_empty() {
-            merge_bams(&bams, out_bam_filename.as_ref()).unwrap();
-
-            index_bam(&out_bam_filename);
+        if chunk_outs.is_empty() {
+            merged_contig_bam_filename.buf_writer()?;
         } else {
-            out_bam_filename.buf_writer()?;
+            merge_bams(&bams, merged_contig_bam_filename.as_ref()).unwrap();
         }
+        let contig_rename_map_file: JsonFile<ContigRenameMap> =
+            rover.make_path("contig_rename_map");
+        contig_rename_map_file.write(&ContigRenameMap::new(&chimeric_names, &rename_map))?;
 
         let mut refdata = RefData::new();
 
@@ -648,6 +772,8 @@ impl MartianStage for Assembly {
             make_vdj_ref_data_core(&mut refdata, &fasta, "", is_tcr, is_bcr, None);
         }
 
+        // barcode_data, barcode_data_brief and umi_info describe the assembly before chimeric contig
+        // filtering; contig counts and contig indices in them are not adjusted for removed contigs.
         let barcode_data_brief_file: BarcodeDataBriefFile = rover.make_path("barcode_data_brief");
         write_bc_databrief(&barcode_data_brief_file, &chunk_outs)?;
 
@@ -657,6 +783,12 @@ impl MartianStage for Assembly {
         let umi_info_full_file: UmiInfoFile = rover.make_path("umi_info");
         write_umi_info_full(&umi_info_full_file, &chunk_outs)?;
 
+        let summary = MetricsFile::from_reporter(
+            &rover,
+            "summary",
+            &assembly_metrics(args.min_contig_length),
+        )?;
+
         // Return results.
 
         let barcodes_in_chunks = chunk_outs
@@ -665,22 +797,30 @@ impl MartianStage for Assembly {
             .collect();
 
         Ok(AssemblyStageOutputs {
-            contig_bam: out_bam_filename,
-            contig_bam_bai: contig_bam_bai_filename,
+            merged_contig_bam: merged_contig_bam_filename,
+            contig_rename_map: contig_rename_map_file,
+            insert_priming_diagnostics: insert_priming_diagnostics_file,
             summary_tsv: summary_tsv_file,
             umi_summary_tsv: umi_summary_tsv_file,
+            umi_assignment_summary_tsv: umi_assignment_summary_tsv_file,
             umi_info: umi_info_full_file,
             contig_annotations: contig_annotations_file,
             barcode_brief: barcode_data_brief_file,
             barcode_full: barcode_data_full_file,
             barcodes_in_chunks,
+            summary,
             align_info: align_info_file,
             unmapped_sample_fastq: unmapped_sample_fastq_file,
         })
     }
 }
 
-#[allow(clippy::type_complexity)]
+/// Return the library-level assembly metrics: the minimum contig length that assembly applied.
+fn assembly_metrics(min_contig_length: usize) -> JsonReporter {
+    JsonReporter::from(("VDJ_min_contig_length", min_contig_length))
+}
+
+#[expect(clippy::type_complexity)]
 fn load_refdata(
     vdj_reference_path: Option<&Path>,
     is_tcr: bool,
@@ -739,15 +879,16 @@ fn make_rtype(refdata_full: &RefData, has_refs: bool) -> Vec<i32> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::type_complexity)]
+#[expect(clippy::too_many_arguments)]
+#[expect(clippy::type_complexity)]
 fn write_simple_sam(
     args: &AssemblyStageInputs,
     split_args: &AssemblyChunkInputs,
     out_sam_filenamex: &Lz4File,
     contig_annotations_file: &JsonFile<Vec<ContigAnnotation>>,
     align_info_file: &TxtFile,
-    umi_summary_file: &TsvFileNoHeader<UmiSummaryRow>,
+    umi_summary_file: Option<&TsvFileNoHeader<UmiSummaryRow>>,
+    umi_assignment_summary_file: &TsvFileNoHeader<UmiAssignmentSummaryRow>,
     summary_file: &TsvFileNoHeader<ContigSummaryRow>,
     unmapped_sample_fastq_file: &FastqFile,
     refdata: &RefData,
@@ -777,6 +918,7 @@ fn write_simple_sam(
     if args.denovo {
         heur.free = true;
     }
+    heur.allow_partial_v = args.allow_partial_v;
     // Null stuff.
     let n50_n50_rpu = args.n50_n50_rpu;
     // Compute primer extensions.
@@ -788,7 +930,10 @@ fn write_simple_sam(
     let mut log = Vec::<u8>::new();
     let mut ann_writer = contig_annotations_file.lazy_writer()?;
     let mut align_info = align_info_file.buf_writer()?;
-    let mut umi_summary_writer = umi_summary_file.lazy_writer()?;
+    let mut umi_summary_writer = umi_summary_file
+        .map(LazyFileTypeIO::lazy_writer)
+        .transpose()?;
+    let mut umi_assignment_summary_writer = umi_assignment_summary_file.lazy_writer()?;
     let mut summary_writer = summary_file.lazy_writer()?;
     let mut unmapped_sample_fastq = unmapped_sample_fastq_file.buf_writer()?;
     let vdj_adapters = crate::adapter::get_vdj_adapters();
@@ -831,7 +976,7 @@ fn write_simple_sam(
         .expect("could not start building lz4");
 
     // Scope to force closure of simple_sam_writer2.
-
+    let mut all_umi_info: Vec<UmiInfo> = Vec::new();
     {
         let barcode_counts_full = args.corrected_bc_counts.read()?;
         let mut trimmer = crate::adapter::VdjTrimmer::new(&vdj_adapters);
@@ -855,6 +1000,7 @@ fn write_simple_sam(
                 this_bc_reads.push(rna_read);
             }
             let barcode = barcode.unwrap();
+            let barcode_typed = barcode;
             // Vec<(umi, seq, qual, readname, flags)>
             let read_inner_data =
                 crate::translator::make_read_data(&this_bc_reads, 8, chemistry_def);
@@ -1004,6 +1150,7 @@ fn write_simple_sam(
                     false, // determined in ASM_CALL_CELLS stage
                     false, // determined in ASM_CALL_CELLS stage
                     junction_support[i].clone(),
+                    heur.allow_partial_v,
                 );
 
                 can.sample = Some(args.sample_id.clone());
@@ -1033,21 +1180,77 @@ fn write_simple_sam(
                     contig_of_umi[umi_id[read_id as usize] as usize] = Some(t);
                 }
             }
-            // Write umi_summary
+            // Write umi_assignment_summary used for metrics, and optional umi_summary_tsv
             const MIN_READS_PER_UMI: i32 = 1;
+            let mut good_umi_count: usize = 0;
+            let mut unassigned_good_umi_count: usize = 0;
+            all_umi_info.extend(umi_info.iter().cloned());
             for info in umi_info {
-                umi_summary_writer.write_item(&UmiSummaryRow {
-                    barcode: barcode.clone(),
-                    umi_id: info.umi_id,
-                    umi: info.umi.to_string(),
-                    reads: info.reads,
-                    min_umi_reads: MIN_READS_PER_UMI,
-                    good_umi: true,
-                    contigs: info
+                let is_good_umi = info.reads > 2;
+                let has_contig = info.contig.is_some();
+                if is_good_umi {
+                    good_umi_count += 1;
+                    if !has_contig {
+                        unassigned_good_umi_count += 1;
+                    }
+                }
+                if let Some(writer) = umi_summary_writer.as_mut() {
+                    let tc = info.tie_category.as_ref();
+                    let contig_name = info
                         .contig
-                        .map_or_else(String::new, |c| c.tigname(&barcode)),
-                })?;
+                        .map_or_else(String::new, |c| c.tigname(&barcode));
+                    writer.write_item(&UmiSummaryRow {
+                        barcode: barcode.clone(),
+                        umi_id: info.umi_id,
+                        umi: info.umi.to_string(),
+                        reads: info.reads,
+                        min_umi_reads: MIN_READS_PER_UMI,
+                        good_umi: true,
+                        contigs: contig_name.clone(),
+                        raw_contig_name: contig_name,
+                        tie_category: tc.map(ToString::to_string),
+                        n_tied_contigs: tc.and_then(|c| match c {
+                            UmiTieCategory::TiedAmbiguous { n_tied_contigs, .. }
+                            | UmiTieCategory::TiedMultiContig { n_tied_contigs, .. } => {
+                                Some(*n_tied_contigs)
+                            }
+                            _ => None,
+                        }),
+                        dominant_prior_fraction: tc.and_then(|c| match c {
+                            UmiTieCategory::TiedAmbiguous {
+                                dominant_prior_fraction,
+                                ..
+                            }
+                            | UmiTieCategory::TiedMultiContig {
+                                dominant_prior_fraction,
+                                ..
+                            } => Some(*dominant_prior_fraction),
+                            _ => None,
+                        }),
+                        tied_prior_weights: tc.and_then(|c| match c {
+                            UmiTieCategory::TiedAmbiguous {
+                                tied_prior_weights, ..
+                            }
+                            | UmiTieCategory::TiedMultiContig {
+                                tied_prior_weights, ..
+                            } => Some(tied_prior_weights.iter().map(ToString::to_string).join(",")),
+                            _ => None,
+                        }),
+                        tie_resolved: tc.and_then(|c| match c {
+                            UmiTieCategory::TiedAmbiguous { tie_resolved, .. }
+                            | UmiTieCategory::TiedMultiContig { tie_resolved, .. } => {
+                                Some(*tie_resolved)
+                            }
+                            _ => None,
+                        }),
+                    })?;
+                }
             }
+            umi_assignment_summary_writer.write_item(&UmiAssignmentSummaryRow {
+                barcode: barcode_typed,
+                good_umi_count,
+                unassigned_good_umi_count,
+            })?;
 
             // The read counts generated using UmiInfo do not match the original counts
             // see: CELLRANGER-9116
@@ -1055,7 +1258,7 @@ fn write_simple_sam(
             //     .into_iter()
             //     .filter(|info| info.contig.is_some())
             //     .collect();
-            // contig_umi_info.sort_by_key(|info| info.contig.clone());
+            // contig_umi_info.sort_by(|a, b| a.contig.cmp(&b.contig));
             // for (contig_id, group) in &contig_umi_info
             //     .into_iter()
             //     .chunk_by(|info| info.contig.clone().unwrap())
@@ -1081,9 +1284,8 @@ fn write_simple_sam(
                     // pairs by checking whether both read1 and read2 are
                     // part of the reads in this contig. In paired end mode,
                     // the even ids are read1 and the adjacent odd ids are read 2.
-                    cid.iter()
-                        .tuple_windows()
-                        .filter(|&(a, b)| *a % 2 == 0 && *b == *a + 1)
+                    cid.array_windows()
+                        .filter(|&&[a, b]| a % 2 == 0 && b == a + 1)
                         .count()
                 };
 
@@ -1098,10 +1300,14 @@ fn write_simple_sam(
             }
             // Define scoring for alignments of reads to contigs.
 
-            let scoring =
-                sw::Scoring::from_scores(-GAP_OPEN, -GAP_EXTEND, MATCH_SCORE, -MISMATCH_SCORE)
-                    .xclip(-CLIP)
-                    .yclip(0);
+            let scoring = Scoring::from_scores(
+                -(GAP_OPEN + GAP_EXTEND),
+                -GAP_EXTEND,
+                MATCH_SCORE,
+                -MISMATCH_SCORE,
+            )
+            .xclip(-CLIP)
+            .yclip(0);
             let min_align_score = 50.0;
 
             // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
@@ -1111,9 +1317,9 @@ fn write_simple_sam(
             // ◼ This is pretty horrible, as we're
             // ◼ just shoveling data into a different form.
 
-            let mut readsx = Vec::<graph_read::Read>::new();
+            let mut readsx = Vec::<Read>::new();
             for i in 0..reads.len() {
-                let mut r = graph_read::Read::new(
+                let mut r = Read::new(
                     i as ReadType,        // read id
                     0,                    // umi, "leaving blank"
                     readnames[i].clone(), // read name
@@ -1134,7 +1340,7 @@ fn write_simple_sam(
             for (i, contig) in conx.iter().enumerate() {
                 let contig_name = format!("{barcode}_contig_{}", i + 1);
                 tignames.push(contig_name.clone());
-                bam_utils::add_ref_to_bam_header(&mut sam_header, &contig_name, contig.len());
+                add_ref_to_bam_header(&mut sam_header, &contig_name, contig.len());
             }
 
             // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
@@ -1158,19 +1364,14 @@ fn write_simple_sam(
                 let aln_packet = contig_of_read[i].and_then(|contig_id| {
                     contig_aligners[contig_id]
                         .align_read(&read, min_align_score as i32)
-                        .map(|al| sw::AlignmentPacket {
+                        .map(|al| AlignmentPacket {
                             ref_idx: contig_id,
                             alignment: al,
                         })
                 });
                 if single_end {
-                    let rec = bam_utils::read_to_bam_record_opts(
-                        &readsx[i],
-                        &aln_packet,
-                        &None,
-                        true,
-                        true,
-                    );
+                    let rec =
+                        read_to_bam_record_opts(&readsx[i], aln_packet.as_ref(), None, true, true);
                     write_sam_record_simple(&rec, u, &tignames, &mut simple_sam_writer2);
                     i += 1;
                 } else {
@@ -1178,23 +1379,23 @@ fn write_simple_sam(
                     let mate_aln_packet = contig_of_read[i + 1].and_then(|contig_id| {
                         contig_aligners[contig_id]
                             .align_read(&mate_read, min_align_score as i32)
-                            .map(|al| sw::AlignmentPacket {
+                            .map(|al| AlignmentPacket {
                                 ref_idx: contig_id,
                                 alignment: al,
                             })
                     });
 
-                    let rec = bam_utils::read_to_bam_record_opts(
+                    let rec = read_to_bam_record_opts(
                         &readsx[i],
-                        &aln_packet,
-                        &mate_aln_packet,
+                        aln_packet.as_ref(),
+                        mate_aln_packet.as_ref(),
                         true,
                         true,
                     );
-                    let mate_rec = bam_utils::read_to_bam_record_opts(
+                    let mate_rec = read_to_bam_record_opts(
                         &readsx[i + 1],
-                        &mate_aln_packet,
-                        &aln_packet,
+                        mate_aln_packet.as_ref(),
+                        aln_packet.as_ref(),
                         true,
                         true,
                     );
@@ -1229,15 +1430,56 @@ fn write_simple_sam(
     let (_, res) = simple_sam_writer.finish();
     res?;
     ann_writer.finish()?;
-    umi_summary_writer.finish()?;
+    if let Some(writer) = umi_summary_writer {
+        writer.finish()?;
+    }
+    umi_assignment_summary_writer.finish()?;
     summary_writer.finish()?;
-    let umi_info = Vec::<UmiInfo>::new();
-    Ok((sam_header, barcodes, barcode_data, umi_info))
+    Ok((sam_header, barcodes, barcode_data, all_umi_info))
+}
+
+/// Apply the chimeric filter to a contig summary row: `None` if its contig was filtered,
+/// otherwise the row with the contig renamed. Errors if a surviving contig has no entry in
+/// `rename_map`, which would mean the summary and the contig annotations disagree.
+fn filter_and_rename_contig_summary_row(
+    mut row: ContigSummaryRow,
+    contigs_to_filter: &HashSet<String>,
+    rename_map: &HashMap<String, String>,
+) -> Result<Option<ContigSummaryRow>> {
+    if contigs_to_filter.contains(&row.contig_name) {
+        return Ok(None);
+    }
+    row.contig_name = rename_map
+        .get(&row.contig_name)
+        .with_context(|| format!("contig {} missing from rename_map", row.contig_name))?
+        .clone();
+    Ok(Some(row))
+}
+
+/// Apply the chimeric filter to a UMI summary row: the contig of a UMI assigned to a filtered
+/// contig is cleared, and otherwise renamed. Errors if an assigned surviving contig has no entry
+/// in `rename_map`.
+fn filter_and_rename_umi_summary_row(
+    mut row: UmiSummaryRow,
+    contigs_to_filter: &HashSet<String>,
+    rename_map: &HashMap<String, String>,
+) -> Result<UmiSummaryRow> {
+    if contigs_to_filter.contains(&row.contigs) {
+        row.contigs = String::new();
+    } else if !row.contigs.is_empty() {
+        row.contigs = rename_map
+            .get(&row.contigs)
+            .with_context(|| format!("contig {} missing from rename_map", row.contigs))?
+            .clone();
+    }
+    Ok(row)
 }
 
 fn write_contig_summary_tsv(
     summary: &TsvFile<ContigSummaryRow>,
     chunk_outs: &[AssemblyChunkOutputs],
+    contigs_to_filter: &HashSet<String>,
+    rename_map: &HashMap<String, String>,
 ) -> Result<()> {
     let mut writer = summary.lazy_writer()?;
     let mut has_contents = false;
@@ -1245,7 +1487,11 @@ fn write_contig_summary_tsv(
         let summary = co.summary_tsv.read()?;
         has_contents |= !summary.is_empty();
         for row in summary {
-            writer.write_item(&row)?;
+            if let Some(row) =
+                filter_and_rename_contig_summary_row(row, contigs_to_filter, rename_map)?
+            {
+                writer.write_item(&row)?;
+            }
         }
     }
     if !has_contents {
@@ -1258,18 +1504,82 @@ fn write_contig_summary_tsv(
 fn write_umi_summary_tsv(
     summary: &TsvFile<UmiSummaryRow>,
     chunk_outs: &[AssemblyChunkOutputs],
+    contigs_to_filter: &HashSet<String>,
+    rename_map: &HashMap<String, String>,
 ) -> Result<()> {
     let mut writer = summary.lazy_writer()?;
     let mut has_contents = false;
     for co in chunk_outs {
-        let summary = co.umi_summary_tsv.read()?;
+        let summary = co
+            .umi_summary_tsv
+            .as_ref()
+            .expect("umi_summary_tsv is present in every chunk when is_pd is true")
+            .read()?;
         has_contents |= !summary.is_empty();
         for row in summary {
+            let row = filter_and_rename_umi_summary_row(row, contigs_to_filter, rename_map)?;
             writer.write_item(&row)?;
         }
     }
     if !has_contents {
         writer.write_header()?;
+    }
+    writer.finish()?;
+    Ok(())
+}
+
+/// Add 1 to `counts[barcode]` if `info` is a good UMI (more than 2 reads) whose assigned contig is
+/// in `chimeric_names`. Such a UMI loses its contig when the chimeric contigs are removed.
+fn count_good_umi_on_filtered_contig(
+    info: &UmiInfo,
+    chimeric_names: &HashSet<String>,
+    counts: &mut HashMap<String, usize>,
+) {
+    let Some(contig) = info.contig.clone() else {
+        return;
+    };
+    if info.reads <= 2 {
+        return;
+    }
+    let barcode = info.barcode.to_string();
+    if chimeric_names.contains(&contig.tigname(&barcode)) {
+        *counts.entry(barcode).or_default() += 1;
+    }
+}
+
+/// Merge the per-chunk UMI-assignment summaries.
+///
+/// A good UMI assigned to a contig removed by the chimeric filter no longer has a contig in the
+/// merged outputs, so it is counted in `unassigned_good_umi_count`, consistent with the emptied
+/// `contigs` of `umi_summary_tsv`.
+fn write_umi_assignment_summary_tsv(
+    summary: &TsvFile<UmiAssignmentSummaryRow>,
+    chunk_outs: &[AssemblyChunkOutputs],
+    chimeric_names: &HashSet<String>,
+) -> Result<()> {
+    let mut filtered_umi_counts = HashMap::new();
+    if !chimeric_names.is_empty() {
+        for co in chunk_outs {
+            for info in co.umi_info.lazy_reader()? {
+                count_good_umi_on_filtered_contig(&info?, chimeric_names, &mut filtered_umi_counts);
+            }
+        }
+    }
+    // Unlike the sibling write_*_tsv functions below, this doesn't fall back to
+    // `writer.write_header()` when there are zero rows: that requires `T: Default`,
+    // and `Barcode` has no value that's meaningfully a "default" (see the removed
+    // `UmiAssignmentSummaryRow` impl and review discussion on this PR). A header-less
+    // empty file is fine here: report_contigs' reader already treats a zero-byte file
+    // identically to a header-only file with no data rows.
+    let mut writer = summary.lazy_writer()?;
+    for co in chunk_outs {
+        for mut row in co.umi_assignment_summary_tsv.read()? {
+            row.unassigned_good_umi_count += filtered_umi_counts
+                .get(&row.barcode.to_string())
+                .copied()
+                .unwrap_or(0);
+            writer.write_item(&row)?;
+        }
     }
     writer.finish()?;
     Ok(())
@@ -1329,4 +1639,106 @@ fn read_regions(ref_path: &Path) -> Result<String> {
         fasta_path.display(),
     );
     Ok(fasta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vdj_asm_utils::ContigID;
+
+    fn umi_on_contig(barcode: &str, contig: Option<usize>, reads: usize) -> UmiInfo {
+        let mut info = UmiInfo::new("ACGTACGT", 0, barcode, vec![], true);
+        info.contig = contig.map(ContigID);
+        info.reads = reads;
+        info
+    }
+
+    #[test]
+    fn count_good_umi_on_filtered_contig_counts_only_good_filtered_umis() {
+        let bc = "AAACCTGAGAAACCAT-1";
+        let chimeric: HashSet<String> = [format!("{bc}_contig_2")].into_iter().collect();
+        let infos = [
+            umi_on_contig(bc, Some(2), 5), // good, on filtered contig: counted
+            umi_on_contig(bc, Some(2), 3), // good, on filtered contig: counted
+            umi_on_contig(bc, Some(2), 2), // not a good UMI
+            umi_on_contig(bc, Some(1), 9), // on a surviving contig
+            umi_on_contig(bc, None, 9),    // already unassigned
+        ];
+        let mut counts = HashMap::new();
+        for info in &infos {
+            count_good_umi_on_filtered_contig(info, &chimeric, &mut counts);
+        }
+        assert_eq!(counts, HashMap::from([(bc.to_string(), 2)]));
+    }
+
+    fn names(
+        filtered: &[&str],
+        renames: &[(&str, &str)],
+    ) -> (HashSet<String>, HashMap<String, String>) {
+        (
+            filtered.iter().map(ToString::to_string).collect(),
+            renames
+                .iter()
+                .map(|&(old, new)| (old.to_string(), new.to_string()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn contig_summary_row_is_dropped_renamed_or_rejected() {
+        let (filtered, renames) = names(
+            &["bc_contig_2"],
+            &[
+                ("bc_contig_1", "bc_contig_1"),
+                ("bc_contig_3", "bc_contig_2"),
+            ],
+        );
+        let row = |name: &str| ContigSummaryRow {
+            contig_name: name.to_string(),
+            ..Default::default()
+        };
+        assert!(
+            filter_and_rename_contig_summary_row(row("bc_contig_2"), &filtered, &renames)
+                .unwrap()
+                .is_none()
+        );
+        let kept = filter_and_rename_contig_summary_row(row("bc_contig_3"), &filtered, &renames)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.contig_name, "bc_contig_2");
+        let err = filter_and_rename_contig_summary_row(row("bc_contig_9"), &filtered, &renames)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("bc_contig_9 missing from rename_map")
+        );
+    }
+
+    #[test]
+    fn umi_summary_row_contig_is_cleared_renamed_or_rejected() {
+        let (filtered, renames) = names(&["bc_contig_2"], &[("bc_contig_3", "bc_contig_2")]);
+        let row = |contigs: &str| UmiSummaryRow {
+            contigs: contigs.to_string(),
+            raw_contig_name: contigs.to_string(),
+            ..Default::default()
+        };
+        let cleared =
+            filter_and_rename_umi_summary_row(row("bc_contig_2"), &filtered, &renames).unwrap();
+        assert_eq!(cleared.contigs, "");
+        assert_eq!(cleared.raw_contig_name, "bc_contig_2");
+        let renamed =
+            filter_and_rename_umi_summary_row(row("bc_contig_3"), &filtered, &renames).unwrap();
+        assert_eq!(renamed.contigs, "bc_contig_2");
+        assert_eq!(renamed.raw_contig_name, "bc_contig_3");
+        // A UMI with no contig is left alone.
+        assert_eq!(
+            filter_and_rename_umi_summary_row(row(""), &filtered, &renames)
+                .unwrap()
+                .contigs,
+            ""
+        );
+        assert!(
+            filter_and_rename_umi_summary_row(row("bc_contig_9"), &filtered, &renames).is_err()
+        );
+    }
 }

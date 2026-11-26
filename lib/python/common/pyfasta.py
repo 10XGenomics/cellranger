@@ -2,7 +2,6 @@
 
 """Interface for the pyfasta.Fasta API that uses pyfaidx under the hood."""
 
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -29,7 +28,7 @@ class FastaIndexed(pyfaidx.Fasta):
        Do not use for new code.  Use `pyfaidx` instead.
     """
 
-    def __init__(self, fasta_name, build_index=False) -> None:
+    def __init__(self, fasta_name, build_index=False) -> None:  # noqa: ANN001
         """Create a pyfaidx.Fasta object from a fasta file. Note that the header after the first.
 
         " " is ignored. And we use 0-based half-open intervals for indexing.

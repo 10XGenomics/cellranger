@@ -17,6 +17,9 @@ workspace = true
 [dependencies.itertools]
 workspace = true
 
+[dependencies.json_report_derive]
+path = '../json_report_derive'
+
 [dependencies.lazy_static]
 workspace = true
 
@@ -32,13 +35,25 @@ workspace = true
 [dependencies.memchr]
 workspace = true
 
+[dependencies.metric]
+path = '../metric'
+
+[dependencies.metric_derive]
+path = '../metric_derive'
+
 [dependencies.noodles-bgzf]
 workspace = true
 
 [dependencies.rand]
 workspace = true
 
+[dependencies.rayon]
+workspace = true
+
 [dependencies.regex]
+workspace = true
+
+[dependencies.rust-htslib]
 workspace = true
 
 [dependencies.serde]
@@ -48,6 +63,12 @@ workspace = true
 workspace = true
 
 [dependencies.strum]
+workspace = true
+
+[dependencies.universal_io]
+path = '../universal_io'
+
+[dependencies.zstd]
 workspace = true
 
 [lib]

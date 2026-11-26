@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved
 #
 """Utils for summarizing and computing statistics on RNA reads and UMIs from molecule_info."""
@@ -57,8 +55,7 @@ BARCODE_METADATA = [
 CHUNK_SIZE = 20_000_000
 
 
-# pylint: disable=invalid-name
-def _downcast_large_uint_vector(x):
+def _downcast_large_uint_vector(x):  # noqa: ANN001, ANN202
     """A roll our own version of `pd.to_numeric(...,downcast="unsigned")`.
 
     Profiling showed
@@ -83,8 +80,8 @@ def _downcast_large_uint_vector(x):
     return x
 
 
-def to_numeric_safe(
-    x: float | int | tuple | np.ndarray | pd.Series, downcast: str | None = "unsigned"
+def to_numeric_safe(  # noqa: ANN201
+    x: float | tuple | np.ndarray | pd.Series, downcast: str | None = "unsigned"
 ):
     """Wrapper around pandas.to_numeric to avoid bugs and slow performance.
 
@@ -111,14 +108,14 @@ def to_numeric_safe(
         raise NotImplementedError(f"to_numeric wrapper not implemented for downcast='{downcast}'")
 
 
-def _conv_bytes(v):
+def _conv_bytes(v):  # noqa: ANN001, ANN202
     if isinstance(v, bytes):
         return v.decode()
     else:
         return v
 
 
-def sanitize_dataframe(df: pd.DataFrame, inplace=False):
+def sanitize_dataframe(df: pd.DataFrame, inplace=False):  # noqa: ANN001, ANN201
     """Convert any bytes in the DataFrame to str."""
     if not inplace:
         df = df.copy(deep=False)
@@ -175,7 +172,7 @@ def _get_is_cell(
 ) -> np.ndarray[int, np.dtype[np.bool_]] | None:
     """Get vector of cell calls if needed."""
     if exclude_cells and exclude_noncells:
-        raise ValueError("Can't exclude both cells and non-cells")
+        raise ValueError("Can't exclude both cells and non-cells")  # noqa: TRY003
     elif exclude_cells or exclude_noncells or with_cell_call:
         pass_filter = mc.get_barcode_info().pass_filter
         is_cell = np.zeros(np.sum(idx_mol), dtype=bool)
@@ -202,7 +199,7 @@ def _get_is_cell(
     return None
 
 
-def _mol_info_df_from_h5(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+def _mol_info_df_from_h5(  # noqa: ANN202, PLR0913, PLR0917
     mc: MoleculeCounter,
     exclude_noncells: bool,
     exclude_cells: bool,
@@ -257,14 +254,14 @@ def _mol_info_df_from_h5(  # pylint: disable=too-many-arguments,too-many-positio
             val = mc.get_column(x)[idx_mol]
         val = to_numeric_safe(val)
         if x == COUNT_COL_NAME:
-            x = FEATURE_DF_COUNT_COL
+            x = FEATURE_DF_COUNT_COL  # noqa: PLW2901
         dict_const[x] = val
     del idx_mol
     return pd.DataFrame(dict_const)  # very expensive in terms of memory, assume it doubles it
 
 
-def mol_info_from_h5(  # pylint: disable=too-many-arguments
-    mol_info,
+def mol_info_from_h5(  # noqa: PLR0913
+    mol_info,  # noqa: ANN001
     *,
     exclude_noncells: bool = False,
     exclude_cells: bool = False,
@@ -318,7 +315,6 @@ def mol_info_from_h5(  # pylint: disable=too-many-arguments
     Returns:
         pd.DataFrame: molecule_info data (see above)
     """
-    # pylint: disable=invalid-unary-operand-type
     if isinstance(mol_info, MoleculeCounter):
         obj_passed = True
         mc = mol_info
@@ -354,7 +350,11 @@ def mol_info_from_h5(  # pylint: disable=too-many-arguments
     return df
 
 
-def feature_ref_from_h5(fname_or_mol_info, genome_col: bool = False, filter_feature_types=None):
+def feature_ref_from_h5(  # noqa: ANN201
+    fname_or_mol_info,  # noqa: ANN001
+    genome_col: bool = False,
+    filter_feature_types=None,  # noqa: ANN001
+):
     """Load feature reference from h5 file as a pandas DataFrame.
 
     Args:
@@ -372,10 +372,7 @@ def feature_ref_from_h5(fname_or_mol_info, genome_col: bool = False, filter_feat
         feature_ref = fname_or_mol_info.get_feature_ref()
     else:
         f = h5.File(ensure_binary(fname_or_mol_info), "r")
-        if "matrix" in f.keys():
-            group = f["matrix"]["features"]
-        else:
-            group = f["features"]
+        group = f["matrix"]["features"] if "matrix" in f else f["features"]
         feature_ref = FeatureReference.from_hdf5(group)
         f.close()
     feature_ref = feature_ref.id_map
@@ -412,7 +409,7 @@ def feature_ref_from_h5(fname_or_mol_info, genome_col: bool = False, filter_feat
     return df
 
 
-def summarize_by_feature(feature_ref_df: pd.DataFrame, mol_info_df: pd.DataFrame):
+def summarize_by_feature(feature_ref_df: pd.DataFrame, mol_info_df: pd.DataFrame):  # noqa: ANN201
     """Compute a per-feature summary from a molecule_info DataFrame.
 
     For each feature, these metrics are computed:
@@ -459,7 +456,7 @@ def summarize_by_feature(feature_ref_df: pd.DataFrame, mol_info_df: pd.DataFrame
     return result
 
 
-def summarize_by_barcode(
+def summarize_by_barcode(  # noqa: ANN201
     mol_info_df: pd.DataFrame, feature_idx_subsets: dict[str, list[int]] | None = None
 ):
     """Compute a per-barcode summary from a molecule_info DataFrame.
@@ -513,11 +510,15 @@ def summarize_by_barcode(
         result.feature_subset = result.feature_subset.astype("category")
         # reorder columns
         main_cols = [x for x in result.columns if x != "feature_subset"]
-        result = result[["feature_subset"] + main_cols]
+        result = result[["feature_subset", *main_cols]]
     return result
 
 
-def calculate_duplicate_fraction(df: pd.DataFrame, umi_col_name, read_col_name):
+def calculate_duplicate_fraction(  # noqa: ANN201
+    df: pd.DataFrame,
+    umi_col_name,  # noqa: ANN001
+    read_col_name,  # noqa: ANN001
+):
     """Calculate the fraction of duplication/sequencing saturation.
 
     Args:
@@ -531,7 +532,7 @@ def calculate_duplicate_fraction(df: pd.DataFrame, umi_col_name, read_col_name):
     return 1 - (df[umi_col_name].clip(lower=1) / df[read_col_name].clip(lower=1))
 
 
-def _feature_summary(df: pd.DataFrame):
+def _feature_summary(df: pd.DataFrame):  # noqa: ANN202
     """Aggregation for summarize_by_feature."""
     grouped = df.groupby(FEATURE_IDX_COL_NAME)
 
@@ -550,7 +551,7 @@ def _feature_summary(df: pd.DataFrame):
     return result
 
 
-def _barcode_summary(df: pd.DataFrame):
+def _barcode_summary(df: pd.DataFrame):  # noqa: ANN202
     """Aggregation for summarize_by_barcode."""
     grouped = df.groupby(BARCODE_IDX_COL_NAME)
 
@@ -574,7 +575,7 @@ def _barcode_summary(df: pd.DataFrame):
     return pd.concat([metadata, result], axis=1)
 
 
-def collapse_feature_counts(
+def collapse_feature_counts(  # noqa: ANN201
     mc: MoleculeCounter,
     filter_library_idx: list[int] | None = None,
     barcode_genome: str | None = None,
@@ -611,7 +612,9 @@ def collapse_feature_counts(
     read_counts_in_cells_by_index = np.zeros(num_features, dtype=np.uint64)
     umi_counts_in_cells_by_index = np.zeros(num_features, dtype=np.uint64)
 
-    def collapse_chunk(chunk_start: int, chunk_len: int, filter_library_idx: list[int]):
+    def collapse_chunk(  # noqa: ANN202
+        chunk_start: int, chunk_len: int, filter_library_idx: list[int]
+    ):
         chunk_stop = chunk_start + chunk_len
         idx_mol = np.ones(chunk_len, dtype="bool")
 
@@ -675,12 +678,12 @@ def collapse_feature_counts(
     return feature_ref_df
 
 
-def _barcode_is_cell(
-    is_cell,
+def _barcode_is_cell(  # noqa: ANN202
+    is_cell,  # noqa: ANN001
     library_info: Iterable[dict[str, Any]],
     bcs_passing_filter: np.ndarray,
     filter_library_idx: list[int] | None,
-    num_barcodes,
+    num_barcodes,  # noqa: ANN001
 ):
     for lib in library_info:
         lib_idx = int(lib["library_id"])
@@ -694,10 +697,10 @@ def _barcode_is_cell(
     return is_cell
 
 
-def collapse_barcode_counts(
+def collapse_barcode_counts(  # noqa: ANN201
     mc: MoleculeCounter,
     filter_library_idx: list[int] | None = None,
-    filter_feature_idx=None,
+    filter_feature_idx=None,  # noqa: ANN001
     tgt_chunk_len: int = CHUNK_SIZE,
     downsample: float | None = None,
 ):
@@ -713,13 +716,13 @@ def collapse_barcode_counts(
     Returns:
         pandas.DataFrame containing per-barcode summary statistics (UMIs, reads, dup_rate, and barcode metadata)
     """
-    gem_wells = sorted(list(set(mc.get_gem_groups())))
+    gem_wells = sorted(set(mc.get_gem_groups()))
     num_barcodes = len(mc.get_barcodes())
     ordered_barcodes = cr_utils.format_barcode_seqs(mc.get_barcodes(), gem_wells)
     read_counts_by_index = np.zeros(len(ordered_barcodes), dtype=np.uint64)
     umi_counts_by_index = np.zeros(len(ordered_barcodes), dtype=np.uint64)
 
-    def collapse_chunk(
+    def collapse_chunk(  # noqa: ANN202
         chunk_start: int,
         chunk_len: int,
         umi_counts_by_index: np.ndarray[int, np.dtype[np.uint64]],

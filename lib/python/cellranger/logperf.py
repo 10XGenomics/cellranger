@@ -1,11 +1,9 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2016 10X Genomics, Inc. All rights reserved.
 #
+"""Performance logging of memory usage and elapsed time."""
 
 from __future__ import annotations
 
-# Performance logging
 import resource
 import time
 
@@ -13,7 +11,7 @@ import time
 class LogPerf:
     """Print before/after maxrss and elapsed time for code blocks to stdout."""
 
-    def __init__(self, note) -> None:
+    def __init__(self, note) -> None:  # noqa: ANN001
         self.note = note
         self.start: int = None
 
@@ -31,7 +29,7 @@ class LogPerf:
             flush=True,
         )
 
-    def __exit__(self, e_type, e_value, e_trace):
+    def __exit__(self, e_type, e_value, e_trace):  # noqa: ANN001, ANN204
         end = time.monotonic_ns()
         assert self.start is not None
         print(
@@ -46,7 +44,7 @@ class LogPerf:
         )
         print(
             self.note,
-            f"elapsed_sec\t{(end - self.start)/1e9:.0f}",
+            f"elapsed_sec\t{(end - self.start) / 1e9:.0f}",
             sep="\t",
             flush=True,
         )

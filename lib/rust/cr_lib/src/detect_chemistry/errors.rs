@@ -1,12 +1,12 @@
-#![deny(missing_docs)]
 use super::chemistry_filter::DetectChemistryUnit;
 use super::length_filter::{LengthStats, WHICH_LEN_READS};
 use super::mapping_filter::MappingStats;
 use crate::detect_chemistry::chemistry_filter::DetectChemistryCandidates;
-use barcode::whitelist::BarcodeId;
-use cr_types::ERROR_CODE_INFO;
-use cr_types::chemistry::{AutoOrRefinedChemistry, ChemistryDef, ChemistryDefs, ChemistryName};
-use cr_types::reference::feature_reference::FeatureType;
+use barcode::BarcodeId;
+use cr_types::{
+    AutoOrRefinedChemistry, ChemistryDef, ChemistryDefs, ChemistryName, ERROR_CODE_INFO,
+    FeatureType, LibraryType,
+};
 use fastq_set::WhichRead;
 use itertools::{Itertools, multizip};
 use metric::{TxHashMap, TxHashSet};
@@ -61,6 +61,10 @@ pub(crate) enum DetectChemistryErrors {
     ProbeBarcodeMixture {
         unit: Box<DetectChemistryUnit>,
         mixture: TxHashSet<BarcodeId>,
+    },
+    SbxChemistryNotSupported {
+        chemistry: ChemistryName,
+        library_type: LibraryType,
     },
 }
 
@@ -268,6 +272,15 @@ impl fmt::Display for DetectChemistryErrors {
                  The following top probe barcodes were observed: {}.\n",
                 unit,
                 mixture.iter().sorted().format(", ")
+            ),
+            SbxChemistryNotSupported {
+                chemistry,
+                library_type,
+            } => format!(
+                "TXRNGR10134: The auto-detected chemistry {chemistry} ({library_type}) is not \
+                 supported on SBX-sequenced libraries.\n\
+                 Please check your input data, or specify the chemistry explicitly in your \
+                 configuration. {ERROR_CODE_INFO}"
             ),
         };
         write!(f, "{msg}")

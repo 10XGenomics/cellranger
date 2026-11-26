@@ -1,7 +1,5 @@
-#![deny(missing_docs)]
 use anyhow::{Result, anyhow, bail};
-use cr_types::FeatureBarcodeType;
-use cr_types::reference::feature_reference::FeatureType;
+use cr_types::{FeatureBarcodeType, FeatureType};
 use martian_derive::{MartianType, martian_filetype};
 use ndarray::{Array1, Array2};
 use serde::{Deserialize, Serialize};
@@ -12,7 +10,7 @@ use std::str::FromStr;
 martian_filetype!(H5File, "h5");
 
 #[derive(Serialize, Deserialize, MartianType, Clone, Debug)]
-#[allow(non_camel_case_types)]
+#[expect(non_camel_case_types)]
 pub enum ReductionType {
     pca,
     lsa,
@@ -137,7 +135,7 @@ impl FromStr for ClusteringKey {
 
     fn from_str(s: &str) -> Result<Self> {
         let t = s.strip_prefix('_').unwrap_or(s);
-        let parts = t.split('_').collect::<Vec<_>>();
+        let parts: Vec<_> = t.split('_').collect();
         let clustering_key = match parts
             .iter()
             .position(|&s| s == "graphclust" || s == "kmeans" || s == "hcluster")

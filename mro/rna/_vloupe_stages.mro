@@ -21,5 +21,6 @@ stage VLOUPE_PREPROCESS(
     out vloupe      output_for_vloupe,
     src py          "stages/vloupe/vloupe_preprocess",
 ) using (
-    mem_gb = 15,
+    mem_gb   = 8,
+    volatile = strict,
 )

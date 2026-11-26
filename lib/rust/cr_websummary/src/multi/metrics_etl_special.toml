@@ -56,9 +56,6 @@ group_by_key = "fastq_id"
 tier = "Library"
 group_by_key = "fastq_id"
 
-    [sequencing_metrics_q30.conditions]
-    has_q30_scores = true
-
     [sequencing_metrics_q30.fastq_id]
     header = "Fastq ID"
     type = "String"
@@ -66,6 +63,7 @@ group_by_key = "fastq_id"
     [sequencing_metrics_q30.q30_barcode]
     json_key = "q30_barcode_frac"
     type = "Percent"
+    extract = "placeholder"
     header = "Q30 barcodes"
 
         [[sequencing_metrics_q30.q30_barcode.alerts]]
@@ -101,6 +99,7 @@ group_by_key = "fastq_id"
     [sequencing_metrics_q30.q30_umi]
     json_key = "q30_umi_frac"
     type = "Percent"
+    extract = "placeholder"
     header = "Q30 UMI"
 
         [[sequencing_metrics_q30.q30_umi.alerts]]
@@ -112,6 +111,7 @@ group_by_key = "fastq_id"
     [sequencing_metrics_q30.q30_read1]
     json_key = "q30_read1_frac"
     type = "Percent"
+    extract = "placeholder"
     header = "Q30 RNA read" # RNA read 1 is Illumina Read 2 and RNA read 2 is None except in paired end
 
         [[sequencing_metrics_q30.q30_read1.alerts]]
@@ -150,6 +150,24 @@ group_by_key = "ocm_barcode_id"
     type = "String"
 
     [vdj_library_metrics_per_ocm_barcode.vdj_cells_per_tag]
+    header = "VDJ cells"
+    type = "CountAndPercent"
+    transformer = "CellsFraction"
+
+[vdj_library_metrics_per_probe_barcode]
+tier = "Library"
+group_by_key = "probe_barcode_id"
+
+    [vdj_library_metrics_per_probe_barcode.probe_barcode_id]
+    json_key = "tag_id"
+    header = "Sample barcode ID"
+    type = "String"
+
+    [vdj_library_metrics_per_probe_barcode.sample_id]
+    header = "Sample ID"
+    type = "String"
+
+    [vdj_library_metrics_per_probe_barcode.vdj_cells_per_tag]
     header = "VDJ cells"
     type = "CountAndPercent"
     transformer = "CellsFraction"

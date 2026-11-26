@@ -15,6 +15,6 @@ stage RUN_KMEANS(
     in  string library,
     in  int    which_pca,
 ) using (
-    mem_gb   = 3,
+    mem_gb   = 2,
     volatile = strict,
 )

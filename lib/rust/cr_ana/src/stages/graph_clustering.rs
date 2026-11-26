@@ -1,12 +1,12 @@
 //! Graph-clustering (Louvain) + merge-clusters stage code
-#![expect(missing_docs)]
 
 use crate::io::{csv, h5};
 use crate::louvain::{run_louvain, run_louvain_parallel};
 use crate::types::{ClusteringResult, ClusteringType, H5File, ReductionType};
 use anyhow::{Context, Result};
-use cr_types::reference::feature_reference::FeatureType;
+use cr_types::FeatureType;
 use hdf5_io::matrix::read_adaptive_csr_matrix;
+use itertools::Itertools;
 use log::info;
 use martian::{MartianRover, MartianStage, Resource, StageDef};
 use martian_derive::{MartianStruct, make_mro};
@@ -95,6 +95,7 @@ pub struct GraphClusteringChunkInputs {
     feature_type: FeatureType,
 }
 
+/// Martian stage for graph clustering.
 pub struct GraphClusteringStage;
 
 #[make_mro(stage_name = RUN_GRAPH_CLUSTERING, volatile = strict)]
@@ -188,7 +189,7 @@ impl MartianStage for GraphClusteringStage {
                         .copied()
                         .with_context(|| format!("barcode {x} not found in barcode to cluster map"))
                 })
-                .collect::<Result<_>>()?;
+                .try_collect()?;
             Some(Array::from_vec(init_clusters))
         } else {
             None
@@ -261,7 +262,7 @@ impl MartianStage for GraphClusteringStage {
                         labels[nbr]
                     }
                 })
-                .collect::<Vec<_>>()
+                .collect()
         } else {
             labels
         };
@@ -272,7 +273,7 @@ impl MartianStage for GraphClusteringStage {
         let labels = merge_clusters(&matrix, &proj, labels)
             .into_iter()
             .map(|v| v as i64 + 1)
-            .collect::<Vec<_>>();
+            .collect();
         let result =
             ClusteringResult::new(ClusteringType::Louvain, chunk_args.feature_type, labels);
         let clusters_h5 = rover.make_path("clusters_h5");

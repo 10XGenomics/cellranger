@@ -1,12 +1,12 @@
 //! Corrects sequencing errors in barcodes, allowing up to one mismatch.
-#![deny(missing_docs)]
 
 use crate::whitelist::Whitelist;
 use crate::{BarcodeSegment, BarcodeSegmentState, BcSegQual, BcSegSeq};
 use metric::{Histogram, SimpleHistogram};
+use serde::{Deserialize, Serialize};
 
 const BC_MAX_QV: u8 = 66; // This is the illumina quality value
-pub(super) const BASE_OPTS: [u8; 4] = [b'A', b'C', b'G', b'T'];
+pub(super) const BASE_OPTS: [u8; 4] = *b"ACGT";
 type Of64 = ordered_float::NotNan<f64>;
 
 /// Implement the standard 10x barcode correction algorithm.
@@ -41,6 +41,13 @@ impl BarcodeCorrector {
         &self.whitelist
     }
 
+    /// Return the pre-correction barcode count prior, so a deferred path can
+    /// apply it to a serialized candidate list via
+    /// [`crate::CorrectSubNotIndel::decide`].
+    pub fn bc_counts(&self) -> &SimpleHistogram<BcSegSeq> {
+        &self.bc_counts
+    }
+
     /// Attempt to correct a non-whitelist barcode sequence onto the whitelist.
     ///
     /// For a description of the correction methods, see comments in BarcodeCorrectionMethod
@@ -71,6 +78,35 @@ impl BarcodeCorrector {
     }
 }
 
+/// Count-independent classification of a single invalid barcode segment's
+/// one-edit correction, produced without consulting the barcode-count prior.
+///
+/// The count-free half of the corrector kernel: `ALIGN_FIRST_PROCESS_READS`
+/// uses it to resolve the provably count-independent single-candidate case in
+/// place, deferring only count-contested reads. It mirrors the enumeration of
+/// the corresponding [`CorrectBarcode`] strategy, so the cardinality test
+/// (`1` vs `≥ 2`) agrees with the count-based corrector's outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UniqueCorrection {
+    /// No whitelist candidate in the one-edit neighbourhood. The count-based
+    /// corrector would also return `None` (barcode stays invalid) regardless of
+    /// counts.
+    NoCandidate,
+    /// Exactly one whitelist candidate, reachable by a **substitution**. The
+    /// count-based corrector accepts it with likelihood ratio `1.0 ≥ threshold`
+    /// for any count prior, so it can be corrected in place. Carries the
+    /// canonical (translated) sequence.
+    UniqueSubstitution(BcSegSeq),
+    /// Exactly one whitelist candidate, reachable only by an **indel**. Under
+    /// `CorrectSubNotIndel` this becomes `InvalidIndel` (barcode dropped)
+    /// count-independently; callers that do not handle indels treat it as a
+    /// deferral.
+    UniqueIndel(BcSegSeq),
+    /// Two or more whitelist candidates: the winner depends on the count prior,
+    /// so the caller must defer to the count-based corrector.
+    CountDependent,
+}
+
 /// Correct a barcode.
 pub trait CorrectBarcode {
     /// Return the corrected barcode and distance.
@@ -81,6 +117,16 @@ pub trait CorrectBarcode {
         observed_segment: BarcodeSegment,
         qual: Option<BcSegQual>,
     ) -> Option<(BarcodeSegment, u16)>;
+
+    /// Classify the count-independent one-edit correction of an invalid segment
+    /// without consulting the count prior. See [`UniqueCorrection`].
+    ///
+    /// The default is conservative (`CountDependent`), so any strategy that does
+    /// not override it always defers to the count-based corrector — never
+    /// resolving in place — which is always byte-identity-safe.
+    fn unique_correction(&self, _whitelist: &Whitelist, _observed: &BcSegSeq) -> UniqueCorrection {
+        UniqueCorrection::CountDependent
+    }
 }
 
 /// The minimum likelihood threshold to accept a barcode correction.
@@ -112,6 +158,25 @@ impl Default for Posterior {
     }
 }
 
+/// One candidate for the quality-weighted [`Posterior`] corrector: a translated
+/// (canonical) whitelist neighbour reached by a single substitution, paired with
+/// the (capped) quality value at the substituted position — exactly what
+/// [`Posterior::decide`] needs to recompute the per-candidate likelihood.
+pub type PosteriorCandidate = (BcSegSeq, u8);
+
+/// The count-free output of [`Posterior::enumerate`]: the per-candidate
+/// `(canonical seq, qv)` list in enumeration order, plus the quality-only
+/// `expected_errors` sum. [`Posterior::decide`] applies the count prior to this.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PosteriorCandidates {
+    /// Substitution candidates `(canonical whitelist seq, capped qv)`, in the
+    /// per-position/per-base enumeration order [`Posterior::correct_barcode`] uses.
+    pub candidates: Vec<PosteriorCandidate>,
+    /// `Σ probability(qual[pos])` over all positions (quality-only). Gates the
+    /// correction against `max_expected_barcode_errors`.
+    pub expected_errors: f64,
+}
+
 impl CorrectBarcode for Posterior {
     fn correct_barcode(
         &self,
@@ -120,12 +185,43 @@ impl CorrectBarcode for Posterior {
         observed_segment: BarcodeSegment,
         qual: Option<BcSegQual>,
     ) -> Option<(BarcodeSegment, u16)> {
-        let mut a = observed_segment.sequence().seq().to_owned(); // Create a copy
+        self.decide(
+            &Self::enumerate(whitelist, observed_segment, qual),
+            bc_counts,
+        )
+    }
+}
+
+impl Posterior {
+    /// Enumerate, count-free, the single-substitution whitelist candidates and
+    /// their quality weights — the *enumerate* half of the corrector.
+    ///
+    /// Scans every position × alternative base (in that order), translating each
+    /// whitelist hit to canonical form and pairing it with the (capped) quality at
+    /// the substituted position. For a `Plain`/`Trans` whitelist,
+    /// `exact_match_with_translation` yields exactly the canonical content
+    /// `check_and_update` would set, so [`Self::decide`] reconstructs the identical
+    /// `ValidAfterCorrection` segment.
+    ///
+    /// A `SpatialHd` whitelist is *not* content-equivalent — `check_and_update`
+    /// sets `SpatialIndex` content there whereas this path reconstructs `Sequence`
+    /// content — but `Posterior` only ever corrects gel-bead/probe segments, which
+    /// carry `Plain`/`Trans` whitelists; `SpatialHd` segments route to the
+    /// `CorrectionMap` corrector instead. The `debug_assert!` pins that invariant.
+    pub fn enumerate(
+        whitelist: &Whitelist,
+        observed_segment: BarcodeSegment,
+        qual: Option<BcSegQual>,
+    ) -> PosteriorCandidates {
         assert!(observed_segment.state == BarcodeSegmentState::Invalid);
-
-        let mut best_option: Option<(Of64, BarcodeSegment)> = None;
-        let mut total_likelihood = Of64::try_from(0.0).unwrap();
-
+        debug_assert!(
+            !matches!(whitelist, Whitelist::SpatialHd(_)),
+            "Posterior correction requires a Plain/Trans whitelist; a SpatialHd segment \
+             would need its SpatialIndex content, which this enumerate/decide path does \
+             not reconstruct (SpatialHd routes to the CorrectionMap corrector)"
+        );
+        let mut a = observed_segment.sequence().seq().to_owned();
+        let mut candidates = Vec::new();
         for pos in 0..a.len() {
             let qv = qual.map_or(BC_MAX_QV, |q| q[pos].min(BC_MAX_QV));
             let existing = a[pos];
@@ -134,31 +230,55 @@ impl CorrectBarcode for Posterior {
                     continue;
                 }
                 a[pos] = val;
-                let mut trial_bc = BarcodeSegment::with_sequence(&a, observed_segment.state);
-
-                if whitelist.check_and_update(&mut trial_bc) {
-                    // Apply additive (Laplace) smoothing.
-                    let raw_count = bc_counts.get(trial_bc.sequence());
-                    let bc_count = 1 + raw_count;
-                    let prob_edit = Of64::try_from(probability(qv)).unwrap();
-                    let likelihood = prob_edit * Of64::try_from(bc_count as f64).unwrap();
-                    match best_option {
-                        None => best_option = Some((likelihood, trial_bc)),
-                        Some(old_best) => best_option = Some(old_best.max((likelihood, trial_bc))),
-                    }
-                    total_likelihood += likelihood;
+                if let Some(canonical) =
+                    whitelist.exact_match_with_translation(&BcSegSeq::from_bytes(&a))
+                {
+                    candidates.push((canonical, qv));
                 }
             }
             a[pos] = existing;
         }
-        drop(a);
+        let expected_errors: f64 = qual.map_or(0.0, |q| q.iter().copied().map(probability).sum());
+        PosteriorCandidates {
+            candidates,
+            expected_errors,
+        }
+    }
+
+    /// Apply the count prior to a [`Self::enumerate`] output, selecting the
+    /// maximum-likelihood whitelist barcode — the *decide* half of the corrector.
+    ///
+    /// Reproduces [`Self::correct_barcode`] exactly: `likelihood =
+    /// probability(qv) × (1 + count)` per candidate, accept the best iff
+    /// `expected_errors < max_expected_barcode_errors` and `best / Σ ≥ threshold`.
+    pub fn decide(
+        &self,
+        candidates: &PosteriorCandidates,
+        bc_counts: &SimpleHistogram<BcSegSeq>,
+    ) -> Option<(BarcodeSegment, u16)> {
+        let mut best_option: Option<(Of64, BarcodeSegment)> = None;
+        let mut total_likelihood = Of64::try_from(0.0).unwrap();
+
+        for &(canonical, qv) in &candidates.candidates {
+            // Apply additive (Laplace) smoothing.
+            let bc_count = 1 + bc_counts.get(&canonical);
+            let prob_edit = Of64::try_from(probability(qv)).unwrap();
+            let likelihood = prob_edit * Of64::try_from(bc_count as f64).unwrap();
+            let trial_bc = BarcodeSegment::with_sequence(
+                canonical.seq(),
+                BarcodeSegmentState::ValidAfterCorrection,
+            );
+            match best_option {
+                None => best_option = Some((likelihood, trial_bc)),
+                Some(old_best) => best_option = Some(old_best.max((likelihood, trial_bc))),
+            }
+            total_likelihood += likelihood;
+        }
 
         let thresh = Of64::try_from(self.bc_confidence_threshold).ok()?;
 
-        let expected_errors: f64 = qual.map_or(0.0, |q| q.iter().copied().map(probability).sum());
-
         if let Some((best_like, best_bc)) = best_option
-            && expected_errors < self.max_expected_barcode_errors
+            && candidates.expected_errors < self.max_expected_barcode_errors
             && best_like / total_likelihood >= thresh
         {
             return Some((best_bc, 1)); // 1-Hamming distance
@@ -194,6 +314,56 @@ mod test {
                 bc_confidence_threshold,
             },
         )
+    }
+
+    /// `enumerate` then `decide` reproduces `correct_barcode`: enumerating the
+    /// single-substitution neighbours (with per-base quality) and applying the
+    /// count prior yields the same correction as the one-shot path.
+    #[test]
+    fn posterior_enumerate_then_decide() {
+        let mut wl = TxHashSet::default();
+        let good = BcSegSeq::from_bytes(b"AAAAA");
+        wl.insert(good);
+        wl.insert(BcSegSeq::from_bytes(b"ACGTT"));
+        let mut counts = SimpleHistogram::default();
+        counts.insert(good, 50);
+        let whitelist = Whitelist::Plain(wl);
+        let strategy = Posterior::default();
+        let qual = BcSegQual::from_bytes(&[40, 40, 40, 40, 40]);
+
+        // "AAAAT" is one substitution (pos 4) from the whitelist entry "AAAAA".
+        let observed = BarcodeSegment::with_sequence(b"AAAAT", BarcodeSegmentState::Invalid);
+        let cands = Posterior::enumerate(&whitelist, observed, Some(qual));
+        assert!(
+            cands
+                .candidates
+                .iter()
+                .any(|&(seq, qv)| seq == good && qv == 40),
+            "the whitelist neighbour must be enumerated with its substituted-base qv",
+        );
+        assert!((cands.expected_errors - 5.0 * probability(40)).abs() < 1e-12);
+
+        // decide corrects to the neighbour, and equals the direct correction.
+        let (seg, dist) = strategy.decide(&cands, &counts).expect("a correction");
+        assert_eq!(seg.sequence(), &good);
+        assert_eq!(seg.state, BarcodeSegmentState::ValidAfterCorrection);
+        assert_eq!(dist, 1);
+        assert_eq!(
+            strategy.correct_barcode(&whitelist, &counts, observed, Some(qual)),
+            Some((seg, dist)),
+        );
+
+        // No single-substitution neighbour ⇒ empty enumeration ⇒ no correction.
+        let none = BarcodeSegment::with_sequence(b"TTTTT", BarcodeSegmentState::Invalid);
+        assert!(
+            Posterior::enumerate(&whitelist, none, Some(qual))
+                .candidates
+                .is_empty()
+        );
+        assert_eq!(
+            strategy.decide(&Posterior::enumerate(&whitelist, none, Some(qual)), &counts),
+            None,
+        );
     }
 
     #[test]

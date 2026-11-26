@@ -15,40 +15,47 @@ opt-level = 3
 split-debuginfo = 'unpacked'
 
 [workspace]
-members = ['barcode', 'barcode_extensions', 'barcodes_folder', 'bazel_utils', 'byteseq', 'clonotype_assigner', 'cloud_utils', 'cr_aggr', 'cr_ana', 'cr_bam', 'cr_h5', 'cr_lib', 'cr_types', 'cr_vdj', 'cr_websummary', 'cr_wrap', 'fast_utils', 'jibes_o3', 'json_report_derive', 'metric', 'metric_derive', 'multi', 'multiconfig_converter', 'par_proc', 'pyanyhow', 'slide_design', 'souporcell', 'stats', 'transcriptome', 'tx_annotation', 'umi', 'vartrix', 'vdj_asm_asm', 'vdj_asm_utils', 'vdj_filter_barcodes', 'vdj_proto', 'vdj_reference', 'websummary_build', 'websummary_derive', 'amino', 'enclone_proto', 'enclone_process', 'equiv', 'graph_simple', 'hyperbase', 'io_utils', 'kmer_lookup', 'string_utils', 'vdj_ann', 'vdj_ann_ref', 'vdj_types', 'vector_utils']
+members = ['barcode', 'barcode_extensions', 'barcodes_folder', 'bazel_utils', 'byteseq', 'clonotype_assigner', 'cloud_utils', 'cr_aggr', 'cr_ana', 'cr_bam', 'cr_h5', 'cr_lib', 'cr_types', 'cr_vdj', 'cr_websummary', 'cr_wrap', 'fast_utils', 'io', 'jibes_o3', 'json_report_derive', 'metric', 'metric_derive', 'multi', 'multiconfig_converter', 'par_proc', 'pyanyhow', 'slide_design', 'souporcell', 'stats', 'transcriptome', 'tx_annotation', 'umi', 'universal_io', 'vartrix', 'vdj_asm_asm', 'vdj_asm_utils', 'vdj_filter_barcodes', 'vdj_proto', 'vdj_reference', 'websummary_build', 'websummary_derive', 'amino', 'enclone_proto', 'enclone_process', 'equiv', 'graph_simple', 'hyperbase', 'io_utils', 'kmer_lookup', 'string_utils', 'vdj_ann', 'vdj_types', 'vector_utils']
 resolver = '2'
 
 [workspace.dependencies]
+async-trait = '0.1'
+aws-credential-types = '1'
+base64 = '0.23'
 bincode = '1'
-bio = '3'
+bio = '4'
 bio-types = '1'
 bitflags = '2'
 byteorder = '1'
 criterion = '0.8'
+crossbeam-channel = '0.5'
 csv = '1'
 ctor = '1.0'
 debruijn = '0.3'
 digest-io = '0.1'
 docopt = '1'
 file_diff = '1'
+futures = '0.3'
 glob = '0.3'
 heck = '0.5'
 hex = '0.4'
 hostname = '0.4'
+indexmap = '2'
 indoc = '2'
-itertools = '0.14'
+itertools = '0.15'
 lazy_static = '1'
 libc = '0.2'
 log = '0.4'
 lz4 = '1'
 memchr = '2'
-ndarray = '0.16'
-ndarray-stats = '0.6'
+ndarray = '0.17'
+ndarray-linalg = '0.18'
+ndarray-stats = '0.7'
+noisy_float = '0.2'
 nom_locate = '4'
-noodles-bgzf = '0.47'
 num-traits = '0.2'
-numpy = '0.25'
-parquet_derive = '58'
+numpy = '0.29'
+parquet_derive = '60'
 permutation = '0.4'
 petgraph = '0.8'
 plotly = '0.14'
@@ -60,17 +67,20 @@ prost-build = '0.14'
 quote = '1'
 rand_distr = '0.6'
 rayon = '1'
+rstar = '0.13'
 serde_with = '3'
 sha1 = '0.11'
 sha2 = '0.11'
 strsim = '0.11'
-syn = '2'
+syn = '3'
 tempfile = '3'
 thiserror = '2'
 thousands = '0.2'
 tiff = '0.11'
 toml = '1'
 triple_accel = '0.4'
+url = '2.5.8'
+zstd = '0.14'
 
 [workspace.dependencies.ahash]
 default-features = false
@@ -84,6 +94,16 @@ version = '1'
 [workspace.dependencies.arrayvec]
 features = ['serde']
 version = '0.7'
+
+[workspace.dependencies.aws-config]
+default-features = false
+features = ['behavior-version-latest', 'credentials-process', 'rt-tokio', 'sso']
+version = '1.12'
+
+[workspace.dependencies.aws-smithy-http-client]
+default-features = false
+features = ['rustls-ring']
+version = '1.5'
 
 [workspace.dependencies.blas-src]
 branch = 'main'
@@ -150,6 +170,10 @@ version = '0.25'
 features = ['json', 'redactions', 'ron', 'yaml']
 version = '1'
 
+[workspace.dependencies.leiden]
+branch = 'main'
+git = 'https://github.com/10XGenomics/scan-rs'
+
 [workspace.dependencies.martian]
 branch = 'master'
 git = 'https://github.com/martian-lang/martian-rust'
@@ -162,17 +186,27 @@ git = 'https://github.com/martian-lang/martian-rust'
 branch = 'master'
 git = 'https://github.com/martian-lang/martian-rust'
 
-[workspace.dependencies.minimap2]
-features = ['htslib']
-version = '0.1.31'
-
 [workspace.dependencies.ndarray-npy]
 default-features = false
-version = '0.9'
+version = '0.10'
+
+[workspace.dependencies.niffler]
+default-features = false
+features = ['gz', 'zstd']
+version = '3.0.2'
 
 [workspace.dependencies.nom]
 default-features = false
 version = '7'
+
+[workspace.dependencies.noodles-bgzf]
+features = ['libdeflate']
+version = '0.52'
+
+[workspace.dependencies.object_store]
+default-features = false
+features = ['fs', 'aws-base', 'gcp-base', 'azure-base', 'reqwest', 'ring']
+version = '0.14.2'
 
 [workspace.dependencies.orbit]
 branch = 'master'
@@ -185,14 +219,18 @@ version = '>=3, <6'
 [workspace.dependencies.parquet]
 default-features = false
 features = ['zstd', 'json']
-version = '58'
+version = '60'
 
 [workspace.dependencies.pyo3]
 features = ['extension-module', 'abi3-py312']
-version = '0.25'
+version = '0.29'
 
 [workspace.dependencies.qd]
 git = 'https://github.com/Barandis/qd'
+
+[workspace.dependencies.rammap]
+package = 'rammap-core'
+version = '1.2.0'
 
 [workspace.dependencies.rand]
 default-features = false
@@ -204,6 +242,11 @@ default-features = false
 features = ['std', 'perf']
 version = '1'
 
+[workspace.dependencies.reqwest]
+default-features = false
+features = ['native-tls']
+version = '0.13'
+
 [workspace.dependencies.rust-htslib]
 default-features = false
 features = ['serde_feature', 'libdeflate']
@@ -212,6 +255,10 @@ version = '1'
 [workspace.dependencies.rustix]
 features = ['fs', 'param', 'process', 'system']
 version = '1'
+
+[workspace.dependencies.scan-rs]
+branch = 'main'
+git = 'https://github.com/10XGenomics/scan-rs'
 
 [workspace.dependencies.scan-types]
 branch = 'main'
@@ -240,7 +287,7 @@ git = 'https://github.com/10XGenomics/scan-rs'
 
 [workspace.dependencies.statrs]
 default-features = false
-version = '0.18'
+version = '0.19'
 
 [workspace.dependencies.strum]
 features = ['derive']
@@ -250,13 +297,17 @@ version = '0.28'
 branch = 'master'
 git = 'https://github.com/10XGenomics/websummary'
 
+[workspace.dependencies.tokio]
+features = ['rt-multi-thread']
+version = '1.53.1'
+
 [workspace.dependencies.uuid]
 features = ['v4']
 version = '1'
 
 [workspace.dependencies.zip]
 default-features = false
-version = '8'
+version = '9'
 
 [workspace.lints]
 [workspace.lints.clippy]
@@ -270,7 +321,6 @@ explicit_into_iter_loop = 'deny'
 explicit_iter_loop = 'deny'
 filter_map_next = 'deny'
 flat_map_option = 'deny'
-from_iter_instead_of_collect = 'deny'
 ignored_unit_patterns = 'deny'
 implicit_clone = 'deny'
 inefficient_to_string = 'deny'

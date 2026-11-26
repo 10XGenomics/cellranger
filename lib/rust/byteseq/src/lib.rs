@@ -1,8 +1,6 @@
 //! Crate for dealing with dna sequences represented as a byte vector
 #![deny(missing_docs)]
 
-use std::borrow::Borrow;
-
 const COMPLEMENT: [u8; 256] = make_complement_map();
 
 const fn make_complement_map() -> [u8; 256] {
@@ -31,24 +29,6 @@ const fn complement(a: u8) -> u8 {
 }
 
 /// An iterator over the reverse complement of given text (IUPAC alphabet supported).
-pub fn revcomp_iter<C, T>(text: T) -> impl Iterator<Item = u8>
-where
-    C: Borrow<u8>,
-    T: IntoIterator<Item = C>,
-    T::IntoIter: DoubleEndedIterator,
-{
-    text.into_iter().rev().map(|a| complement(*a.borrow()))
-}
-
-/// Calculate reverse complement of given text (IUPAC alphabet supported).
-pub fn revcomp<C, T>(text: T) -> Vec<u8>
-where
-    C: Borrow<u8>,
-    T: IntoIterator<Item = C>,
-    T::IntoIter: DoubleEndedIterator,
-{
-    text.into_iter()
-        .rev()
-        .map(|a| complement(*a.borrow()))
-        .collect()
+pub fn revcomp(text: &[u8]) -> impl Iterator<Item = u8> {
+    text.iter().rev().map(|&c| complement(c))
 }

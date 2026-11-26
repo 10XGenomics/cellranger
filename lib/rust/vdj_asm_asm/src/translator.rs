@@ -1,18 +1,14 @@
-//!
 //! Create read data object that the assembler needs from a
 //! vector of rna reads. This is likely a patch until the more structured
 //! form of data makes its way deep into the assembler
-//!
-#![deny(missing_docs)]
+
 use bitflags::bitflags;
-use cr_types::chemistry::ChemistryDef;
-use cr_types::rna_read::RnaRead;
+use byteseq::revcomp;
+use cr_types::{ChemistryDef, RnaRead};
 use debruijn::dna_string::DnaString;
-use fastq_set::WhichEnd;
-use fastq_set::metric_utils::ILLUMINA_QUAL_OFFSET;
-use fastq_set::sseq::HammingIterOpt;
+use fastq_set::{HammingIterOpt, ILLUMINA_QUAL_OFFSET, WhichEnd};
 use itertools::Itertools;
-use metric::{Histogram, SimpleHistogram};
+use metric::TxHasher;
 
 bitflags! {
     struct ReadFlags: u16 {
@@ -77,7 +73,7 @@ pub(super) fn make_read_data(
 
             if r1_revcomp {
                 (
-                    byteseq::revcomp(r1_seq),
+                    revcomp(&r1_seq).collect(),
                     r1_qual.into_iter().rev().collect(),
                 )
             } else {
@@ -113,7 +109,7 @@ pub(super) fn make_read_data(
             let (r2_seq, r2_qual) = {
                 if r2_revcomp == Some(true) {
                     (
-                        byteseq::revcomp(r2_seq),
+                        revcomp(&r2_seq).collect(),
                         r2_qual.into_iter().rev().collect(),
                     )
                 } else {
@@ -157,13 +153,15 @@ pub(super) fn correct_umis(
     chemistry_def: &ChemistryDef,
 ) -> (i32, UmiSortedReads) {
     let mut ncorrected = 0;
-    let umi_counts = SimpleHistogram::from_iter_owned(rna_reads.iter().map(RnaRead::umi));
+    let umi_counts = rna_reads
+        .iter()
+        .counts_by_with_hasher(RnaRead::umi, TxHasher);
     for read in &mut *rna_reads {
         let umi = read.umi();
-        let self_count = umi_counts.get(&umi);
+        let self_count = umi_counts[&umi];
         if let Some(other) = umi
             .one_hamming_iter(HammingIterOpt::MutateNBase) // Among UMIs 1 HD away from this UMI
-            .find(|u| umi_counts.get(u) >= 10 * self_count)
+            .find(|x| *umi_counts.get(x).unwrap_or(&0) >= 10 * self_count)
         {
             ncorrected += 1;
             read.correct_umi(other.seq());

@@ -1,16 +1,12 @@
 //! Martian stage MERGE_MOLECULES
-#![expect(missing_docs)]
 
 use anyhow::Result;
 use barcode::BarcodeContent;
-use cr_h5::molecule_info::{
+use cr_h5::{
     BarcodeIdxType, LibraryIdxType, MoleculeInfoIterator, MoleculeInfoReader, MoleculeInfoWriter,
     bin_barcodes, open_for_modification, trim_barcodes,
 };
-use cr_types::aggr::CountAggrSampleDef;
-use cr_types::probe_set::Probe;
-use cr_types::reference::feature_reference::FeatureReference;
-use cr_types::{LibraryInfo, aggr};
+use cr_types::{AggrLibraryInfo, CountAggrSampleDef, FeatureReference, LibraryInfo, Probe};
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro, martian_filetype};
@@ -27,7 +23,7 @@ martian_filetype!(H5File, "h5");
 #[derive(Debug, Deserialize, Clone, MartianStruct)]
 pub struct MergeMoleculesStageInputs {
     sample_defs: Vec<CountAggrSampleDef>,
-    libraries: Vec<aggr::LibraryInfo>,
+    libraries: Vec<AggrLibraryInfo>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, MartianStruct)]
@@ -50,6 +46,7 @@ pub struct MergeMoleculesStageOutputs {
 // NOTE: Sync with switchboard.py
 const HD_BINNING_SCALE: u32 = 8;
 
+/// Martian stage MERGE_MOLECULES
 pub struct MergeMolecules;
 
 #[make_mro(volatile = strict)]
@@ -163,7 +160,7 @@ impl MartianStage for MergeMolecules {
         let mut total_rows = 0;
 
         struct Lib {
-            lib: aggr::LibraryInfo,
+            lib: AggrLibraryInfo,
             index: usize,
         }
         let libraries: Vec<Lib> = args
@@ -272,7 +269,7 @@ impl MartianStage for MergeMolecules {
             metrics.push(out_metrics);
 
             let unique_gem_groups: TxHashSet<_> =
-                MoleculeInfoReader::iter_gem_groups(&in_h5)?.collect::<Result<_>>()?;
+                MoleculeInfoReader::iter_gem_groups(&in_h5)?.try_collect()?;
             for x in unique_gem_groups {
                 gem_group_barcode_ranges.insert(
                     gg_map[x as usize].to_string(),
@@ -399,9 +396,7 @@ fn get_fref_and_probes(
 #[cfg(test)]
 mod merge_molecules_tests {
     use super::*;
-    use cr_types::reference::feature_reference::FeatureReferenceFile;
-    use cr_types::{LibraryType, UmiCount};
-    use martian::MartianTempFile;
+    use cr_types::{FeatureReferencePath, LibraryType, RnaLibraryInfo, UmiCount};
     use std::io::Write;
     use tempfile::TempDir;
     use umi::UmiType;
@@ -441,8 +436,12 @@ mod merge_molecules_tests {
     #[test]
     fn test_merge_molecules_1() {
         let feature_def = {
-            let fcsv = FeatureReferenceFile::tempfile().expect("Failed to create temp file");
-            let mut writer = fcsv.buf_writer().unwrap();
+            let tmp = tempfile::Builder::new()
+                .suffix(".csv")
+                .tempfile()
+                .expect("Failed to create temp file");
+            let fcsv = FeatureReferencePath::from(tmp.path());
+            let mut writer = std::io::BufWriter::new(tmp.reopen().unwrap());
             write!(
                 &mut writer,
                 "id,name,read,pattern,sequence,feature_type
@@ -474,7 +473,7 @@ mod merge_molecules_tests {
             .map(|barcodes| {
                 let tfile = tempfile::NamedTempFile::new().expect("Failed to create temp file");
 
-                let library_info = [LibraryInfo::Count(cr_types::rna_read::LibraryInfo {
+                let library_info = [LibraryInfo::Count(RnaLibraryInfo {
                     library_id: 0,
                     gem_group: 0,
                     target_set_name: None,
@@ -529,7 +528,7 @@ mod merge_molecules_tests {
         let libraries: Vec<_> = tfiles
             .iter()
             .enumerate()
-            .map(|(i, _)| aggr::LibraryInfo {
+            .map(|(i, _)| AggrLibraryInfo {
                 library_id: i as u16,
                 library_type: Some("Gene Expression".into()),
                 gem_group: i as u16,

@@ -11,7 +11,7 @@ import math
 from dataclasses import asdict, dataclass
 
 import martian
-import numpy as np
+import onnxruntime as ort
 
 import cellranger.matrix as cr_matrix
 from cellranger.cell_typing.azimuth.annotate import AzimuthNN
@@ -26,7 +26,7 @@ stage CALL_AZIMUTH_CELL_TYPES(
     in  string          sample_desc,
     in  h5              filtered_matrix,
     in  string          cell_annotation_model,
-    in  file            tenx_cloud_token_path,
+    in  path            tenx_cloud_token_path,
     in  string          pipestance_type,
     in  bool            override_num_bc_limit,
     in  bool            is_pd,
@@ -41,12 +41,17 @@ stage CALL_AZIMUTH_CELL_TYPES(
     in  int             chunk_ind_end,
     out csv             cell_types_csv,
 ) using (
-    mem_gb = 4,
+    mem_gb   = 2,
+    volatile = strict,
 )
 """
 
 PROCESSING_CHUNK_SIZE = 8_192
 PROCESSING_MODEL_BATCH_SIZE = 256
+# onnxruntime defaults to intra-op parallelism across all physical cores when
+# no SessionOptions are supplied, so the chunk's thread request must match
+# the thread count we actually constrain it to.
+NUM_THREADS = 4
 
 
 @dataclass
@@ -59,7 +64,7 @@ class RunInfo:
     is_cra: bool
 
 
-def split(args):
+def split(args):  # noqa: ANN001, ANN201
     if not args.filtered_matrix:
         return {
             "chunks": [],
@@ -89,15 +94,11 @@ def split(args):
     martian.log_info(f"non-zero GEX entries = {non_zero_entries}")
     if non_zero_entries == 0:
         martian.log_info("Disabling because there are zero non-zero GEX entries!")
-        return {
-            "chunks": [],
-            "join": {"__mem_gb": 1},
-        }
+        return {"chunks": [], "join": {"__mem_gb": 1}}
 
     num_features, num_bcs, _nnz = cr_matrix.CountMatrix.load_dims_from_h5(args.filtered_matrix)
-    matrix_mem_gb = cr_matrix.CountMatrix.get_mem_gb_from_matrix_h5(args.filtered_matrix)
 
-    processing_boundaries = list(np.arange(0, num_bcs, PROCESSING_CHUNK_SIZE)) + [num_bcs]
+    processing_boundaries = [*range(0, num_bcs, PROCESSING_CHUNK_SIZE), num_bcs]
 
     total_number_of_classes = get_total_number_of_classes()
     print(f"{total_number_of_classes=}")
@@ -110,8 +111,15 @@ def split(args):
         {
             "chunk_ind_start": int(start_ind),
             "chunk_ind_end": int(end_ind),
-            "__mem_gb": matrix_mem_gb + dense_matrix_mem_gb + softmax_mem_gb,
+            "__mem_gb": cr_matrix.CountMatrix.get_mem_gb_from_matrix_h5(
+                args.filtered_matrix,
+                col_start=int(start_ind),
+                col_end=int(end_ind),
+            )
+            + dense_matrix_mem_gb
+            + softmax_mem_gb,
             "__vmem_gb": 128,
+            "__threads": NUM_THREADS,
         }
         for (start_ind, end_ind) in itertools.pairwise(processing_boundaries)
     ]
@@ -124,16 +132,22 @@ def split(args):
     }
 
 
-def main(args, outs):
-    feature_bc_matrix = (
-        cr_matrix.CountMatrix.load_h5_file(args.filtered_matrix)
-        .select_features_by_types([GENE_EXPRESSION_LIBRARY_TYPE])
-        .select_barcodes(np.arange(args.chunk_ind_start, args.chunk_ind_end))
-    )
+def main(args, outs):  # noqa: ANN001, ANN201
+    feature_bc_matrix = cr_matrix.CountMatrix.load_h5_file(
+        args.filtered_matrix, col_start=args.chunk_ind_start, col_end=args.chunk_ind_end
+    ).select_features_by_types([GENE_EXPRESSION_LIBRARY_TYPE])
     chunk_fbm_h5_path = martian.make_path("chunk_fbm.h5").decode()
     feature_bc_matrix.save_h5_file(chunk_fbm_h5_path)
 
-    azimuth = AzimuthNN(eval_batch_size=PROCESSING_MODEL_BATCH_SIZE)
+    num_threads = martian.get_threads_allocation()
+    onnx_session_opts = ort.SessionOptions()
+    onnx_session_opts.intra_op_num_threads = num_threads
+    onnx_session_opts.inter_op_num_threads = 1
+    martian.log_info(f"Using {num_threads=} for onnx operations.")
+
+    azimuth = AzimuthNN(
+        eval_batch_size=PROCESSING_MODEL_BATCH_SIZE, onnx_session_options=onnx_session_opts
+    )
     azimuth.query_feature_barcode_matrix_h5(matrix_path=chunk_fbm_h5_path)
     azimuth.process_query()  # get the inputs in format that the model can be run
     _ = azimuth.run_inference_model()  # run the model
@@ -148,7 +162,7 @@ def main(args, outs):
     print(f"frac_returned_bcs={frac_returned_bcs}")
 
 
-def join(args, outs, _chunk_defs, chunk_outs):
+def join(args, outs, _chunk_defs, chunk_outs):  # noqa: ANN001, ANN201
     error_cell_type_results = CellTypeResults(
         model_used="Azimuth",
         skip_downstream=True,

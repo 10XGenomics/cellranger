@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
 #
 #

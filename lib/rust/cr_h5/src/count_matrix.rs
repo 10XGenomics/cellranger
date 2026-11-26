@@ -1,51 +1,50 @@
 //! A feature-barcode count matrix.
-#![expect(missing_docs)]
 
-use crate::iter::{H5Iterator, ThreadedH5Iterator};
+use crate::iter::{H5Iterator, ThreadedH5Iterator, streaming_buf_size};
 use crate::{
-    ChunkedWriter, ColumnAction, extend_dataset, feature_reference_io, make_column_ds,
-    scalar_attribute, write_column_ds,
+    ChunkedWriter, ColumnAction, extend_dataset, feature_reference_from_h5,
+    feature_reference_to_h5, make_column_ds, scalar_attribute, write_column_ds,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, ensure};
 use barcode::{Barcode, MAX_BARCODE_AND_GEM_GROUP_LENGTH};
-use cr_types::barcode_index::BarcodeIndex;
-use cr_types::reference::feature_reference::{FeatureDef, FeatureReference, FeatureType};
-use cr_types::{BarcodeThenFeatureOrder, CountShardFile, FeatureBarcodeCount, H5File};
+use cr_types::{
+    BarcodeIndex, BarcodeThenFeatureOrder, CountShardFile, FeatureBarcodeCount, FeatureDef,
+    FeatureReference, FeatureType, H5File,
+};
 use hdf5::Group;
 use hdf5::types::{FixedAscii, VarLenAscii, VarLenUnicode};
 use itertools::{Itertools, zip_eq};
-use martian_derive::martian_filetype;
-use serde::{Deserialize, Serialize};
 use shardio::ShardReader;
 use std::collections::HashMap;
 use std::io::Write;
-use std::iter::zip;
 use std::mem::size_of;
 use std::ops::Range;
 use std::str::FromStr;
 
-// Group keys. Public so stages that write count-matrix-format H5 files (e.g.
-// WRITE_CRISPR_ONLY_MATRIX, SPLIT_PERTURBATION_MATRIX) source the group layout from the
-// canonical writer here rather than re-declaring the strings.
+/// Group key for matrix group.
 pub const MATRIX_GROUP: &str = "matrix";
+/// Group key for feature reference group.
 pub const FEATURE_REF_GROUP: &str = "features";
 
-const MATRIX_SHAPE_DATASET: &str = "shape";
+pub(crate) const MATRIX_SHAPE_DATASET: &str = "shape";
 
 // Dataset keys.
-const DATASET_DATA: &str = "data";
-const DATASET_BARCODES: &str = "barcodes";
-const DATASET_BARCODE_COUNT_OFFSETS: &str = "indptr";
-const DATASET_FEATURE_INDICES: &str = "indices";
+pub(crate) const DATASET_DATA: &str = "data";
+pub(crate) const DATASET_BARCODES: &str = "barcodes";
+pub(crate) const DATASET_BARCODE_COUNT_OFFSETS: &str = "indptr";
+pub(crate) const DATASET_FEATURE_INDICES: &str = "indices";
 
+/// Buffer size for count matrix HDF5 operations.
 pub const MAT_H5_BUF_SZ: usize = 1 << 20;
 
 const H5_FILETYPE_KEY: &str = "filetype";
-const MATRIX_H5_FILETYPE: &str = "matrix";
+pub(crate) const MATRIX_H5_FILETYPE: &str = "matrix";
 const MATRIX_H5_VERSION_KEY: &str = "version";
-const MATRIX_H5_VERSION: isize = 2;
+pub(crate) const MATRIX_H5_VERSION: isize = 2;
+
+/// Software version key in HDF5 file.
 pub const SOFTWARE_H5_VERSION_KEY: &str = "software_version";
-const H5_CHEMISTRY_DESC_KEY: &str = "chemistry_description";
+pub(crate) const H5_CHEMISTRY_DESC_KEY: &str = "chemistry_description";
 const H5_LIBRARY_ID_MAPPING_KEY: &str = "library_ids";
 const H5_ORIG_GEM_GROUP_MAPPING_KEY: &str = "original_gem_groups";
 
@@ -59,16 +58,23 @@ pub type BarcodeCountOffset = i64;
 /// A barcode, including the -N GEM well suffix.
 pub type BarcodeWithGemGroup = FixedAscii<MAX_BARCODE_AND_GEM_GROUP_LENGTH>;
 
-martian_filetype!(CountMatrixFile, "h5");
+#[expect(missing_docs)]
+mod filetypes {
+    use martian_derive::martian_filetype;
+    use serde::{Deserialize, Serialize};
+    martian_filetype!(CountMatrixFile, "h5");
+}
+pub use filetypes::CountMatrixFile;
 
 /// A feature-barcode count matrix HDF5 file.
 impl CountMatrixFile {
-    fn matrix_group(&self) -> Result<Group> {
+    pub(crate) fn matrix_group(&self) -> Result<Group> {
         Ok(hdf5::File::open(self)
             .with_context(|| format!("While opening {self:?}"))?
             .group(MATRIX_GROUP)?)
     }
 
+    /// Load the matrix dimensions from the file.
     pub fn load_dimensions(&self) -> Result<MatrixDimensions> {
         let matrix_group = self.matrix_group()?;
         let shape: Vec<i32> = matrix_group.dataset(MATRIX_SHAPE_DATASET)?.read_raw()?;
@@ -83,23 +89,32 @@ impl CountMatrixFile {
         })
     }
 
+    /// Read the feature reference of the matrix.
+    pub fn read_feature_reference(&self) -> Result<FeatureReference> {
+        feature_reference_from_h5(&self.matrix_group()?.group(FEATURE_REF_GROUP)?)
+    }
+
     /// Return the number of features in the matrix for each feature type.
     pub fn load_feature_type_counts(&self) -> Result<HashMap<FeatureType, usize>> {
         let matrix_group = self.matrix_group()?;
-        let feature_ref = feature_reference_io::from_h5(&matrix_group.group(FEATURE_REF_GROUP)?)?;
+        let feature_ref = feature_reference_from_h5(&matrix_group.group(FEATURE_REF_GROUP)?)?;
         Ok(feature_ref.num_features_per_type())
     }
 
-    // Return the amount of memory in GiB required for loading the matrix.
+    /// Return the amount of memory in GiB required for loading the matrix.
     pub fn estimate_mem_gib(&self) -> Result<f64> {
         Ok(self.load_dimensions()?.estimate_mem_gib())
     }
 
-    // Return the amount of memory in GiB required for loading the matrix in streaming mode.
+    /// Return the amount of memory in GiB required for loading the matrix in streaming mode.
     pub fn estimate_mem_gib_without_counts(&self) -> Result<f64> {
+        let matrix = self.matrix_group()?;
         let bcs_and_feats_gib = self.load_dimensions()?.estimate_mem_gib_without_counts();
-        // Add memory for a loaded chunk.
-        let chunks_gib = ((size_of::<Count>() + size_of::<FeatureIdx>()) * MAT_H5_BUF_SZ) as f64
+        // Memory for a loaded chunk of each streamed dataset.
+        let data_ds = matrix.dataset(DATASET_DATA)?;
+        let idx_ds = matrix.dataset(DATASET_FEATURE_INDICES)?;
+        let chunks_gib = (dataset_buf_bytes::<Count>(&data_ds)?
+            + dataset_buf_bytes::<FeatureIdx>(&idx_ds)?) as f64
             / (1024. * 1024. * 1024.);
         Ok(bcs_and_feats_gib + chunks_gib)
     }
@@ -134,6 +149,7 @@ impl CountMatrixFile {
         })
     }
 
+    /// Read barcodes from the matrix.
     pub fn read_barcodes(&self) -> Result<Vec<BarcodeWithGemGroup>> {
         let matrix = self.matrix_group()?;
         matrix
@@ -156,14 +172,33 @@ impl CountMatrixFile {
         Ok(BarcodesAndFeatures {
             barcodes: matrix.dataset(DATASET_BARCODES)?.read_raw()?,
             barcode_count_offsets: matrix.dataset(DATASET_BARCODE_COUNT_OFFSETS)?.read_raw()?,
-            feature_reference: feature_reference_io::from_h5(&matrix.group(FEATURE_REF_GROUP)?)?,
+            feature_reference: feature_reference_from_h5(&matrix.group(FEATURE_REF_GROUP)?)?,
         })
     }
 }
 
+/// Return the peak number of bytes needed to stream-read one buffer's worth
+/// of `dataset` into memory as `T`.
+///
+/// HDF5 decodes a chunk (decompress, then un-shuffle) into a buffer sized to
+/// the *on-disk* datatype before converting it to the type we request, so a
+/// dataset stored as a wider type than `T` (e.g. an externally-written matrix
+/// storing counts as `f64`) needs more scratch memory than `size_of::<T>()`
+/// alone would suggest. Budgets for that decode buffer (doubled, to cover the
+/// filter pipeline's own working buffer) plus our output buffer of `T`.
+fn dataset_buf_bytes<T>(dataset: &hdf5::Dataset) -> Result<usize> {
+    let buf_elems = streaming_buf_size(dataset, MAT_H5_BUF_SZ);
+    let on_disk_elem_size = dataset.dtype()?.size();
+    Ok(buf_elems * (2 * on_disk_elem_size + size_of::<T>()))
+}
+
+/// Dimensions of a count matrix.
 pub struct MatrixDimensions {
+    /// Number of features.
     pub num_features: usize,
+    /// Number of barcodes.
     pub num_barcodes: usize,
+    /// Number of non-zero entries.
     pub num_non_zeros: usize,
 }
 
@@ -199,8 +234,8 @@ impl MatrixDimensions {
 /// If use_async is true, short-lived threads will be spawned for loading the
 /// counts in the background. One chunk will be buffered at a time.
 pub struct CountMatrixStreaming {
-    #[allow(unused)]
     file: CountMatrixFile,
+    /// Barcodes and features metadata.
     pub bcs_and_features: BarcodesAndFeatures,
     use_async: bool,
 }
@@ -334,11 +369,9 @@ impl CountMatrixStreaming {
         let bc_idx_iter = self
             .bcs_and_features
             .barcode_count_offsets
-            .iter()
-            .copied()
-            .tuple_windows()
+            .array_windows()
             .enumerate()
-            .flat_map(|(bc_idx, (start, end))| {
+            .flat_map(|(bc_idx, &[start, end])| {
                 let count = (end - start).max(0);
                 std::iter::repeat_n(bc_idx, count as usize)
             });
@@ -365,19 +398,17 @@ impl CountMatrix for CountMatrixStreaming {}
 /// This makes sense to break out because this is usually the minority of
 /// memory consumed by the matrix and thus can be eagerly loaded.
 pub struct BarcodesAndFeatures {
-    barcodes: Vec<BarcodeWithGemGroup>,
-    barcode_count_offsets: Vec<BarcodeCountOffset>,
+    pub(crate) barcodes: Vec<BarcodeWithGemGroup>,
+    pub(crate) barcode_count_offsets: Vec<BarcodeCountOffset>,
+    /// The feature reference.
     pub feature_reference: FeatureReference,
 }
 
 impl BarcodesAndFeatures {
     /// Return an iterator over all barcodes and their range in the counts array.
     fn iter_barcode_ranges(&self) -> impl Iterator<Item = (&BarcodeWithGemGroup, Range<usize>)> {
-        zip(
-            &self.barcodes,
-            self.barcode_count_offsets.iter().tuple_windows(),
-        )
-        .map(|(barcode, (&start, &end))| (barcode, (start as usize..end as usize)))
+        zip_eq(&self.barcodes, self.barcode_count_offsets.array_windows())
+            .map(|(barcode, &[start, end])| (barcode, (start as usize..end as usize)))
     }
 }
 
@@ -386,7 +417,8 @@ impl BarcodesAndFeatures {
 pub struct CountMatrixEager {
     counts: Vec<Count>,
     feature_indices: Vec<FeatureIdx>,
-    bcs_and_features: BarcodesAndFeatures,
+    /// Barcodes and features.
+    pub bcs_and_features: BarcodesAndFeatures,
 }
 
 impl CountMatrixEager {
@@ -453,13 +485,13 @@ impl CountMatrixEager {
             .flat_map(|(barcode, range)| range.map(|i| self.annotated_count(i, barcode)))
     }
 
+    /// Return an iterator over raw counts.
     pub fn raw_counts(&self) -> impl Iterator<Item = RawCount> + '_ {
         self.bcs_and_features
             .barcode_count_offsets
-            .iter()
-            .tuple_windows()
+            .array_windows()
             .enumerate()
-            .flat_map(move |(barcode_idx, (&start, &end))| {
+            .flat_map(move |(barcode_idx, &[start, end])| {
                 (start as usize..end as usize).map(move |index| RawCount {
                     count: self.counts[index],
                     barcode_idx,
@@ -491,7 +523,7 @@ trait EagerFeatures {
 // TODO: we might want to pull all of the common methods in here (at least the
 // fallible versions) so that eager vs streaming loading are drop-in replacements
 // for each other.
-#[allow(private_bounds)] // Nothing outside this crate will implement this trait.
+#[expect(private_bounds)] // Nothing outside this crate will implement this trait.
 pub trait CountMatrix: EagerFeatures {
     /// Return a slice of all barcodes, including GEM group.
     /// This will include all barcodes in the matrix, even if they have no counts.
@@ -499,10 +531,12 @@ pub trait CountMatrix: EagerFeatures {
         &self.bcs_and_features().barcodes
     }
 
+    /// Return the number of barcodes in the matrix.
     fn num_barcodes(&self) -> usize {
         self.barcodes().len()
     }
 
+    /// Return the number of features in the matrix.
     fn num_features(&self) -> usize {
         self.feature_reference().num_features()
     }
@@ -513,18 +547,25 @@ pub trait CountMatrix: EagerFeatures {
     }
 }
 
+/// Raw count data without annotation.
 #[derive(PartialEq, Eq, Debug)]
 pub struct RawCount {
+    /// The count value.
     pub count: Count,
+    /// The barcode index.
     pub barcode_idx: usize,
+    /// The feature index.
     pub feature_idx: usize,
 }
 
 /// All data for a feature-barcode count.
 #[derive(PartialEq, Eq, Debug)]
 pub struct AnnotatedCount<'a> {
+    /// The count value.
     pub count: Count,
+    /// The barcode.
     pub barcode: &'a BarcodeWithGemGroup,
+    /// The feature definition.
     pub feature: &'a FeatureDef,
 }
 
@@ -553,7 +594,49 @@ pub fn write_barcodes_column(
     })?
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Write the file-level attributes of a count matrix HDF5 file.
+/// `library_ids`, `original_gem_groups`: parallel arrays, with one entry for each GEM group.
+pub(crate) fn write_matrix_file_attributes(
+    f: &hdf5::File,
+    software_version: &str,
+    chemistry_description: &str,
+    library_ids: &[&str],
+    original_gem_groups: &[isize],
+) -> Result<()> {
+    scalar_attribute(
+        f,
+        H5_FILETYPE_KEY,
+        VarLenUnicode::from_str(MATRIX_H5_FILETYPE)?,
+    )?;
+
+    scalar_attribute(f, MATRIX_H5_VERSION_KEY, MATRIX_H5_VERSION)?;
+
+    scalar_attribute(
+        f,
+        SOFTWARE_H5_VERSION_KEY,
+        VarLenUnicode::from_str(software_version)?,
+    )?;
+
+    scalar_attribute(
+        f,
+        H5_CHEMISTRY_DESC_KEY,
+        VarLenAscii::from_ascii(chemistry_description)?,
+    )?;
+
+    let library_ids: Vec<FixedAscii<256>> = library_ids
+        .iter()
+        .map(FixedAscii::from_ascii)
+        .try_collect()?;
+    f.new_attr_builder()
+        .with_data(&library_ids)
+        .create(H5_LIBRARY_ID_MAPPING_KEY)?;
+
+    f.new_attr_builder()
+        .with_data(original_gem_groups)
+        .create(H5_ORIG_GEM_GROUP_MAPPING_KEY)?;
+    Ok(())
+}
+
 /// Write a feature-barcode matrix h5 file to disk
 /// Requires a loaded FeatureReference and list of barcodes to include.
 /// Needs a shardio of FeatureCount values in natural order.
@@ -573,37 +656,15 @@ pub fn write_matrix_h5(
     let mut group = f.create_group(MATRIX_GROUP)?;
     let mut feature_ref_group = group.create_group(FEATURE_REF_GROUP)?;
     write_matrix_h5_helper(&mut group, &reader, feature_ref, barcode_index)?;
-    feature_reference_io::to_h5(feature_ref, &mut feature_ref_group)?;
+    feature_reference_to_h5(feature_ref, &mut feature_ref_group)?;
 
-    // Add h5 metadata attributes
-
-    scalar_attribute(
+    write_matrix_file_attributes(
         &f,
-        H5_FILETYPE_KEY,
-        VarLenUnicode::from_str(MATRIX_H5_FILETYPE)?,
+        software_version,
+        chemistry_description,
+        &[sample_id],
+        &[1],
     )?;
-
-    scalar_attribute(&f, MATRIX_H5_VERSION_KEY, MATRIX_H5_VERSION)?;
-
-    scalar_attribute(
-        &f,
-        SOFTWARE_H5_VERSION_KEY,
-        VarLenUnicode::from_str(software_version)?,
-    )?;
-
-    scalar_attribute(
-        &f,
-        H5_CHEMISTRY_DESC_KEY,
-        VarLenAscii::from_ascii(chemistry_description)?,
-    )?;
-
-    f.new_attr_builder()
-        .with_data(&[FixedAscii::<256>::from_ascii(sample_id)?])
-        .create(H5_LIBRARY_ID_MAPPING_KEY)?;
-
-    f.new_attr_builder()
-        .with_data(&[1isize])
-        .create(H5_ORIG_GEM_GROUP_MAPPING_KEY)?;
 
     f.close()?;
     Ok(())
@@ -621,13 +682,12 @@ fn write_matrix_h5_helper(
     barcode_index: &BarcodeIndex,
 ) -> Result<()> {
     // Avoid failure in writing a hdf5 dataset of length 0 with gzip chunk size 1
-    if barcode_index.is_empty() {
-        bail!(
-            "No 10x barcodes were observed in the experiment. This is likely the consequence of a \
-            sample mixup or very poor sequencing quality on the barcode bases. Further execution \
-            is halted."
-        );
-    }
+    ensure!(
+        !barcode_index.is_empty(),
+        "No 10x barcodes were observed in the experiment. This is likely the consequence of a \
+         sample mixup or very poor sequencing quality on the barcode bases. Further execution \
+         is halted."
+    );
     write_barcodes_column(group, DATASET_BARCODES, barcode_index.sorted_barcodes())?;
 
     let data = make_column_ds::<Count>(group, DATASET_DATA)?;
@@ -695,10 +755,9 @@ mod test {
 
     fn nonzero_bcs(data: &BarcodesAndFeatures) -> Vec<BarcodeWithGemGroup> {
         data.barcode_count_offsets
-            .iter()
-            .tuple_windows()
+            .array_windows()
             .enumerate()
-            .filter_map(|(bc_idx, (start, end))| (end > start).then_some(data.barcodes[bc_idx]))
+            .filter_map(|(bc_idx, &[start, end])| (end > start).then_some(data.barcodes[bc_idx]))
             .collect()
     }
 

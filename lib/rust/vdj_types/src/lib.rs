@@ -1,6 +1,6 @@
 //! vdj_types
 // Copyright (c) 2021 10x Genomics, Inc. All rights reserved.
-#![expect(missing_docs)]
+#![deny(missing_docs)]
 
 use serde::{Deserialize, Serialize};
 use std::convert::TryFrom;
@@ -24,10 +24,14 @@ macro_rules! make_enum {
         variants:[$( ($field:ident, $lit: literal) ,)*],
         const_var_name: $const_var_name:ident,
     ) => {
+        /// The wire representation of each variant of
+        #[doc = concat!("[`", stringify!($name), "`], in declaration order.")]
         pub const $const_var_name: [&str; count_tts!($($field)*)] = [
             $($lit,)*
         ];
 
+        /// An enumeration mirroring the values in
+        #[doc = concat!("[`", stringify!($const_var_name), "`].")]
         #[derive(
             Debug,
             Copy,
@@ -42,12 +46,14 @@ macro_rules! make_enum {
         )]
         pub enum $name {
             $(
+                #[doc = concat!("The `", $lit, "` variant.")]
                 #[serde(rename = $lit)]
                 $field,
             )*
         }
 
         impl $name {
+            /// All the variants of this enum, in declaration order.
             pub fn all() -> [Self; count_tts!($($field)*)] {
                 [
                     $($name::$field,)*
@@ -93,11 +99,15 @@ macro_rules! make_enum {
 }
 
 // FIXME: collapse with similar types in Cellranger once codebases are merged.
+/// A VDJ receptor type
 #[derive(Debug, PartialEq, Default, Clone, Copy)]
 pub enum VdjReceptor {
+    /// T-cell receptor, alpha/beta
     #[default]
     TR,
+    /// T-cell receptor, gamma/delta
     TRGD,
+    /// Immunoglobulin (B-cell receptor)
     IG,
 }
 
@@ -120,7 +130,9 @@ make_enum! {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
 #[serde(into = "String", try_from = "&str")]
 pub enum VdjContigChain {
+    /// The contig's regions all belong to a single chain
     Single(VdjChain),
+    /// The contig's regions belong to more than one chain
     Multi, // Could store a bitvec here listing the chains
 }
 
@@ -162,11 +174,11 @@ impl TryFrom<&str> for VdjContigChain {
 make_enum! {
     name: VdjRegion,
     variants: [
-        (UTR, "5'UTR"), // 5′ untranslated region (5′ UTR)
-        (V, "L-REGION+V-REGION"), // Variable region
-        (D, "D-REGION"), // Diversity region
-        (J, "J-REGION"), // Joining region
-        (C, "C-REGION"), // Constant region
+        (UTR, "5'UTR"),
+        (V, "L-REGION+V-REGION"),
+        (D, "D-REGION"),
+        (J, "J-REGION"),
+        (C, "C-REGION"),
     ],
     const_var_name: VDJ_REGIONS,
 }

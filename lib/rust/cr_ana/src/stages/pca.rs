@@ -1,12 +1,11 @@
 //! Martian stage RUN_PCA_NG
-#![expect(missing_docs)]
 
 use crate::EXCLUDED_FEATURE_TYPES;
 use crate::io::{csv, h5};
 use crate::pca::{PCA_COMPONENTS, run_pca};
 use crate::types::H5File;
 use anyhow::Result;
-use cr_types::reference::feature_reference::FeatureType;
+use cr_types::FeatureType;
 use hdf5_io::matrix::read_adaptive_csr_matrix;
 use martian::{MartianRover, MartianStage, Resource, StageDef};
 use martian_derive::{MartianStruct, make_mro};
@@ -46,6 +45,7 @@ pub struct PcaChunkInputs {
     feature_type: FeatureType,
 }
 
+/// Martian stage for PCA dimensionality reduction.
 pub struct PcaStage;
 
 #[make_mro(stage_name = RUN_PCA_NG, volatile = strict)]

@@ -1,13 +1,17 @@
-#![expect(missing_docs)]
+//! Cell annotation model types.
+
 use anyhow::{Error, Result, bail};
 use serde::Serialize;
 use std::str::FromStr;
 
 const MODELS_NOT_ALLOWED: [&str; 2] = ["azimuth", "panhuman"];
 
-#[derive(Clone, Debug, Serialize)]
+/// Cell annotation model configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum CellAnnotationModel {
+    /// Automatic model selection.
     Auto,
+    /// Custom model name.
     Custom(String),
 }
 

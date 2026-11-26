@@ -4,7 +4,6 @@
 
 """Utility for getting the version of the pipeline."""
 
-
 from __future__ import annotations
 
 import os.path
@@ -12,7 +11,7 @@ import os.path
 import tenkit.log_subprocess as tk_subproc
 
 
-def get_version():
+def get_version():  # noqa: ANN201
     """Get the version for the pipeline.
 
     Normally it will read this from the .version file in the package root, but

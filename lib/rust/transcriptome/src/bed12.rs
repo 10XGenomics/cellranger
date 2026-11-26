@@ -38,7 +38,8 @@ pub struct Bed12Transcript {
 }
 
 impl Bed12Transcript {
-    pub fn from_tx(tx: &Transcript) -> Self {
+    /// Convert a transcript of the gene named `gene_name` to a BED12 record.
+    pub fn from_tx(tx: &Transcript, gene_name: &str) -> Self {
         assert!(
             !tx.exons.is_empty(),
             "Transcript must have at least one exon"
@@ -48,7 +49,7 @@ impl Bed12Transcript {
             chrom: tx.chrom.clone(),
             start: tx.start(),
             end: tx.end(),
-            name: format!("{}|{}|{}", tx.id, tx.transcript_type(), tx.gene_name()),
+            name: format!("{}|{}|{}", tx.id, tx.transcript_type(), gene_name),
             score: 1000,
             strand: tx.strand.strand_symbol().to_owned(),
             thick_start: tx.thick_start(),
@@ -156,6 +157,47 @@ chr1	HAVANA	UTR	450740	450742	.	-	.	gene_id "ENSG00000284733"; gene_version "2";
             block_starts: vec![0],
         };
         assert_eq!(expected, bed12[0]);
+        Ok(())
+    }
+
+    #[test]
+    fn tx_without_gene_name_uses_gene_id() -> Result<()> {
+        let gtf = "\
+chr1\tsrc\tgene\t101\t300\t.\t+\t.\tgene_id \"G1\";
+chr1\tsrc\ttranscript\t101\t300\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\"; transcript_type \"lncRNA\";
+chr1\tsrc\texon\t101\t150\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";
+chr1\tsrc\texon\t201\t300\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";";
+        let txome = Transcriptome::from_reader(BufReader::new(gtf.as_bytes()))?;
+        let bed12: Vec<Bed12Transcript> = txome.convert_to_bed12().collect();
+        assert_eq!(bed12.len(), 1);
+        assert_eq!(bed12[0].name, "T1|lncRNA|G1");
+        assert_eq!(bed12[0].block_sizes, vec![50, 100]);
+        Ok(())
+    }
+
+    #[test]
+    fn tx_gene_name_only_on_gene_record() -> Result<()> {
+        let gtf = "\
+chr1\tsrc\tgene\t101\t300\t.\t-\t.\tgene_id \"G1\"; gene_name \"Name1\";
+chr1\tsrc\ttranscript\t101\t300\t.\t-\t.\tgene_id \"G1\"; transcript_id \"T1\";
+chr1\tsrc\texon\t101\t300\t.\t-\t.\tgene_id \"G1\"; transcript_id \"T1\";";
+        let txome = Transcriptome::from_reader(BufReader::new(gtf.as_bytes()))?;
+        let bed12: Vec<Bed12Transcript> = txome.convert_to_bed12().collect();
+        assert_eq!(bed12.len(), 1);
+        assert_eq!(bed12[0].name, "T1||Name1");
+        Ok(())
+    }
+
+    #[test]
+    fn tx_without_exons_is_omitted() -> Result<()> {
+        let gtf = "\
+chr1\tsrc\ttranscript\t101\t300\t.\t+\t.\tgene_id \"G1\"; gene_name \"Name1\"; transcript_id \"T1\";
+chr1\tsrc\ttranscript\t401\t500\t.\t+\t.\tgene_id \"G1\"; gene_name \"Name1\"; transcript_id \"T2\";
+chr1\tsrc\texon\t401\t500\t.\t+\t.\tgene_id \"G1\"; gene_name \"Name1\"; transcript_id \"T2\";";
+        let txome = Transcriptome::from_reader(BufReader::new(gtf.as_bytes()))?;
+        let bed12: Vec<Bed12Transcript> = txome.convert_to_bed12().collect();
+        assert_eq!(bed12.len(), 1);
+        assert_eq!(bed12[0].name, "T2||Name1");
         Ok(())
     }
 }

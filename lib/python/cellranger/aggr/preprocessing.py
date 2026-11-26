@@ -3,6 +3,7 @@
 
 From multiple versions in the preflight.
 """
+
 from __future__ import annotations
 
 import os
@@ -14,7 +15,7 @@ import cellranger.hdf5 as cr_h5
 import cellranger.molecule_counter as cr_mol_counter
 
 
-def check_molecule_info_version_split(args):
+def check_molecule_info_version_split(args):  # noqa: ANN001, ANN201
     """The split method for the `CHECK_MOLECULE_INFO_VERSION` stage.
 
     It verifies the versions of all the input files meet requirements, and if
@@ -26,7 +27,6 @@ def check_molecule_info_version_split(args):
     Returns:
         dict: chunks
     """
-    # pylint: disable=invalid-name
     files_seen = set()
     chunks = []
 
@@ -89,7 +89,6 @@ def check_molecule_info_version_split(args):
                     f"The molecule info HDF5 file ({mol_h5}) was produced by an older software version. Reading these files is unsupported."
                 )
 
-            # pylint: disable=no-member
             nrows = mc_h5["barcode"].shape[0]
             mem_gb = cr_mol_counter.MoleculeCounter.estimate_mem_gb(nrows, scale=4)
 

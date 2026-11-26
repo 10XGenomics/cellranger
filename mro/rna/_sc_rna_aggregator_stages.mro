@@ -117,15 +117,6 @@ stage WRITE_MATRICES(
     volatile = strict,
 )
 
-stage CRISPR_AGGR_INPUT_PREP(
-    in  h5  merged_molecules,
-    out csv feature_reference,
-    src py  "stages/aggregator/crispr_aggr_input_prep",
-) using (
-    mem_gb   = 4,
-    volatile = strict,
-)
-
 stage CHECK_INVARIANTS(
     in  map[] input_sample_defs,
     in  h5    merged_raw_gene_bc_matrices_h5,

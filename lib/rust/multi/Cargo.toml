@@ -62,6 +62,9 @@ workspace = true
 [dependencies.transcriptome]
 path = '../transcriptome'
 
+[dependencies.universal_io]
+path = '../universal_io'
+
 [dependencies.vdj_reference]
 path = '../vdj_reference'
 

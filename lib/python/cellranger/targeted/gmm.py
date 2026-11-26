@@ -2,6 +2,7 @@
 # Copyright (c) 2023 10X Genomics, Inc. All rights reserved.
 #
 """Code to fit two component mixture model."""
+
 import math
 
 import numpy as np
@@ -22,19 +23,19 @@ from cellranger.targeted.utils import (
 )
 
 
-# pylint: disable=singleton-comparison, too-many-locals
-def fit_2comp_gmm(labels, values, covariance_type=SPHERICAL):
+# pylint: disable=too-many-locals
+def fit_2comp_gmm(labels, values, covariance_type=SPHERICAL):  # noqa: ANN001, ANN201
     """Fits a 2-component gaussian model to the on- and off-target enrichments.
 
     Assumes first component should be the larger/higher (usually targeted) one.
     """
-    MIN_SD = 1e-2
+    MIN_SD = 1e-2  # noqa: N806
     # the number of SDs covered by the IQR for the normal distribution
-    NORM_IQR_NUM_SDS = 1.35
-    RPU_NUM_TRIES = 100
+    NORM_IQR_NUM_SDS = 1.35  # noqa: N806
+    RPU_NUM_TRIES = 100  # noqa: N806
 
-    n_targeted_genes = (labels == True).sum()
-    n_offtarget_genes = (labels == False).sum()
+    n_targeted_genes = (labels == True).sum()  # noqa: E712
+    n_offtarget_genes = (labels == False).sum()  # noqa: E712
     total_genes = n_targeted_genes + n_offtarget_genes
 
     # arbitrarily set targeted genes to be component 1
@@ -42,10 +43,13 @@ def fit_2comp_gmm(labels, values, covariance_type=SPHERICAL):
         n_targeted_genes / float(total_genes),
         n_offtarget_genes / float(total_genes),
     ]
-    init_means = [np.median(values[labels == True]), np.median(values[labels == False])]
+    init_means = [
+        np.median(values[labels == True]),  # noqa: E712
+        np.median(values[labels == False]),  # noqa: E712
+    ]
     init_sds = [
-        max(scipy.stats.iqr(values[labels == True]) / NORM_IQR_NUM_SDS, MIN_SD),
-        max(scipy.stats.iqr(values[labels == False]) / NORM_IQR_NUM_SDS, MIN_SD),
+        max(scipy.stats.iqr(values[labels == True]) / NORM_IQR_NUM_SDS, MIN_SD),  # noqa: E712
+        max(scipy.stats.iqr(values[labels == False]) / NORM_IQR_NUM_SDS, MIN_SD),  # noqa: E712
     ]
 
     reshaped_vals = np.reshape(values, (-1, 1))
@@ -112,8 +116,13 @@ def fit_2comp_gmm(labels, values, covariance_type=SPHERICAL):
     return params
 
 
-# pylint: disable=singleton-comparison
-def fit_enrichments(tgt_label, values, method, min_genes=MIN_OFFTARGET_GENES, FPR=0.001):
+def fit_enrichments(  # noqa: ANN201
+    tgt_label,  # noqa: ANN001
+    values,  # noqa: ANN001
+    method,  # noqa: ANN001
+    min_genes=MIN_OFFTARGET_GENES,  # noqa: ANN001
+    FPR=0.001,  # noqa: ANN001, N803
+):
     """Wrapper for calculation of enrichments bases on RPU distributions.
 
     Bail if there aren't enough genes.
@@ -176,7 +185,7 @@ def fit_enrichments(tgt_label, values, method, min_genes=MIN_OFFTARGET_GENES, FP
         elif method == BOTH_TIED:
             params = fit_2comp_gmm(tgt_label, values, covariance_type=TIED)
         else:
-            raise RuntimeError(f"Unknown enrichment calc method {method}")
+            raise RuntimeError(f"Unknown enrichment calc method {method}")  # noqa: TRY003
         log_rpu_threshold = params.log_rpu_threshold
         enrichments = values >= log_rpu_threshold
         class_stats = get_class_stats(tgt_label, enrichments, method=method)

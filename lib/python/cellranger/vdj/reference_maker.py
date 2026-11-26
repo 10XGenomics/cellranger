@@ -3,6 +3,7 @@
 #
 
 """Code to make a VDJ reference."""
+
 from __future__ import annotations
 
 import collections
@@ -41,14 +42,14 @@ from tenkit import safe_json as tk_safe_json
 from tenkit import seq as tk_seq
 
 
-def build_reference_fasta_from_ensembl(
-    gtf_paths,
-    transcripts_to_remove_path,
-    genome_fasta_path,
-    reference_path,
-    reference_name,
-    ref_version,
-    mkref_version,
+def build_reference_fasta_from_ensembl(  # noqa: ANN201, PLR0912, PLR0915, pylint: disable=too-many-locals
+    gtf_paths,  # noqa: ANN001
+    transcripts_to_remove_path,  # noqa: ANN001
+    genome_fasta_path,  # noqa: ANN001
+    reference_path,  # noqa: ANN001
+    reference_name,  # noqa: ANN001
+    ref_version,  # noqa: ANN001
+    mkref_version,  # noqa: ANN001
 ):
     """Create cellranger-compatible vdj reference files from a list of ENSEMBL-like GTF files.
 
@@ -61,7 +62,7 @@ def build_reference_fasta_from_ensembl(
 
     if transcripts_to_remove_path:
         with open(transcripts_to_remove_path) as f:
-            rm_transcripts = {line.strip() for line in f.readlines()}
+            rm_transcripts = {line.strip() for line in f}
     else:
         rm_transcripts = set()
 
@@ -79,7 +80,7 @@ def build_reference_fasta_from_ensembl(
         print(f"Reading GTF {gtf}")
 
         for line_no, entry in enumerate(get_gtf_iter(gtf)):
-            if not entry.feature in [ENSEMBL_FIVE_PRIME_UTR_FEATURE, ENSEMBL_CDS_FEATURE]:
+            if entry.feature not in [ENSEMBL_FIVE_PRIME_UTR_FEATURE, ENSEMBL_CDS_FEATURE]:
                 continue
             transcript_id: str = entry.attributes.get("transcript_id")
             transcript_biotype = entry.attributes.get("transcript_biotype")
@@ -89,7 +90,7 @@ def build_reference_fasta_from_ensembl(
             # Skip irrelevant biotypes
             if (
                 transcript_biotype not in ENSEMBL_VDJ_BIOTYPES
-                and not gene_biotype in ENSEMBL_VDJ_BIOTYPES
+                and gene_biotype not in ENSEMBL_VDJ_BIOTYPES
             ):
                 continue
 
@@ -129,7 +130,7 @@ def build_reference_fasta_from_ensembl(
         print("...done.\n")
 
     print("Computing hash of genes GTF files...")
-    digest = hashlib.sha1()
+    digest = hashlib.sha1()  # noqa: S324
     # concatenate all the hashes into a string and then hash that string
     for gtf in gtf_paths:
         digest.update(compute_hash_of_file(gtf).encode())
@@ -137,142 +138,145 @@ def build_reference_fasta_from_ensembl(
     print("...done.\n")
 
     print("Fetching sequences...")
-    out_fasta = open(get_vdj_reference_fasta(reference_path), "w")
+    with open(get_vdj_reference_fasta(reference_path), "w") as out_fasta:
+        feature_id = 1
+        seen_features = set()
 
-    feature_id = 1
-    seen_features = set()
-
-    for (transcript_id, region_type), regions in transcripts.items():
-        if not all(r.chrom == regions[0].chrom for r in regions):
-            chroms: list[str] = list(sorted({r.chrom for r in regions}))
-            print(
-                f"Warning: Transcript {transcript_id} spans multiple contigs: {chroms!s}. Skipping."
-            )
-            continue
-
-        if not all(r.strand == regions[0].strand for r in regions):
-            print(f"Warning: Transcript {transcript_id} spans multiple strands. Skipping.")
-            continue
-
-        chrom: str = regions[0].chrom
-        strand: str = regions[0].strand
-        ens_gene_name = standardize_ensembl_gene_name(regions[0].attributes["gene_name"])
-        transcript_id: str = regions[0].attributes["transcript_id"]
-
-        if chrom not in genome_fasta:
-            print(
-                f'Warning: Transcript {transcript_id} is on contig "{chrom}" which is not in the provided reference fasta. Skipping.'
-            )
-            continue
-
-        # Build sequence
-        regions.sort(key=lambda r: r.start)
-        seq = b""
-        for region in regions:
-            # GTF coordinates are 1-based
-            start, end = int(region.start) - 1, int(region.end)
-            seq += ensure_binary(genome_fasta.fetch(chrom, start, end))
-
-        # Revcomp if transcript on reverse strand
-        if strand == "-":
-            seq = tk_seq.get_rev_comp(seq)
-
-        # Strip Ns from termini
-        if b"N" in seq:
-            print(
-                f"Warning: Feature {(ens_gene_name, transcript_id, region_type)!s} contains Ns. Stripping from the ends."
-            )
-            seq = seq.strip(b"N")
-
-        if len(seq) == 0:
-            print(
-                f"Warning: Feature {(ens_gene_name, transcript_id, region_type)!s} is all Ns. Skipping."
-            )
-            continue
-
-        # Infer various attributes from the Ensembl gene name
-        record_id = transcript_id
-        gene_name = ens_gene_name
-        display_name = make_display_name(gene_name=gene_name, allele_name=None)
-        chain = infer_ensembl_vdj_chain(gene_name)
-        chain_type = infer_ensembl_vdj_chain_type(gene_name)
-        # Ensembl doesn't encode alleles
-        allele_name = b"00"
-
-        # Disallow spaces in these fields
-        if " " in region_type:
-            raise VDJReferenceConstructionError(
-                f'Spaces not allowed in region type: "{region_type}"'
-            )
-        if " " in gene_name:
-            raise VDJReferenceConstructionError(f'Spaces not allowed in gene name: "{gene_name}"')
-        if " " in record_id:
-            raise VDJReferenceConstructionError(f'Spaces not allowed in record ID: "{record_id}"')
-
-        # Warn on features we couldn't classify properly
-        if chain_type not in chain_types.VDJ_CHAIN_TYPES:
-            print(
-                (
-                    "Warning: Could not infer chain type for: %s. "
-                    + "Expected the first two characters of the gene name to be in %s. Feature skipped."
+        for (transcript_id, region_type), regions in transcripts.items():
+            if not all(r.chrom == regions[0].chrom for r in regions):
+                chroms: list[str] = sorted({r.chrom for r in regions})
+                print(
+                    f"Warning: Transcript {transcript_id} spans multiple contigs: {chroms!s}. Skipping."
                 )
-                % (
-                    str((gene_name, record_id, region_type)),
-                    str(tuple(chain_types.VDJ_CHAIN_TYPES)),
+                continue
+
+            if not all(r.strand == regions[0].strand for r in regions):
+                print(f"Warning: Transcript {transcript_id} spans multiple strands. Skipping.")
+                continue
+
+            chrom: str = regions[0].chrom
+            strand: str = regions[0].strand
+            ens_gene_name = standardize_ensembl_gene_name(regions[0].attributes["gene_name"])
+            transcript_id: str = regions[0].attributes["transcript_id"]  # noqa: PLW2901
+
+            if chrom not in genome_fasta:
+                print(
+                    f'Warning: Transcript {transcript_id} is on contig "{chrom}" which is not in the provided reference fasta. Skipping.'
                 )
+                continue
+
+            # Build sequence
+            regions.sort(key=lambda r: r.start)
+            seq = b""
+            for region in regions:
+                # GTF coordinates are 1-based
+                start, end = int(region.start) - 1, int(region.end)
+                seq += ensure_binary(genome_fasta.fetch(chrom, start, end))
+
+            # Revcomp if transcript on reverse strand
+            if strand == "-":
+                seq = tk_seq.get_rev_comp(seq)
+
+            # Strip Ns from termini
+            if b"N" in seq:
+                print(
+                    f"Warning: Feature {(ens_gene_name, transcript_id, region_type)!s} contains Ns. Stripping from the ends."
+                )
+                seq = seq.strip(b"N")
+
+            if len(seq) == 0:
+                print(
+                    f"Warning: Feature {(ens_gene_name, transcript_id, region_type)!s} is all Ns. Skipping."
+                )
+                continue
+
+            # Infer various attributes from the Ensembl gene name
+            record_id = transcript_id
+            gene_name = ens_gene_name
+            display_name = make_display_name(gene_name=gene_name, allele_name=None)
+            chain = infer_ensembl_vdj_chain(gene_name)
+            chain_type = infer_ensembl_vdj_chain_type(gene_name)
+            # Ensembl doesn't encode alleles
+            allele_name = b"00"
+
+            # Disallow spaces in these fields
+            if " " in region_type:
+                raise VDJReferenceConstructionError(  # noqa: TRY003
+                    f'Spaces not allowed in region type: "{region_type}"'
+                )
+            if " " in gene_name:
+                raise VDJReferenceConstructionError(  # noqa: TRY003
+                    f'Spaces not allowed in gene name: "{gene_name}"'
+                )
+            if " " in record_id:
+                raise VDJReferenceConstructionError(  # noqa: TRY003
+                    f'Spaces not allowed in record ID: "{record_id}"'
+                )
+
+            # Warn on features we couldn't classify properly
+            if chain_type not in chain_types.VDJ_CHAIN_TYPES:
+                print(
+                    (
+                        "Warning: Could not infer chain type for: %s. "
+                        + "Expected the first two characters of the gene name to be in %s. Feature skipped."
+                    )
+                    % (
+                        str((gene_name, record_id, region_type)),
+                        str(tuple(chain_types.VDJ_CHAIN_TYPES)),
+                    )
+                )
+                continue
+
+            if (
+                region_type in vdj_constants.VDJ_C_FEATURE_TYPES
+                and chain in vdj_constants.CHAINS_WITH_ISOTYPES
+            ):
+                isotype = infer_ensembl_isotype(ens_gene_name)
+            else:
+                isotype = None
+
+            assert isinstance(chain_type, bytes)
+
+            def _bytes_or_none(maybe_str: AnyStr | None) -> bytes | None:
+                if maybe_str is None:
+                    return None
+                return ensure_binary(maybe_str)
+
+            gene_name = _bytes_or_none(gene_name)
+            display_name = _bytes_or_none(display_name)
+            region_type = _bytes_or_none(region_type)  # noqa: PLW2901
+            chain = _bytes_or_none(chain)
+            isotype = _bytes_or_none(isotype)
+            record_id = record_id.encode()
+            feature = VdjAnnotationFeature(
+                feature_id=feature_id,
+                record_id=record_id,
+                display_name=display_name,
+                gene_name=gene_name,
+                region_type=region_type,
+                chain_type=chain_type,
+                chain=chain,
+                isotype=isotype,
+                allele_name=allele_name,
+                sequence=seq,
             )
-            continue
 
-        if (
-            region_type in vdj_constants.VDJ_C_FEATURE_TYPES
-            and chain in vdj_constants.CHAINS_WITH_ISOTYPES
-        ):
-            isotype = infer_ensembl_isotype(ens_gene_name)
-        else:
-            isotype = None
+            # Don't add duplicate entries
+            feat_key = get_duplicate_feature_key(feature)
+            if feat_key in seen_features:
+                print(
+                    f"Warning: Skipping duplicate entry for {display_name} ({region_type}, {record_id})."
+                )
+                continue
+            seen_features.add(feat_key)
 
-        assert isinstance(chain_type, bytes)
+            feature_id += 1
 
-        def _bytes_or_none(maybe_str: AnyStr | None) -> bytes | None:
-            if maybe_str is None:
-                return None
-            return ensure_binary(maybe_str)
-
-        gene_name = _bytes_or_none(gene_name)
-        display_name = _bytes_or_none(display_name)
-        region_type = _bytes_or_none(region_type)
-        chain = _bytes_or_none(chain)
-        isotype = _bytes_or_none(isotype)
-        record_id = record_id.encode()
-        feature = VdjAnnotationFeature(
-            feature_id=feature_id,
-            record_id=record_id,
-            display_name=display_name,
-            gene_name=gene_name,
-            region_type=region_type,
-            chain_type=chain_type,
-            chain=chain,
-            isotype=isotype,
-            allele_name=allele_name,
-            sequence=seq,
-        )
-
-        # Don't add duplicate entries
-        feat_key = get_duplicate_feature_key(feature)
-        if feat_key in seen_features:
-            print(
-                f"Warning: Skipping duplicate entry for {display_name} ({region_type}, {record_id})."
-            )
-            continue
-        seen_features.add(feat_key)
-
-        feature_id += 1
-
-        out_fasta.write(convert_vdj_feature_to_fasta_entry(feature) + "\n")
-    print("...done.\n")
+            out_fasta.write(convert_vdj_feature_to_fasta_entry(feature) + "\n")
+        print("...done.\n")
 
     if len(seen_features) == 0:
-        raise VDJReferenceConstructionError(
+        raise VDJReferenceConstructionError(  # noqa: TRY003
             "An empty constant regions file was "
             "generated/detected for your custom species. "
             "Please check if there are hits to the IMGT database "
@@ -302,7 +306,7 @@ def build_reference_fasta_from_ensembl(
     print("...done.\n")
 
 
-def _index_genome_fasta(reference_path, genome_fasta_path):
+def _index_genome_fasta(reference_path, genome_fasta_path):  # noqa: ANN001, ANN202
     # Note: We cannot symlink here because some filesystems in the wild
     #       do not support symlinks.
     print("Copying genome reference sequence...")
@@ -318,19 +322,20 @@ def _index_genome_fasta(reference_path, genome_fasta_path):
     return tmp_genome_fa_path
 
 
-def get_gtf_iter(gtf_filename):
-    gtf_file = open(gtf_filename)
-    for line_num, line in enumerate(gtf_file):
-        line = line.strip()
-        if line.startswith("#"):
-            continue
+def get_gtf_iter(gtf_filename):  # noqa: ANN001, ANN201
+    """Iterate over the rows of a GTF file, yielding each line split into its 9 columns."""
+    with open(gtf_filename) as gtf_file:
+        for line_num, line_raw in enumerate(gtf_file):
+            line = line_raw.strip()
+            if line.startswith("#"):
+                continue
 
-        row = line.split("\t")
-        if len(row) != 9:
-            raise VDJReferenceConstructionError(
-                f"Encountered malformed GTF at line {1 + line_num}. Expected 9 columns but found {len(row)}: {line}"
+            row = line.split("\t")
+            if len(row) != 9:
+                raise VDJReferenceConstructionError(  # noqa: TRY003
+                    f"Encountered malformed GTF at line {1 + line_num}. Expected 9 columns but found {len(row)}: {line}"
+                )
+            properties = cr_reference.NewGtfParser().get_properties_dict(
+                row[8], line_num + 1, gtf_filename, uniquify_keys=True
             )
-        properties = cr_reference.NewGtfParser().get_properties_dict(
-            row[8], line_num + 1, gtf_filename, uniquify_keys=True
-        )
-        yield GtfEntry(*row[:9], attributes=properties)
+            yield GtfEntry(*row[:9], attributes=properties)

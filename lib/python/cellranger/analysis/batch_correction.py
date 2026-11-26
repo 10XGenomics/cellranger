@@ -1,9 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2018 10x Genomics, Inc. All rights reserved.
 #
 """Library functions for performing batch correction."""
-
 
 from __future__ import annotations
 
@@ -17,7 +14,7 @@ from sklearn.metrics.pairwise import rbf_kernel
 DEFAULT_BALLTREE_LEAFSIZE = 40
 
 
-def batch_effect_score(
+def batch_effect_score(  # noqa: ANN201
     dimred_matrix: np.ndarray[tuple[int, int], np.dtype[np.float64]],
     batch_ids: np.ndarray[int, np.dtype[np.bytes_]],
     knn_neighbors: int | None = None,
@@ -47,11 +44,13 @@ def batch_effect_score(
         knn_neighbors (Optional[int], optional): Use a fixed k rather than knn_frac
     """
     if knn_neighbors is None and knn_frac is None:
-        raise ValueError("One of knn_neighbors or knn_frac must be specified")
+        raise ValueError("One of knn_neighbors or knn_frac must be specified")  # noqa: TRY003
 
     num_bcs = dimred_matrix.shape[0]
     if num_bcs != len(batch_ids):
-        raise ValueError("Length of batch_ids must equal number of rows in dimred_matrix")
+        raise ValueError(  # noqa: TRY003
+            "Length of batch_ids must equal number of rows in dimred_matrix"
+        )
 
     batch_counts_orig = Counter(batch_ids)
 
@@ -71,10 +70,7 @@ def batch_effect_score(
     if len(batch_counts) != len(batch_counts_orig) or min(batch_counts.values()) < 2:
         return np.nan
 
-    if knn_neighbors is not None:
-        num_neighbors = knn_neighbors
-    else:
-        num_neighbors = int(np.ceil(knn_frac * num_bcs))
+    num_neighbors = knn_neighbors if knn_neighbors is not None else int(np.ceil(knn_frac * num_bcs))
 
     # For a cell in a given batch, what fraction of other cells share the same batch?
     # This is the expectation of same_batch_frac below, given the null of identical batch mixing
@@ -103,7 +99,7 @@ def batch_effect_score(
     return np.mean(local_batch_score)
 
 
-def find_knn(curr_matrix, ref_matrix, knn):
+def find_knn(curr_matrix, ref_matrix, knn):  # noqa: ANN001, ANN201
     """For each row in curr_matrix, find k nearest neighbors in ref_matrix,.
 
     return an array of shape=[curr_matrix.shape[0] * knn, ], which stores
@@ -115,14 +111,15 @@ def find_knn(curr_matrix, ref_matrix, knn):
     return nn_idx.ravel().astype(int)
 
 
-def serialize_batch_nearest_neighbor(fp, batch_nearest_neighbor):
+def serialize_batch_nearest_neighbor(fp, batch_nearest_neighbor):  # noqa: ANN001, ANN201
+    """Write a batch-pair-keyed dict of nearest-neighbor index pairs to a binary file."""
     for (a, b), s in batch_nearest_neighbor.items():
         fp.write(struct.pack("qqQ", a, b, len(s)))
         for i, j in s:
             fp.write(struct.pack("qq", i, j))
 
 
-def deserialize_batch_nearest_neighbor(fp):
+def deserialize_batch_nearest_neighbor(fp):  # noqa: ANN001, ANN201
     """>>> from cStringIO import StringIO.
 
     >>> batch1 = dict()
@@ -144,7 +141,7 @@ def deserialize_batch_nearest_neighbor(fp):
         if len(buf) == 0:
             break
         elif len(buf) != sz:
-            raise RuntimeError("corrupted batch_nearest_neighbor stream (key)")
+            raise RuntimeError("corrupted batch_nearest_neighbor stream (key)")  # noqa: TRY003
         a, b, slen = struct.unpack(fmt, buf)
         fmt = "qq"
         sz = struct.calcsize("qq")
@@ -152,14 +149,20 @@ def deserialize_batch_nearest_neighbor(fp):
         for _ in range(slen):
             buf = fp.read(sz)
             if len(buf) != sz:
-                raise RuntimeError("corrupted batch_nearest_neighbor stream (set)")
+                raise RuntimeError("corrupted batch_nearest_neighbor stream (set)")  # noqa: TRY003
             i, j = struct.unpack(fmt, buf)
             s.add((i, j))
         batch_nearest_neighbor[(a, b)] = s
     return batch_nearest_neighbor
 
 
-def correction_vector(dimred_matrix, cur_submatrix_idx, mnn_cur_idx, mnn_ref_idx, sigma):
+def correction_vector(  # pylint: disable=too-many-locals  # noqa: ANN201
+    dimred_matrix,  # noqa: ANN001
+    cur_submatrix_idx,  # noqa: ANN001
+    mnn_cur_idx,  # noqa: ANN001
+    mnn_ref_idx,  # noqa: ANN001
+    sigma,  # noqa: ANN001
+):
     """Compute the batch-correction vector.
 
     1. For each MNN pair in current dataset and the reference, a pair-specific

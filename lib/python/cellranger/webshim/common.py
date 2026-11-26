@@ -2,7 +2,9 @@
 #
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 #
+"""Legacy webshim helpers for building web summary metric tables and charts."""
 
+# pylint: disable=too-many-lines,too-many-locals,missing-param-doc
 from __future__ import annotations
 
 import collections
@@ -13,13 +15,13 @@ import random
 import re
 import sys
 from collections.abc import Sequence
-from typing import Any  # pylint: disable=unused-import
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 import cellranger.analysis.clustering as cr_clustering
 import cellranger.constants as cr_constants
-import cellranger.report as cr_report  # pylint: disable=no-name-in-module
+import cellranger.report as cr_report
 import cellranger.rna.library as rna_library
 import cellranger.targeted.utils as cr_tgt_utils
 import cellranger.utils as cr_utils
@@ -42,15 +44,20 @@ from cellranger.webshim.jibes_plotting import _make_rc_vectors, make_color_map, 
 from cellranger.websummary.helpers import get_projection_key
 from cellranger.websummary.sample_properties import CountSampleProperties, SampleProperties
 
+if TYPE_CHECKING:
+    import h5py
 
-def add_prefix(prefix, name):
+
+def add_prefix(prefix, name):  # noqa: ANN001, ANN201
+    """Prefix `name` with `prefix`, substituting into a `%s` placeholder if present."""
     if "%s" in name:
         return name % prefix
     else:
-        return "_".join([prefix, name]) if prefix else name
+        return f"{prefix}_{name}" if prefix else name
 
 
-def format_name(display_name, prefix, prefixes, prefix_format_func=None):
+def format_name(display_name, prefix, prefixes, prefix_format_func=None):  # noqa: ANN001, ANN201
+    """Format a metric display name, applying a prefix and normalizing whitespace."""
     if prefix is not None and prefix_format_func is not None:
         prefix = prefix_format_func(prefix)
 
@@ -70,7 +77,13 @@ def format_name(display_name, prefix, prefixes, prefix_format_func=None):
     return display_name
 
 
-def format_description(description, prefix, prefixes, prefix_format_func=None):
+def format_description(  # noqa: ANN201
+    description,  # noqa: ANN001
+    prefix,  # noqa: ANN001
+    prefixes,  # noqa: ANN001
+    prefix_format_func=None,  # noqa: ANN001
+):
+    """Format a metric description, substituting a prefix and normalizing whitespace."""
     if prefix is not None and prefix_format_func is not None:
         prefix = prefix_format_func(prefix)
 
@@ -92,7 +105,8 @@ def format_description(description, prefix, prefixes, prefix_format_func=None):
     return description
 
 
-def format_value(value, format_type):
+def format_value(value, format_type):  # noqa: ANN001, ANN201
+    """Format `value` as a string, percent, integer, or printf-style `format_type`."""
     if format_type == "string":
         return str(value)
 
@@ -104,10 +118,11 @@ def format_value(value, format_type):
         return f"{value:,.0f}"
     elif format_type[0] == "%":
         return format_type % float(value)
-    raise Exception(f"Invalid format type: {format_type}")
+    raise ValueError(f"Invalid format type: {format_type}")  # noqa: TRY003
 
 
-def lookup_name(data, name):
+def lookup_name(data, name):  # noqa: ANN001, ANN201
+    """Look up a possibly slash-separated nested `name` within `data`."""
     name_parts = name.split("/", 1)
     data = data.get(name_parts[0])
     if len(name_parts) == 1 or data is None:
@@ -116,11 +131,12 @@ def lookup_name(data, name):
         return lookup_name(data, name_parts[1])
 
 
-def add_alarm(value, formatted_value, level, alarm_dict, alarms):
+def add_alarm(value, formatted_value, level, alarm_dict, alarms):  # noqa: ANN001, ANN201
+    """Evaluate an alarm's test expression against `value` and record it if raised."""
     # The numeric value may have become a string via JSON ('NaN', 'Infinity', '-Infinity')
     # Note that by default python's json encoder outputs a bare NaN symbol which is even worse
     test = 'float("{}") {}'.format(str(value), alarm_dict["test"])
-    raised = eval(test, {}, {})
+    raised = eval(test, {}, {})  # noqa: S307
     if raised:
         title = alarm_dict["title"]
         message = alarm_dict["message"]
@@ -133,7 +149,8 @@ def add_alarm(value, formatted_value, level, alarm_dict, alarms):
     return raised
 
 
-def add_alarms(data, alarms_dict, alarms):
+def add_alarms(data, alarms_dict, alarms):  # noqa: ANN001, ANN201
+    """Evaluate and record error/warning alarms for a metric defined by `alarms_dict`."""
     # Prefixes on alarm metrics not implemented
     full_name = alarms_dict["name"]
     value = lookup_name(data, full_name)
@@ -151,8 +168,14 @@ def add_alarms(data, alarms_dict, alarms):
         add_alarm(value, formatted_value, shared_constants.ALARM_WARN, warn_dict, alarms)
 
 
-def add_table_rows(
-    data: dict, name: str, metric_dict: dict, rows, style_func, target_func, prefixes=None
+def add_table_rows(  # noqa: ANN201
+    data: dict,
+    name: str,
+    metric_dict: dict,
+    rows,  # noqa: ANN001
+    style_func,  # noqa: ANN001
+    target_func,  # noqa: ANN001
+    prefixes=None,  # noqa: ANN001
 ):
     """Add rows to a table.
 
@@ -207,22 +230,27 @@ def add_table_rows(
             values.append(value)
 
 
-def _is_metric_hidden(sample_properties, metric_dict):
+def _is_metric_hidden(sample_properties, metric_dict):  # noqa: ANN001, ANN202
     if "hidden" in metric_dict:
-        return eval(metric_dict["hidden"], sample_properties, sample_properties)
+        return eval(metric_dict["hidden"], sample_properties, sample_properties)  # noqa: S307
     return False
 
 
-def build_tables(
-    sample_properties,
-    table_dicts,
-    alarm_table_dicts,
-    sample_data,
-    style_func=lambda *args: "",
-    target_func=lambda *args: "",
-    metric_headers=[],
-    all_prefixes={},
+def build_tables(  # noqa: ANN201
+    sample_properties,  # noqa: ANN001
+    table_dicts,  # noqa: ANN001
+    alarm_table_dicts,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    style_func=lambda *args: "",  # noqa: ANN001, ARG005 FIXME
+    target_func=lambda *args: "",  # noqa: ANN001, ARG005 FIXME
+    metric_headers=None,  # noqa: ANN001
+    all_prefixes=None,  # noqa: ANN001
 ):
+    """Build metric tables and an alarms list from table and alarm definitions."""
+    if metric_headers is None:
+        metric_headers = []
+    if all_prefixes is None:
+        all_prefixes = {}
     tables = []
     for table_dict in table_dicts:
         table_name = table_dict["name"]
@@ -299,7 +327,7 @@ def build_tables(
 BarcodeRankPoint = tuple[int, int]
 
 
-def create_ranking_steps(array, offset):
+def create_ranking_steps(array, offset):  # noqa: ANN001, ANN201
     """Given an array of values, sort them in descending order.
 
     Args:
@@ -346,11 +374,11 @@ def create_ranking_steps(array, offset):
     return rows
 
 
-def build_plot_data_dict(
+def build_plot_data_dict(  # noqa: ANN201
     plot_segment: BarcodeRankPlotSegment,
     points: list[BarcodeRankPoint],
-    show_name_and_hover=True,
-    color=None,
+    show_name_and_hover=True,  # noqa: ANN001
+    color=None,  # noqa: ANN001
 ):
     """Construct the data object for a pre-constructed set of points.
 
@@ -408,16 +436,25 @@ def build_plot_data_dict(
     return data_dict
 
 
-def _plot_segmented_barcode_rank(chart, counts, plot_segments: list[BarcodeRankPlotSegment]):
-    """Generate the RNA counter barcode rank plot.
+def simplified_barcode_rank_segments(
+    counts: np.ndarray,
+    plot_segments: list[BarcodeRankPlotSegment],
+) -> list[list[BarcodeRankPoint]]:
+    """Reduce a barcode rank curve to the (rank, UMI count) points drawn for each plot segment.
 
-    Inputs:
-        - chart: chart element to populate data
-        - counts: UMI counts reverse sorted
-        - plot_segments: A list of BarcodeRankPlotSegments
+    Args:
+        counts: UMI counts reverse sorted
+        plot_segments: A list of BarcodeRankPlotSegments
+
+    Returns:
+        One list of staircase points per plot segment, after Ramer-Douglas-Peucker simplification
+        in normalized log-log space. Every available staircase point below rank 100 and
+        every segment boundary is kept.
+        Each segment after the first starts with the last point of the preceding non-empty
+        segment so that the drawn line is continuous.
     """
     if len(counts) == 0:
-        return
+        return []
     # generate reduced points for the entire counts array
     all_points = create_ranking_steps(counts, 0)
 
@@ -435,7 +472,7 @@ def _plot_segmented_barcode_rank(chart, counts, plot_segments: list[BarcodeRankP
     # approximately 20-fold.
     keep_index = set(simplify_line(normalized_log_log_points, 1e-4))
 
-    # keep every rank below 100 verbatim, also keep the segment boundaries
+    # Keep every available staircase point below rank 100 and the segment boundaries.
     keep_rank = set(range(100))
     for segment in plot_segments:
         keep_rank.add(segment.start)
@@ -444,30 +481,65 @@ def _plot_segmented_barcode_rank(chart, counts, plot_segments: list[BarcodeRankP
         (x, y) for i, (x, y) in enumerate(all_points) if x in keep_rank or i in keep_index
     ]
 
+    segment_points: list[list[BarcodeRankPoint]] = []
     last_point = None
     for segment in plot_segments:
-        # Include the previous point for line continuity between segemnts
+        # Include the previous point for line continuity between segments
         points = []
         if last_point is not None:
             points.append(last_point)
         points.extend((x, y) for x, y in filtered_points if segment.start <= x < segment.end)
         if points:
             last_point = points[-1]
+        segment_points.append(points)
+    return segment_points
+
+
+def plot_segmented_barcode_rank(
+    chart: dict,
+    counts: np.ndarray,
+    plot_segments: list[BarcodeRankPlotSegment],
+    *,
+    segment_points: list[list[BarcodeRankPoint]] | None = None,
+) -> None:
+    """Generate the RNA counter barcode rank plot.
+
+    Inputs:
+        - chart: chart element to populate data
+        - counts: UMI counts reverse sorted
+        - plot_segments: A list of BarcodeRankPlotSegments
+        - segment_points: Optional simplified points corresponding to counts and plot_segments,
+          in segment order, with one point list per segment for nonempty counts.
+          If omitted, points are simplified from counts. Empty counts leave chart unchanged.
+    """
+    if len(counts) == 0:
+        return
+    if segment_points is None:
+        segment_points = simplified_barcode_rank_segments(counts, plot_segments)
+    for segment, points in zip(plot_segments, segment_points, strict=True):
         chart["data"].append(build_plot_data_dict(segment, points))
 
 
-def plot_basic_barcode_rank(
-    chart, cell_barcodes: set[bytes], barcode_summary, genomes, lib_prefix, restrict_barcodes
-):
-    """Generate a basic RNA counter barcode rank plot without depending on SampleData/SampleProperties.
+def get_basic_barcode_rank_data(
+    cell_barcodes: set[bytes],
+    barcode_summary: h5py.File,
+    genomes: list[str],
+    lib_prefix: str,
+    restrict_barcode_mask: np.ndarray | None,
+) -> tuple[np.ndarray, list[BarcodeRankPlotSegment]] | None:
+    """Load the sorted UMI counts and plot segments for a library type's barcode rank plot.
 
     Args:
-        chart: chart element to populate data
         cell_barcodes: set of cell barcodes as bytes
         barcode_summary: barcode summary from the barcode_summary.h5
-        lib_prefix: The library prefix to create the plot for
-        restrict_barcodes: Optional set of cell barcodes to restrict to; if empty,
-            use all barcodes.
+        genomes: genomes in the reference
+        lib_prefix: The library prefix to load the data for
+        restrict_barcode_mask: Optional boolean mask over the barcode summary rows to
+            restrict to; if None, use all barcodes.
+
+    Returns:
+        A tuple of the reverse-sorted nonzero UMI counts and the list of
+        BarcodeRankPlotSegment, or None if the library type is absent from the barcode summary.
     """
     genome = rna_library.MULTI_REFS_PREFIX
 
@@ -487,14 +559,12 @@ def plot_basic_barcode_rank(
 
     if key not in barcode_summary:
         return None
-    counts_per_bc, plot_segments = generate_counter_barcode_rank_plot_data(
-        cell_barcodes, barcode_summary, key, restrict_barcodes=restrict_barcodes
+    return generate_counter_barcode_rank_plot_data(
+        cell_barcodes, barcode_summary, key, restrict_barcode_mask=restrict_barcode_mask
     )
-    _plot_segmented_barcode_rank(chart, counts_per_bc, plot_segments)
-    return chart
 
 
-def plot_barcode_rank(chart, sample_properties, sample_data):
+def plot_barcode_rank(chart, sample_properties, sample_data):  # noqa: ANN001, ANN201
     """Generate the RNA counter barcode rank plot."""
     # TODO: The old PD plots use this function and pass things around as dictionaries,
     # so we convert here if this function was called from the PD code
@@ -542,11 +612,11 @@ def plot_barcode_rank(chart, sample_properties, sample_data):
 
     if gex_key in sample_data.barcode_summary:
         counts_per_bc, plot_segments = sample_data.counter_barcode_rank_plot_data(gex_key)
-        _plot_segmented_barcode_rank(chart, counts_per_bc, plot_segments)
+        plot_segmented_barcode_rank(chart, counts_per_bc, plot_segments)
         return chart
     elif ab_key in sample_data.barcode_summary:  # in case there was only Antibody library
         counts_per_bc, plot_segments = sample_data.counter_barcode_rank_plot_data(ab_key)
-        _plot_segmented_barcode_rank(chart, counts_per_bc, plot_segments)
+        plot_segmented_barcode_rank(chart, counts_per_bc, plot_segments)
         return chart
     else:
         # Not guaranteed to exist, depending on pipeline
@@ -554,17 +624,18 @@ def plot_barcode_rank(chart, sample_properties, sample_data):
 
 
 # TODO: This unneccesary argument is needed because of how the PD code is structured.
-def plot_vdj_barcode_rank(chart, sample_properties, sample_data):
+def plot_vdj_barcode_rank(chart, _sample_properties, sample_data):  # noqa: ANN001, ANN201
     """Generate the VDJ barcode rank plot."""
     if not sample_data.cell_barcodes or sample_data.vdj_all_contig_annotations is None:
         return None
 
     counts_per_bc, plot_segments = sample_data.vdj_barcode_rank_plot_data()
-    _plot_segmented_barcode_rank(chart, counts_per_bc, plot_segments)
+    plot_segmented_barcode_rank(chart, counts_per_bc, plot_segments)
     return chart
 
 
-def plot_clonotype_table(chart, sample_properties, sample_data):
+def plot_clonotype_table(chart, _sample_properties, sample_data):  # noqa: ANN001, ANN201
+    """Populate a chart table with the top clonotypes by frequency."""
     if sample_data.vdj_clonotype_summary is None:
         return None
 
@@ -619,7 +690,7 @@ def plot_clonotype_table(chart, sample_properties, sample_data):
     cols = []
     for name, col_def in col_defs.items():
         if name not in clonotypes:
-            raise ValueError(f"Column not found in clonotype summary: {name}")
+            raise ValueError(f"Column not found in clonotype summary: {name}")  # noqa: TRY003
         cols.append(
             {
                 "label": col_def["label"],
@@ -651,14 +722,14 @@ def plot_clonotype_table(chart, sample_properties, sample_data):
     return chart
 
 
-def plot_histogram_metric(
-    chart,
-    sample_properties,
-    sample_data,
+def plot_histogram_metric(  # noqa: ANN201
+    chart,  # noqa: ANN001
+    _sample_properties,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
     *,
-    metric_name,
-    order_by=shared_constants.HISTOGRAM_METRIC_DEFAULT_ORDERING,
-    **kwargs,
+    metric_name,  # noqa: ANN001
+    order_by=shared_constants.HISTOGRAM_METRIC_DEFAULT_ORDERING,  # noqa: ANN001
+    **_kwargs,  # noqa: ANN003
 ):
     """Plot a HistogramMetric from the summary json."""
     summary_data = sample_data.summary
@@ -677,14 +748,14 @@ def plot_histogram_metric(
     elif ordering == shared_constants.HISTOGRAM_METRIC_ORDER_DECREASING_PROPORTION:
         items.sort(key=lambda x: -convert_to_float_gracefully(x[1]))
 
-    x, y = zip(*items)
+    x, y = zip(*items, strict=False)
     chart["data"][0].update({"x": x, "y": y})
 
     return chart
 
 
 # _sample_properties is kept for compatibility with cellranger.webshim.constants.gex.CHARTS funcs
-def plot_barnyard_barcode_counts(chart, _sample_properties, sample_data):
+def plot_barnyard_barcode_counts(chart, _sample_properties, sample_data):  # noqa: ANN001, ANN201
     """Generate barnyard bi-plot of counts from two genomes."""
     analysis = sample_data.get_analysis(MultiGenomeAnalysis)
     if analysis is None:
@@ -695,7 +766,7 @@ def plot_barnyard_barcode_counts(chart, _sample_properties, sample_data):
     return chart
 
 
-def populate_biplot_chart(chart, multi_genome_analysis):
+def populate_biplot_chart(chart, multi_genome_analysis):  # noqa: ANN001, ANN201
     """Populate a scatter plot chart with barnyard bi-plot data."""
     chart["data"] = []
     for label_info in ws_gex_constants.GEM_CALL_LABELS:
@@ -717,6 +788,7 @@ def populate_biplot_chart(chart, multi_genome_analysis):
         multi_genome_analysis.result["count0"],
         multi_genome_analysis.result["count1"],
         multi_genome_analysis.result["call"],
+        strict=False,
     ):
         series = chart["data"][call_to_series[call]]
         series["x"].append(int(count0))
@@ -736,7 +808,8 @@ def populate_biplot_chart(chart, multi_genome_analysis):
     }
 
 
-def plot_preprocess(analyses):
+def plot_preprocess(analyses):  # noqa: ANN001, ANN201
+    """Trim single-genome analyses to limit the number of K-means clusterings displayed."""
     if analyses is None or len(analyses) == 0:
         return None
 
@@ -746,25 +819,30 @@ def plot_preprocess(analyses):
         return None
 
     # Limit the number of K-means clusterings displayed to limit the HTML filesize
-    new_clusterings = {}
-    for key, clu in sg_analysis.clusterings.items():
+    sg_analysis.clusterings = {
+        key: clu
+        for key, clu in sg_analysis.clusterings.items()
         if not (
             clu.clustering_type == cr_clustering.CLUSTER_TYPE_KMEANS
             and clu.num_clusters > ws_gex_constants.MAX_WEBSHIM_KMEANS_K
-        ):
-            new_clusterings[key] = clu
-    sg_analysis.clusterings = new_clusterings
+        )
+    }
 
     return analyses
 
 
-def load_sample_data(sample_properties, sample_data_paths, *, projections: Sequence[Projection]):
+def load_sample_data(  # noqa: ANN201 # pylint: disable=missing-function-docstring
+    sample_properties,  # noqa: ANN001
+    sample_data_paths,  # noqa: ANN001
+    *,
+    projections: Sequence[Projection],
+):
     return SampleData(
         sample_properties, sample_data_paths, plot_preprocess, projections=projections
     )
 
 
-def plot_umap(chart, sample_properties, sample_data):
+def plot_umap(chart, sample_properties, sample_data):  # noqa: ANN001, ANN201
     """Plot cells in UMAP space, colored by clustering label."""
     analysis = sample_data.get_analysis(SingleGenomeAnalysis)
     if analysis is None:
@@ -786,17 +864,17 @@ def plot_umap(chart, sample_properties, sample_data):
     return clustering_plot_func(chart, sample_properties, sample_data, plot_dimensions, args)
 
 
-def plot_dimensions(
-    chart,
-    transformed_matrix,
-    description,
-    pc1,
-    pc2,
-    clip=None,
-    clustering=None,
-    diff_expr=None,
-    values=None,
-    original_cluster_sizes=None,
+def plot_dimensions(  # noqa: ANN201, PLR0913, PLR0917
+    chart,  # noqa: ANN001
+    transformed_matrix,  # noqa: ANN001
+    description,  # noqa: ANN001
+    pc1,  # noqa: ANN001
+    pc2,  # noqa: ANN001
+    clip=None,  # noqa: ANN001
+    clustering=None,  # noqa: ANN001
+    diff_expr=None,  # noqa: ANN001, ARG001 FIXME
+    values=None,  # noqa: ANN001
+    original_cluster_sizes=None,  # noqa: ANN001
 ):
     """Plot cells in a 2-d space, colored by clustering label."""
     assert (values is not None and clustering is None) or (
@@ -810,7 +888,7 @@ def plot_dimensions(
         value_freqs = np.bincount(values)[1:].tolist()
     else:
         # Cluster size array starts w/ cluster1 at index0; make it equivalent to np.bincount on arbitrary values
-        value_freqs = [0] + original_cluster_sizes.tolist()
+        value_freqs = [0, *original_cluster_sizes.tolist()]
 
     n, m = transformed_matrix.shape
     if m < max(pc1, pc2):
@@ -859,7 +937,17 @@ def plot_dimensions(
     return chart
 
 
-def plot_dimensions_color(chart, transformed_matrix, values, description, vmin, vmax, pc1, pc2):
+def plot_dimensions_color(  # noqa: ANN201
+    chart,  # noqa: ANN001
+    transformed_matrix,  # noqa: ANN001
+    values,  # noqa: ANN001
+    description,  # noqa: ANN001
+    vmin,  # noqa: ANN001
+    vmax,  # noqa: ANN001
+    pc1,  # noqa: ANN001
+    pc2,  # noqa: ANN001
+):
+    """Plot cells in a 2-d space, colored by a continuous value clipped to [vmin, vmax]."""
     _, m = transformed_matrix.shape
     if m < max(pc1, pc2):
         return None
@@ -884,7 +972,7 @@ def plot_dimensions_color(chart, transformed_matrix, values, description, vmin, 
     return chart
 
 
-def plot_umap_totalcounts(chart, sample_properties, sample_data):
+def plot_umap_totalcounts(chart, _sample_properties, sample_data):  # noqa: ANN001, ANN201
     """Plot cells colored by total counts."""
     analysis = sample_data.get_analysis(SingleGenomeAnalysis)
     if not analysis:
@@ -915,8 +1003,12 @@ def plot_umap_totalcounts(chart, sample_properties, sample_data):
     )
 
 
-def _plot_differential_expression(
-    chart, analysis, clustering=None, diff_expr=None, original_cluster_sizes=None
+def _plot_differential_expression(  # noqa: ANN202
+    chart,  # noqa: ANN001
+    analysis,  # noqa: ANN001
+    clustering=None,  # noqa: ANN001
+    diff_expr=None,  # noqa: ANN001
+    original_cluster_sizes=None,  # noqa: ANN001, ARG001 FIXME
 ):
     n_clusters = clustering.clusters.max()
 
@@ -1001,14 +1093,26 @@ def _plot_differential_expression(
     return chart
 
 
-def plot_differential_expression(chart, sample_properties, sample_data):
+def plot_differential_expression(chart, sample_properties, sample_data):  # noqa: ANN001, ANN201
     sg_analysis = sample_data.get_analysis(SingleGenomeAnalysis)
     return clustering_plot_func(
         chart, sample_properties, sample_data, _plot_differential_expression, [sg_analysis]
     )
 
 
-def clustering_plot_func(chart, sample_properties, sample_data, plot_func, args=[], kwargs={}):
+def clustering_plot_func(  # noqa: ANN201
+    chart,  # noqa: ANN001
+    _sample_properties,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    plot_func,  # noqa: ANN001
+    args=None,  # noqa: ANN001
+    kwargs=None,  # noqa: ANN001
+):
+    """Invoke `plot_func` once per clustering, returning one chart per clustering."""
+    if args is None:
+        args = []
+    if kwargs is None:
+        kwargs = {}
     analysis = sample_data.get_analysis(SingleGenomeAnalysis)
     if analysis is None:
         return None
@@ -1025,7 +1129,8 @@ def clustering_plot_func(chart, sample_properties, sample_data, plot_func, args=
     return new_charts
 
 
-def make_chart_filters(analyses):
+def make_chart_filters(analyses):  # noqa: ANN001, ANN201
+    """Build the clustering filter definition used to switch charts between clusterings."""
     if analyses is None:
         return {}
     sg_analyses = [an for an in analyses if isinstance(an, SingleGenomeAnalysis)]
@@ -1046,19 +1151,19 @@ def make_chart_filters(analyses):
     }
 
 
-def plot_subsampled_scatterplot_metric(
-    chart,
-    sample_properties,
-    sample_data,
+def plot_subsampled_scatterplot_metric(  # noqa: ANN201, PLR0913
+    chart,  # noqa: ANN001
+    sample_properties,  # noqa: ANN001, ARG001 FIXME
+    sample_data,  # noqa: ANN001
     *,
-    subsample_type="raw_rpc",
-    ref_prefix=None,
-    references=None,
-    is_targeted=False,
-    show_targeted_only=False,
-    metric_suffix=None,
-    multi_genome_only=False,
-    show_multi_genome_only=False,
+    subsample_type="raw_rpc",  # noqa: ANN001
+    ref_prefix=None,  # noqa: ANN001
+    references=None,  # noqa: ANN001
+    is_targeted=False,  # noqa: ANN001
+    show_targeted_only=False,  # noqa: ANN001
+    metric_suffix=None,  # noqa: ANN001
+    multi_genome_only=False,  # noqa: ANN001
+    show_multi_genome_only=False,  # noqa: ANN001
 ):
     """Modifies chart data entry to add traces for subsampled metrics with specified suffixes.
 
@@ -1073,10 +1178,7 @@ def plot_subsampled_scatterplot_metric(
 
     # Just use ref_prefix if specified; otherwise try to construct it out of the set of references
     if ref_prefix is None:
-        if references is not None:
-            ref_prefix = "(" + "|".join(references) + ")_"
-        else:
-            ref_prefix = "(.+)_"
+        ref_prefix = "(" + "|".join(references) + ")_" if references is not None else "(.+)_"
 
     # if targeted, determine which suffix we're expecting
     if is_targeted:
@@ -1092,7 +1194,7 @@ def plot_subsampled_scatterplot_metric(
         rf"^{ref_prefix}({subsample_type})_([0-9]+)_{metric_suffix}{targeting_group_suffix}$"
     )
 
-    metric_search_results = [re.search(metric_pattern, key) for key in summary_data.keys()]
+    metric_search_results = [re.search(metric_pattern, key) for key in summary_data]
 
     # Only return chart when multiple references are present for multi-genome only metrics
     if multi_genome_only:
@@ -1103,9 +1205,9 @@ def plot_subsampled_scatterplot_metric(
     # Find relevant metrics and extract data
     points = []
 
-    for val, search_result in zip(summary_data.values(), metric_search_results):
+    for val, search_result in zip(summary_data.values(), metric_search_results, strict=False):
         if search_result and not isinstance(val, float):
-            val = float(val)
+            val = float(val)  # noqa: PLW2901
         # Only count corresponding keys and non-zero values
         if search_result and val > 0:
             genome = search_result.group(1)
@@ -1182,14 +1284,23 @@ def plot_subsampled_scatterplot_metric(
     return chart
 
 
-def build_charts(sample_properties, chart_dicts, sample_data, all_prefixes={}, module=None):
+def build_charts(  # noqa: ANN201
+    sample_properties,  # noqa: ANN001
+    chart_dicts,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    all_prefixes=None,  # noqa: ANN001
+    module=None,  # noqa: ANN001
+):
+    """Build chart data by invoking the plotting function named in each chart_dict."""
+    if all_prefixes is None:
+        all_prefixes = {}
     modules = [module, globals()] if module else [globals()]
 
     filters = make_chart_filters(sample_data.analyses)
 
     charts = []
-    for chart_dict in chart_dicts:
-        chart_dict = copy.deepcopy(chart_dict)
+    for chart_dict_raw in chart_dicts:
+        chart_dict = copy.deepcopy(chart_dict_raw)
         function = chart_dict.pop("function")
         f = None
         for mod in modules:
@@ -1199,7 +1310,7 @@ def build_charts(sample_properties, chart_dicts, sample_data, all_prefixes={}, m
         assert f
 
         if function is not None and f is None:
-            raise ValueError(f'Could not find webshim chart function "{function}"')
+            raise ValueError(f'Could not find webshim chart function "{function}"')  # noqa: TRY003
 
         kwargs: dict[str, Any] = chart_dict.pop("kwargs", {})
 
@@ -1217,7 +1328,7 @@ def build_charts(sample_properties, chart_dicts, sample_data, all_prefixes={}, m
     return charts, filters
 
 
-def filter_vdj_prefixes(all_prefixes, sample_properties):
+def filter_vdj_prefixes(all_prefixes, sample_properties):  # noqa: ANN001, ANN201
     """Only get subset of metric prefix values."""
     chain_filter = sample_properties.chain_type
     if chain_filter is None:
@@ -1239,7 +1350,7 @@ def filter_vdj_prefixes(all_prefixes, sample_properties):
     return result
 
 
-def filter_vdj_alarms(all_alarms, sample_properties):
+def filter_vdj_alarms(all_alarms, sample_properties):  # noqa: ANN001, ANN201
     """Only get subset of metric alarms."""
     chain_filter = sample_properties.chain_type
     if chain_filter is None:
@@ -1252,14 +1363,12 @@ def filter_vdj_alarms(all_alarms, sample_properties):
             result.append(alarm)
             continue
 
-        for f in alarm["filters"]:
-            if f.get("chain_type") == chain_filter:
-                result.append(alarm)
+        result.extend(alarm for f in alarm["filters"] if f.get("chain_type") == chain_filter)
 
     return result
 
 
-def get_constants_for_pipeline(pipeline, sample_properties):
+def get_constants_for_pipeline(pipeline, sample_properties):  # noqa: ANN001, ANN201
     """Get the appropriate metrics/alarms/charts for a pipeline."""
     if pipeline == shared_constants.PIPELINE_VDJ:
         metrics, alarms, charts = (
@@ -1286,7 +1395,7 @@ def get_constants_for_pipeline(pipeline, sample_properties):
     return metrics, alarms, charts, metric_prefixes
 
 
-def get_custom_features(sample_data):
+def get_custom_features(sample_data):  # noqa: ANN001, ANN201
     """Infer the set of distinct custom feature types present in a dataset."""
     # Add the "custom feature type" prefix using the sample data
     analysis = sample_data.get_analysis(SingleGenomeAnalysis)
@@ -1303,13 +1412,13 @@ def get_custom_features(sample_data):
     return custom_features
 
 
-def get_genomes(sample_data):
+def get_genomes(sample_data):  # noqa: ANN001, ANN201
     """Infer the set of genomes present in a dataset."""
     analysis = sample_data.get_analysis(SingleGenomeAnalysis)
     return analysis.matrix.get_genomes() if analysis else ["dummy"]
 
 
-def build_web_summary_json(sample_properties, sample_data, pipeline):
+def build_web_summary_json(sample_properties, sample_data, pipeline):  # noqa: ANN001, ANN201
     """Build a websummary json.
 
     Args:
@@ -1350,7 +1459,7 @@ def build_web_summary_json(sample_properties, sample_data, pipeline):
     return view
 
 
-def build_info_dict(sample_properties, sample_data, pipeline):
+def build_info_dict(sample_properties, sample_data, pipeline):  # noqa: ANN001, ANN201
     """Add miscellaneous metrics required by the web summary template."""
     if sample_data.summary is None:
         return None
@@ -1387,7 +1496,7 @@ def build_info_dict(sample_properties, sample_data, pipeline):
 
             name_metric = f"{prefix}{cr_constants.REFERENCE_GENOMES_KEY}"
             if name_metric not in sample_data.summary:
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     f"Reference metadata metric {name_metric} not found in metrics summary."
                 )
             ref_name = sample_data.summary.get(name_metric)
@@ -1400,7 +1509,13 @@ def build_info_dict(sample_properties, sample_data, pipeline):
     return info
 
 
-def build_metrics_summary_csv(filename, sample_properties, sample_data, pipeline):
+def build_metrics_summary_csv(  # noqa: ANN201
+    filename,  # noqa: ANN001
+    sample_properties,  # noqa: ANN001
+    sample_data,  # noqa: ANN001
+    pipeline,  # noqa: ANN001
+):
+    """Write a metrics summary CSV built from the pipeline's metric tables."""
     metrics, alarms, _, all_prefixes = get_constants_for_pipeline(pipeline, sample_properties)
 
     sample_properties_as_dict = copy.deepcopy(sample_properties.__dict__)
@@ -1420,9 +1535,9 @@ def build_metrics_summary_csv(filename, sample_properties, sample_data, pipeline
             continue
         for metric, _, value in table["rows"]:
             if isinstance(metric, dict):
-                metric = metric["v"]
+                metric = metric["v"]  # noqa: PLW2901
             if isinstance(value, dict):
-                value = value["v"]
+                value = value["v"]  # noqa: PLW2901
             if metric not in csv_metrics:
                 csv_metrics[metric] = value
 
@@ -1432,7 +1547,7 @@ def build_metrics_summary_csv(filename, sample_properties, sample_data, pipeline
         writer.writerow(csv_metrics.values())
 
 
-def nullable_int_sort_key(s, negate=False):
+def nullable_int_sort_key(s, negate=False):  # noqa: ANN001, ANN201
     """Return a sort key for s that will sort by int(s).
 
     Values of s that cannot be converted to an integer will be sorted
@@ -1447,7 +1562,8 @@ def nullable_int_sort_key(s, negate=False):
         return (False, 0)
 
 
-def convert_to_float_gracefully(s):
+def convert_to_float_gracefully(s):  # noqa: ANN001, ANN201
+    """Convert `s` to float, returning the maximum float value on failure."""
     try:
         return float(s)
     except ValueError:
@@ -1458,7 +1574,8 @@ def convert_to_float_gracefully(s):
 # need to just define a key to put the data under and use that
 
 
-def make_antibody_histograms(ab_matrix):
+def make_antibody_histograms(ab_matrix):  # noqa: ANN001, ANN201
+    """Build antibody-capture UMI count histograms for the web summary."""
     ab_counts = np.log10(ab_matrix.m.toarray() + 1.0).tolist()
 
     shared_resources, vectors = _make_rc_vectors(ab_counts)
@@ -1475,7 +1592,7 @@ def make_antibody_histograms(ab_matrix):
     return antibody_histograms
 
 
-def plot_umi_depth(
+def plot_umi_depth(  # noqa: ANN201
     chart: dict,
     sample_properties: dict | CountSampleProperties,
     sample_data: SampleData,
@@ -1533,7 +1650,7 @@ def plot_umi_depth(
         return None
 
     # minimum number of umis per barcode to control the number of points being plotted
-    MIN_COUNT = 10
+    MIN_COUNT = 10  # noqa: N806
 
     # load from bc summary
     umis = sample_data.barcode_summary[gex_umi_key][:]

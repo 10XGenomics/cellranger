@@ -1,10 +1,9 @@
-#![expect(missing_docs)]
 use crate::filter_log::{AsmCellFilter, FilterLogEntry, FilterLogger};
 use serde::Serialize;
 use std::collections::HashMap;
 use strum::{Display, EnumIter, IntoEnumIterator};
-use vdj_ann::annotate::ContigAnnotation;
-use vdj_asm_utils::exact_clonotyping::ExactClonotype;
+use vdj_ann::ContigAnnotation;
+use vdj_asm_utils::ExactClonotype;
 
 #[derive(Debug)]
 pub struct WhitelistContamInfo {
@@ -60,8 +59,9 @@ pub fn build_wlcontaminfo_per_exact_clonotype(
         .collect()
 }
 
+/// Return the barcodes deemed gel-bead whitelist contamination, logging each one
 pub fn whitelist_contamination_filter(
-    barcodes: &Vec<WhitelistContamInfo>,
+    barcodes: &[WhitelistContamInfo],
     mut filter_logger: Option<&mut FilterLogger>,
 ) -> Vec<String> {
     const GB_UMI_MULT: usize = 10;
@@ -98,8 +98,8 @@ pub fn whitelist_contamination_filter(
             same_part.entry(bc.part(&bc_part)).or_default().push(bc);
         }
         let contam: Vec<WLContaminants> = same_part
-            .iter()
-            .flat_map(|(_, v)| is_contam(v, exact_clonotype_size))
+            .values()
+            .flat_map(|v| is_contam(v, exact_clonotype_size))
             .collect();
         for c in contam {
             filtered_bcs.push(c.barcode.clone());

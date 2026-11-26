@@ -1,26 +1,31 @@
-#![expect(missing_docs)]
+use crate::BamFile;
+use crate::aligner::BarcodeSummary;
 use crate::barcode_sort::ReadTrimmingMetrics;
 use crate::probe_barcode_matrix::ProbeCounts;
-use crate::utils::hard_link_martianfile;
 use anyhow::{Error, Result};
 use barcode::{Barcode, barcode_string};
-use cr_h5::count_matrix::CountMatrixFile;
-use cr_types::chemistry::{ChemistryDef, IndexScheme};
-use cr_types::rna_read::RnaRead;
-use cr_types::{GeneticDemuxParams, LibraryType, SampleAssignment};
+use cr_h5::CountMatrixFile;
+use cr_types::{
+    AlignShardFile, ChemistryDef, CountShardFile, FeatureReferenceFormat, FilteredBarcodesCsv,
+    GeneticDemuxParams, IndexScheme, LibraryType, PerLibrarySortedBarcodeCounts, RnaRead,
+    SamHeaderFile, SampleAssignment,
+};
+use io::hard_link_martianfile;
 use itertools::Itertools;
 use json_report_derive::JsonReport;
 use martian::MartianRover;
-use martian_derive::{MartianStruct, MartianType, martian_filetype};
+use martian_derive::{MartianStruct, MartianType};
 use martian_filetypes::bin_file::BinaryFormat;
-use martian_filetypes::json_file::JsonFormat;
+use martian_filetypes::json_file::{JsonFile, JsonFormat};
 use martian_filetypes::tabular_file::CsvFile;
 use metric::{PercentMetric, TxHashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use tx_annotation::AnnotationFiles;
 
+/// Shared multi configuration parameters propagated between pipeline stages.
 #[derive(Clone, Default, Serialize, Deserialize, MartianType)]
 pub struct MultiParams {
     #[serde(default)]
@@ -67,9 +72,12 @@ impl MultiParams {
     }
 }
 
+/// A named primer sequence.
 #[derive(Serialize, Deserialize, Clone, MartianType)]
 pub struct Primer {
+    /// The primer name.
     pub name: String,
+    /// The primer nucleotide sequence.
     pub seq: String,
 }
 
@@ -97,10 +105,16 @@ pub struct SampleMatrices {
     pub filtered_matrix_h5: CountMatrixFile,
     pub filtered_matrix_mex: PathBuf,
     pub raw_matrix_h5: CountMatrixFile,
-    pub raw_probe_bc_matrix: Option<CountMatrixFile>,
     pub raw_matrix_mex: PathBuf,
-    pub filtered_barcodes: CsvFile<()>,
+    pub filtered_barcodes: FilteredBarcodesCsv,
     pub aggregate_barcodes: Option<CsvFile<AggregateBarcode>>,
+}
+
+/// Produced by STRUCTIFY_PER_SAMPLE_PROBE_FILES, and consumed by STRUCTIFY_PER_SAMPLE_OUTS.
+#[derive(Serialize, Deserialize, Clone, MartianStruct, Debug)]
+pub struct SampleProbeFiles {
+    pub sample: SampleAssignment,
+    pub raw_probe_bc_matrix: Option<CountMatrixFile>,
     pub per_probe_metrics: Option<CsvFile<ProbeCounts>>,
 }
 
@@ -109,10 +123,11 @@ pub struct SampleMatrices {
 pub struct GexMatrices {
     pub filtered_matrix_h5: Option<CountMatrixFile>,
     pub raw_matrix_h5: Option<CountMatrixFile>,
-    pub filtered_barcodes: Option<CsvFile<()>>,
+    pub filtered_barcodes: Option<FilteredBarcodesCsv>,
 }
 
 impl GexMatrices {
+    /// Hard-link matrix outputs into the current stage directory.
     pub fn hardlink(&self, rover: &MartianRover) -> Result<Self, Error> {
         let mut hardlinks = self.clone();
         if let Some(filtered_matrix_h5) = hardlinks.filtered_matrix_h5 {
@@ -129,6 +144,7 @@ impl GexMatrices {
 }
 
 impl GexMatrices {
+    /// Build GEX matrices from per-sample matrices.
     pub fn from_sample_matrices(value: SampleMatrices, read_level_multiplexing: bool) -> Self {
         GexMatrices {
             filtered_matrix_h5: Some(value.filtered_matrix_h5),
@@ -141,42 +157,78 @@ impl GexMatrices {
 /// Sequencing metrics for a specific FASTQ ID.
 #[derive(Clone, Serialize, Deserialize, JsonReport)]
 pub struct SequencingMetrics {
+    /// The FASTQ identifier that produced these metrics.
     pub fastq_id: String,
+    /// The total number of reads observed for the FASTQ.
     pub number_of_reads: usize,
+    /// The number of reads left unprocessed.
     pub unprocessed_reads: usize,
-    pub q30_barcode: PercentMetric,
+    /// The fraction of barcode bases with Q30 quality or better.
+    pub q30_barcode: Option<PercentMetric>,
+    /// The fraction of GEM barcode bases with Q30 quality or better.
     pub q30_gem_barcode: Option<PercentMetric>,
+    /// The fraction of sample barcode (e.g. probe barcode) bases with Q30 quality or better.
     pub q30_probe_barcode: Option<PercentMetric>,
-    pub q30_umi: PercentMetric,
-    pub q30_read1: PercentMetric,
+    /// The fraction of UMI bases with Q30 quality or better.
+    pub q30_umi: Option<PercentMetric>,
+    /// The fraction of read 1 bases with Q30 quality or better.
+    pub q30_read1: Option<PercentMetric>,
+    /// The fraction of read 2 bases with Q30 quality or better.
     pub q30_read2: Option<PercentMetric>,
+    /// The reported sequencing platform, when available.
     pub sequencing_platform: Option<String>,
     #[json_report(inline)]
+    /// Read trimming metrics collected during barcode sorting.
     pub read_trimming_metrics: Option<ReadTrimmingMetrics>,
 }
 
-// Shardio file containing BcUmiInfo records, sorted by barcode
-martian_filetype!(BcUmiInfoShardFile, "bui");
+#[expect(missing_docs)]
+mod filetypes {
+    use martian_derive::martian_filetype;
+    use serde::{Deserialize, Serialize};
 
-martian_filetype! { ReadSpillFile, "read.spill" }
+    martian_filetype!(BarcodeMetricsShardFile, "bmsf");
+    martian_filetype!(BcListFile, "bcl");
+    martian_filetype!(BcUmiInfoShardFile, "bui");
+    martian_filetype!(FastqFile, "fastq");
+    martian_filetype!(HtmlFile, "html");
+    martian_filetype!(ReadPrefixCountFile, "rpc");
+    martian_filetype!(ReadShardFile, "shard");
+    martian_filetype!(ReadSpillFile, "read.spill");
+    martian_filetype!(SequencingMetricsFile, "smf");
+    martian_filetype!(UmiCountFile, "umi");
+}
+
+pub use filetypes::{
+    BarcodeMetricsShardFile, BcUmiInfoShardFile, FastqFile, HtmlFile, ReadPrefixCountFile,
+    ReadShardFile, ReadSpillFile, UmiCountFile,
+};
+
+/// The shared output bundle from the sort-first and align-first read aligners.
+#[derive(Clone, Serialize, Deserialize, MartianStruct)]
+pub struct ReadAlignerOutputs {
+    pub counts_bc_order: Vec<CountShardFile>,
+    pub bc_umi_info: Vec<BcUmiInfoShardFile>,
+    pub pos_sorted: Vec<AlignShardFile>,
+    pub alignments: Vec<BamFile>,
+    pub bam_header: Option<SamHeaderFile>,
+    pub barcode_summary: Option<CsvFile<BarcodeSummary>>,
+    pub annotation_files: Option<AnnotationFiles>,
+    pub per_barcode_metrics: Vec<BarcodeMetricsShardFile>,
+    pub probe_barcode_counts: Option<Vec<CountShardFile>>,
+    pub no_tx_alignments: bool,
+    pub per_read_gap_align: Vec<crate::parquet_file::ParquetFile>,
+    pub feature_reference_binary: FeatureReferenceFormat,
+    pub corrected_barcode_counts: PerLibrarySortedBarcodeCounts,
+    pub make_shard_bc_counts: Option<PerLibrarySortedBarcodeCounts>,
+    pub sequencing_metrics: SequencingMetricsFormat,
+    pub read_subsample: Vec<crate::ReadSubsampleFile>,
+    pub summary: JsonFile<crate::stages::AlignAndCountMetrics>,
+}
+
 pub(super) type ReadSpillFormat = BinaryFormat<ReadSpillFile, Vec<RnaRead>>;
-
-martian_filetype!(ReadShardFile, "shard");
-martian_filetype!(ReadPrefixCountFile, "rpc");
-martian_filetype!(UmiCountFile, "umi");
-
-// Shardio file storing per barcode metrics
-martian_filetype!(BarcodeMetricsShardFile, "bmsf");
-
-martian_filetype!(FastqFile, "fastq");
-// Traditional BAM file
-martian_filetype!(BamFile, "bam");
-martian_filetype!(BcListFile, "bcl");
 
 pub(super) type PerLibrarySequencingMetrics = TxHashMap<LibraryType, Vec<SequencingMetrics>>;
 
-martian_filetype!(_SequencingMetricsFile, "smf");
 pub(super) type SequencingMetricsFormat =
-    JsonFormat<_SequencingMetricsFile, PerLibrarySequencingMetrics>;
-
-martian_filetype! {HtmlFile, "html"}
+    JsonFormat<filetypes::SequencingMetricsFile, PerLibrarySequencingMetrics>;

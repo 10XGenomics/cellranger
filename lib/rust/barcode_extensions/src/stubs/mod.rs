@@ -1,21 +1,25 @@
 //! barcode_extensions::stubs
-#![expect(missing_docs)]
 
 use crate::select_barcode_corrector_common;
 use anyhow::Result;
 use barcode::{BarcodeConstruct, BarcodeCorrector, BcSegSeq, Whitelist, WhitelistSpec};
-use cr_types::chemistry::BarcodeExtraction;
+use cr_types::BarcodeExtraction;
 use metric::SimpleHistogram;
 use std::ops::Range;
 
+/// A barcode correction map (stub).
 pub type CorrectionMap = ();
+
+/// Builder for barcode correction maps (stub).
 pub struct CorrectionMapBuilder;
 
 impl CorrectionMapBuilder {
+    /// Build a correction map from a barcode histogram.
     pub fn build(&self, _: &SimpleHistogram<BcSegSeq>) -> Result<CorrectionMap> {
         unimplemented!();
     }
 
+    /// Create a new correction map builder from a whitelist.
     pub fn new(_: &Whitelist) -> Self {
         unimplemented!();
     }

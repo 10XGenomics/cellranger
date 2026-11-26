@@ -1,10 +1,10 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2018 10X Genomics, Inc. All rights reserved
 #
+"""Measure the effect of CRISPR perturbations on gene expression."""
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import itertools
 import json
@@ -18,11 +18,13 @@ import scipy.sparse as sp_sparse
 from cellranger import cr_io
 from cellranger.analysis.diffexp import save_differential_expression_csv
 from cellranger.feature.crispr.measure_perturbations import (
+    DE_BYTES_PER_GENE_PER_PERTURBATION,
     NUM_THREADS,
     get_perturbation_efficiency,
     read_and_validate_feature_ref,
     read_bootstrap_count_total,
     read_perturbation_stats,
+    read_perturbation_stats_n_genes,
     save_perturbation_efficiency_summary,
 )
 from cellranger.matrix import CountMatrix
@@ -55,7 +57,7 @@ stage MEASURE_PERTURBATIONS(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """MEASURE_PERTURBATIONS stage inputs.
 
     SPLIT_PERTURBATION_MATRIX has reduced the matrix upstream: `control_stats` holds the shared
@@ -66,7 +68,7 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     single source of chunk membership, so it is never recomputed here.
     """
 
-    protospacer_calls_per_cell: None | mro_filetypes.csv
+    protospacer_calls_per_cell: mro_filetypes.csv | None
     control_stats: mro_filetypes.h5
     control_bootstrap: mro_filetypes.h5
     chunk_stats: list[mro_filetypes.h5]
@@ -75,14 +77,14 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     by_feature: bool
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """MEASURE_PERTURBATIONS stage outputs."""
 
     perturbation_efficiencies: mro_filetypes.csv
     perturbation_effects_path: mro_filetypes.path
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """MEASURE_PERTURBATIONS chunk inputs."""
 
     chunk_stats_slice: mro_filetypes.h5
@@ -90,43 +92,45 @@ class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
     which_perturbations: list[str]
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """MEASURE_PERTURBATIONS chunk outputs."""
 
-    chunk_perturbation_efficiencies: None | mro_filetypes.csv
-    chunk_perturbation_effects: None | mro_filetypes.csv
+    chunk_perturbation_efficiencies: mro_filetypes.csv | None
+    chunk_perturbation_effects: mro_filetypes.csv | None
 
 
-def split(args: StageInputs):
+def split(args: StageInputs):  # noqa: ANN201
     with open(args.chunk_perturbations) as f:
         chunk_perturbations = json.load(f)
 
     if not chunk_perturbations:
         return {"chunks": []}
 
-    assert (
-        len(chunk_perturbations) == len(args.chunk_stats) == len(args.chunk_bootstrap)
-    ), "chunk_perturbations, chunk_stats and chunk_bootstrap must align position-for-position"
+    assert len(chunk_perturbations) == len(args.chunk_stats) == len(args.chunk_bootstrap), (
+        "chunk_perturbations, chunk_stats and chunk_bootstrap must align position-for-position: "
+        f"got {len(chunk_perturbations)} chunk_perturbations, {len(args.chunk_stats)} chunk_stats, "
+        f"{len(args.chunk_bootstrap)} chunk_bootstrap"
+    )
 
-    # Each chunk loads only the shared control bootstrap + its bootstrap slice (target-gene rows
-    # only) and the compact statistics, so size memory from the bootstrap dims (the matrix is gone).
+    # Each chunk loads the shared control bootstrap + its bootstrap slice (target-gene rows only)
+    # and the per-(gene x group) statistics, and runs one batched DE over all of its perturbations.
+    # Memory is therefore the bootstrap matrix plus a term proportional to genes x perturbations.
     _, control_barcodes, control_nnz = CountMatrix.load_dims_from_h5(args.control_bootstrap)
+    n_genes = read_perturbation_stats_n_genes(args.control_stats)
 
     chunks = []
     for chunk_stats_slice, chunk_bootstrap_slice, which_perturbations in zip(
-        args.chunk_stats, args.chunk_bootstrap, chunk_perturbations
+        args.chunk_stats, args.chunk_bootstrap, chunk_perturbations, strict=False
     ):
         _, slice_barcodes, slice_nnz = CountMatrix.load_dims_from_h5(chunk_bootstrap_slice)
-        # The scale=1.5 matrix term already exceeds observed peak (~1.8x peak on the by-target chunks),
-        # so it carries the data scaling; a +0.5 cushion + 1 GiB floor covers
-        # the DE result arrays and clustering on [control ++ slice] for the small base-dominated chunks.
-        mem_gib = max(
-            1.0,
-            0.5
-            + CountMatrix.get_mem_gb_from_matrix_dim(
-                control_barcodes + slice_barcodes, control_nnz + slice_nnz, scale=1.5
-            ),
+        # Estimated size of the hstacked [control ++ slice] bootstrap matrix and its draws; the
+        # +0.5 GiB and the 1 GiB floor are the baseline allowance for the process.
+        bootstrap_gib = CountMatrix.get_mem_gb_from_matrix_dim(
+            control_barcodes + slice_barcodes, control_nnz + slice_nnz, scale=1.5
         )
+        # len(which_perturbations) bounds the perturbations that pass the DE cell-count gate.
+        de_gib = n_genes * len(which_perturbations) * DE_BYTES_PER_GENE_PER_PERTURBATION / 1024**3
+        mem_gib = max(1.0, 0.5 + bootstrap_gib + de_gib)
         chunks.append(
             {
                 "chunk_stats_slice": chunk_stats_slice,
@@ -139,7 +143,7 @@ def split(args: StageInputs):
     return {"chunks": chunks}
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
     full_feature_ref = CountMatrix.load_feature_ref_from_h5_file(args.control_stats)
     target_info = read_and_validate_feature_ref(full_feature_ref)
     assert target_info is not None
@@ -205,7 +209,7 @@ def main(args: ChunkInputs, outs: ChunkOutputs):
     )
 
 
-def join(
+def join(  # noqa: ANN201
     _args: StageInputs,
     outs: StageOutputs,
     _chunk_defs: list[ChunkInputs],
@@ -231,22 +235,24 @@ def join(
         reader = csv.reader(f)
         header = next(reader)
         assert header[2] == "Log2 Fold Change"
-        perturbation_efficiencies = [header] + sorted(reader, key=lambda x: float(x[2]))
+        perturbation_efficiencies = [header, *sorted(reader, key=lambda x: float(x[2]))]
     with open(outs.perturbation_efficiencies, "w") as f:
         csv.writer(f, lineterminator="\n").writerows(perturbation_efficiencies)
 
     os.makedirs(outs.perturbation_effects_path, exist_ok=True)
-    with open(
-        os.path.join(outs.perturbation_effects_path, "transcriptome_analysis.csv"), "w"
-    ) as outfile:
+    with (
+        contextlib.ExitStack() as stack,
+        open(
+            os.path.join(outs.perturbation_effects_path, "transcriptome_analysis.csv"), "w"
+        ) as outfile,
+    ):
         writer = csv.writer(outfile, lineterminator="\n")
-        for first_reader, *other_readers in zip(
-            *(
-                csv.reader(open(chunk.chunk_perturbation_effects))
-                for chunk in chunk_outs
-                if chunk.chunk_perturbation_effects is not None
-            )
-        ):
+        readers = [
+            csv.reader(stack.enter_context(open(chunk.chunk_perturbation_effects)))
+            for chunk in chunk_outs
+            if chunk.chunk_perturbation_effects is not None
+        ]
+        for first_reader, *other_readers in zip(*readers, strict=False):
             # The first two columns `Feature ID` and `Feature Name` are identical in all chunks.
             for line in other_readers:
                 assert line[0:2] == first_reader[0:2]

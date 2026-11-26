@@ -1,25 +1,30 @@
-//! AsmMetrics stage code
-#![expect(missing_docs)]
+//! Martian stage ASM_METRICS
 
 use crate::assembly::{BarcodeDataFile, VdjPrimers};
 use anyhow::{Context, Result};
-use cr_types::MetricsFile;
-use cr_types::chemistry::ChemistryDef;
+use cr_types::{ChemistryDef, MetricsFile, PlatformMetric, SequencingPlatform};
 use martian::prelude::*;
-use martian_derive::{MartianStruct, make_mro, martian_filetype};
+use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::{FileTypeRead, LazyFileTypeIO};
-use metric::JsonReporter;
+use metric::{JsonReport, JsonReporter};
 use serde::{Deserialize, Serialize};
 use std::fs::read_to_string;
 use std::path::PathBuf;
-use vdj_ann::refx::{RefData, make_vdj_ref_data_core};
-use vdj_asm_utils::barcode_data::{BarcodeData, BarcodeDataSum, metrics_json};
+use vdj_ann::{RefData, make_vdj_ref_data_core};
+use vdj_asm_utils::{BarcodeData, BarcodeDataSum, metrics_json};
 use vdj_reference::VdjReceptor;
 
-martian_filetype!(TxtFile, "txt");
+mod filetypes {
+    use martian_derive::martian_filetype;
+    use serde::{Deserialize, Serialize};
+
+    martian_filetype!(TxtFile, "txt");
+}
+use filetypes::TxtFile;
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+#[expect(missing_docs)]
 pub struct AsmMetricsStageInputs {
     pub chemistry_def: ChemistryDef,
     pub vdj_reference_path: Option<PathBuf>,
@@ -27,6 +32,7 @@ pub struct AsmMetricsStageInputs {
     pub inner_enrichment_primers: Option<PathBuf>,
     pub total_read_pairs: Option<i64>,
     pub barcode_full: BarcodeDataFile,
+    pub config_declared_platform: Option<SequencingPlatform>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
@@ -35,10 +41,10 @@ pub struct AsmMetricsStageOutputs {
     pub report: TxtFile,
 }
 
-// This is our stage struct
+/// Martian stage ASM_METRICS
 pub struct AsmMetrics;
 
-#[make_mro(mem_gb = 8)]
+#[make_mro(mem_gb = 8, volatile = strict)]
 impl MartianMain for AsmMetrics {
     type StageInputs = AsmMetricsStageInputs;
     type StageOutputs = AsmMetricsStageOutputs;
@@ -82,10 +88,14 @@ impl MartianMain for AsmMetrics {
         } else {
             JsonReporter::default()
         };
+        let platform_reporter = PlatformMetric {
+            config_declared_platform: args.config_declared_platform,
+        }
+        .to_json_reporter();
         let metrics_summary_json = MetricsFile::from_reporter(
             &rover,
             "metrics_summary_json",
-            &(metrics_reporter + reference_reporter),
+            &(metrics_reporter + reference_reporter + platform_reporter),
         )?;
 
         Ok(AsmMetricsStageOutputs {

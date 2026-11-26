@@ -1,25 +1,20 @@
 //! Martian stage WRITE_MOLECULE_INFO
-#![deny(missing_docs)]
 
 use super::parse_multi_config::CellCalling;
 use crate::BcUmiInfoShardFile;
 use crate::probe_barcode_matrix::ProbeCounts;
 use crate::stages::SampleMetrics;
 use crate::stages::parse_multi_config::CellCallingParam;
-use crate::utils::estimate_mem::get_total_barcodes_detected;
+use crate::utils::get_total_barcodes_detected;
 use anyhow::Result;
 use barcode::Barcode;
-use cr_h5::molecule_info::{MoleculeInfoWriter, trim_barcodes};
-use cr_types::chemistry::{ChemistryDefs, ChemistryDefsExt};
-use cr_types::filtered_barcodes::{FilteredBarcodesCsv, FilteredBarcodesCsvRow};
-use cr_types::probe_set::Probe;
-use cr_types::reference::feature_reference::FeatureReference;
-use cr_types::reference::reference_info::ReferenceInfo;
-use cr_types::rna_read::{LibraryInfo, RnaChunk};
-use cr_types::target_panel_summary::{TargetPanelSummary, TargetPanelSummaryFormat};
+use cr_h5::{BarcodeInfo, COLUMN_CHUNK_SZ, MOL_INFO_BUFFER_SZ, RetainedMoleculeInfoWriter};
 use cr_types::{
-    AlignerParam, BarcodeToSample, BarcodesFormat, BcUmiInfo, FeatureReferenceFormat, GenomeName,
-    H5File, MetricsFile, SampleAssignment, SampleBarcodes, SampleBarcodesFile,
+    AlignerParam, BarcodeToSample, BarcodesFormat, BcUmiInfo, ChemistryDefs, ChemistryDefsExt,
+    FeatureReference, FeatureReferenceFormat, FilteredBarcodesCsv, FilteredBarcodesCsvRow,
+    GenomeName, H5File, MetricsFile, Probe, ReferenceInfo, RnaChunk, RnaLibraryInfo,
+    SampleAssignment, SampleBarcodes, SampleBarcodesFile, TargetPanelSummary,
+    TargetPanelSummaryFormat, make_library_info,
 };
 use itertools::Itertools;
 use json_report_derive::JsonReport;
@@ -33,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use shardio::ShardReader;
 use std::collections::HashMap;
-use std::iter::Peekable;
+use std::iter::{Peekable, successors};
 use strum::IntoStaticStr;
 
 /// Describes whether a molecule info is raw (uber), sample, or count.
@@ -44,6 +39,32 @@ pub enum MoleculeInfoType {
     Raw,
     PerSample,
     Count,
+}
+
+/// Target number of molecules buffered across all per-sample writers, before clamping each
+/// writer's buffer to `[COLUMN_CHUNK_SZ, MOL_INFO_BUFFER_SZ]`.
+const TOTAL_BUFFER_MOLECULES: usize = 1 << 24;
+
+/// Bytes of column buffer per buffered molecule, including the probe index column.
+const BUFFER_BYTES_PER_MOLECULE: usize = 32;
+
+/// Join memory reserved per open molecule info writer beyond its column buffers,
+/// for HDF5 file metadata and the single uncompressed chunk cached per column.
+const WRITER_OVERHEAD_BYTES: usize = 4 << 20;
+
+const _: () = assert!(COLUMN_CHUNK_SZ <= MOL_INFO_BUFFER_SZ);
+
+/// Return the number of molecules each of `num_samples` concurrently open writers buffers.
+///
+/// Divides `TOTAL_BUFFER_MOLECULES` among the writers, clamped to at least one HDF5 column chunk
+/// and at most `MOL_INFO_BUFFER_SZ`, and rounded down to a whole number of chunks. Above
+/// `TOTAL_BUFFER_MOLECULES / COLUMN_CHUNK_SZ` samples the one-chunk floor applies, so the total
+/// buffered exceeds `TOTAL_BUFFER_MOLECULES`. A whole number of chunks makes every flush end on a
+/// chunk boundary, so a column's single cached chunk is complete when it is evicted.
+fn per_sample_buffer_size(num_samples: usize) -> usize {
+    let size =
+        (TOTAL_BUFFER_MOLECULES / num_samples.max(1)).clamp(COLUMN_CHUNK_SZ, MOL_INFO_BUFFER_SZ);
+    size - size % COLUMN_CHUNK_SZ
 }
 
 /// Martian stage WRITE_MOLECULE_INFO
@@ -74,7 +95,7 @@ pub struct WriteMoleculeInfoStageInputs {
 pub struct SampleMoleculeInfo {
     pub sample: SampleAssignment,
     pub h5_file: H5File,
-    pub summary: JsonFile<()>, // molecule info metrics summary
+    pub summary: MetricsFile, // molecule info metrics summary
 }
 
 #[derive(Serialize, MartianStruct)]
@@ -98,11 +119,11 @@ fn to_object(value: impl Serialize) -> JMap {
 /// Calculate the metric frac_usable_confidently_mapped_reads_on_target.
 /// Return None if there is no targeted gene expression library.
 fn calculate_frac_usable_confidently_mapped_reads_on_target(metrics: &Value) -> Option<f64> {
-    metrics.as_object().unwrap()[LIBRARIES_METRIC]
+    metrics[LIBRARIES_METRIC]
         .as_object()
         .unwrap()
-        .iter()
-        .find_map(|(_library_index, library_metrics)| {
+        .values()
+        .find_map(|library_metrics| {
             library_metrics.get(ON_TARGET_USABLE_READS_METRIC).map(|x| {
                 let on_target_usable_read_pairs = x.as_i64().unwrap();
                 let raw_read_pairs = library_metrics[TOTAL_READS_METRIC].as_i64().unwrap();
@@ -142,14 +163,21 @@ impl MartianStage for WriteMoleculeInfo {
         _rover: MartianRover,
     ) -> Result<StageDef<Self::ChunkInputs>> {
         let barcodes_count = get_total_barcodes_detected(&args.matrix_computer_summary.read()?);
+        // One molecule info writer per sample is open while molecules are streamed.
+        let num_samples = SampleBarcodes::read_samples(args.sample_barcodes.as_ref())?
+            .len()
+            .max(1);
+        let writer_bytes =
+            BUFFER_BYTES_PER_MOLECULE * per_sample_buffer_size(num_samples) + WRITER_OVERHEAD_BYTES;
         let mem_gib = if args.sample_barcodes.is_some() {
             // For MULTI_WRITE_PER_SAMPLE_MOLECULE_INFO
             14
         } else {
             // For WRITE_MOLECULE_INFO
             2
-        } + (300 * barcodes_count).div_ceil(1024 * 1024 * 1024);
-        println!("barcode_count={barcodes_count},mem_gib={mem_gib}");
+        } + (300 * barcodes_count + num_samples * writer_bytes)
+            .div_ceil(1024 * 1024 * 1024);
+        println!("barcode_count={barcodes_count},num_samples={num_samples},mem_gib={mem_gib}");
         Ok(StageDef::with_join_resource(
             Resource::with_mem_gb(mem_gib as isize).vmem_gb(10 + mem_gib as isize),
         ))
@@ -179,7 +207,7 @@ impl MartianStage for WriteMoleculeInfo {
             .transpose()?;
         let target_panel_summary = target_panel_summary.as_ref();
 
-        let library_info = cr_types::rna_read::make_library_info(
+        let library_info = make_library_info(
             &read_chunks,
             target_panel_summary.map(|x| x.target_panel_name.as_str()),
         );
@@ -223,147 +251,150 @@ impl MartianStage for WriteMoleculeInfo {
             .map(|x| &x.barcode as &Barcode)
             .collect();
 
-        // This function call take a long time and can consume a lot of memory
-        // TODO: Look for optimizations
-        let reader = ShardReader::<BcUmiInfo, BcUmiInfo>::open_set(&args.counts_bc_order)?;
+        // Open and stream the per-sample writers in their own scope, so that they, the shard reader
+        // and the barcode lookups are released afterwards.
+        let (multi_mol_info, is_multiplexed) = {
+            // This function call take a long time and can consume a lot of memory
+            // TODO: Look for optimizations
+            let reader = ShardReader::<BcUmiInfo, BcUmiInfo>::open_set(&args.counts_bc_order)?;
 
-        let barcode_index: Vec<Barcode> = args.barcode_index.read_all()?;
-        let sample_barcodes = SampleBarcodes::read_from_json(args.sample_barcodes.as_ref())?;
-        let barcode_to_sample = BarcodeToSample::construct(&sample_barcodes);
+            let barcode_index: Vec<Barcode> = args.barcode_index.read_all()?;
+            let sample_barcodes = SampleBarcodes::read_from_json(args.sample_barcodes.as_ref())?;
+            let barcode_to_sample = BarcodeToSample::construct(&sample_barcodes);
 
-        let molecule_info_type = if sample_barcodes.is_multiplexed() {
-            // "multiplexed" in this context describes any multi run
-            // where we are writing a per-sample molecule info rather than a count or raw mol info
-            // even if it's "non-multiplexed" multi run, that single sample is treated like a single muxed sample internally
-            MoleculeInfoType::PerSample
-        } else {
-            // if not multiplexed, it's either a count molecule info or an raw (uber) molecule info from multi.
-            // if it's a multi run then the multi_config_sha will be something but it'll be None for Count runs
-            if args.multi_config_sha.is_some() {
-                MoleculeInfoType::Raw
+            let molecule_info_type = if sample_barcodes.is_multiplexed() {
+                // "multiplexed" in this context describes any multi run
+                // where we are writing a per-sample molecule info rather than a count or raw mol info
+                // even if it's "non-multiplexed" multi run, that single sample is treated like a single muxed sample internally
+                MoleculeInfoType::PerSample
             } else {
-                MoleculeInfoType::Count
+                // if not multiplexed, it's either a count molecule info or an raw (uber) molecule info from multi.
+                // if it's a multi run then the multi_config_sha will be something but it'll be None for Count runs
+                if args.multi_config_sha.is_some() {
+                    MoleculeInfoType::Raw
+                } else {
+                    MoleculeInfoType::Count
+                }
+            };
+            // for each sample in the multiplex experiment, create a mol info file, visitor, and writer
+            let mut multi_tmp = HashMap::new();
+            let mut multi_visitor = HashMap::new();
+            let mut multi_writer = HashMap::new();
+            let library_info: Vec<_> = library_info
+                .into_iter()
+                .map(cr_types::LibraryInfo::Count)
+                .collect();
+
+            let buffer_size = per_sample_buffer_size(sample_barcodes.get_samples().len());
+            for sample in sample_barcodes.get_samples() {
+                let h5_path: H5File = rover.make_path(format!("molecule_info_{sample}"));
+                let sample_filtered_barcodes = match sample_barcodes.get_barcodes(sample) {
+                    Some(barcodes) => barcodes
+                        .iter()
+                        .filter(|barcode| library_filtered_barcodes.contains(barcode))
+                        .collect(),
+                    None => library_filtered_barcodes.clone(),
+                };
+
+                // pass_filter table of molecule_info
+                let barcode_info_pass_filter = build_barcode_info(
+                    &library_filtered_genome_barcodes,
+                    &library_info,
+                    &barcode_index,
+                    &sample_filtered_barcodes,
+                    &genomes,
+                );
+                // Each file keeps only a small subset of the barcodes.
+                let writer = RetainedMoleculeInfoWriter::new(
+                    &h5_path,
+                    &feature_reference,
+                    probes.as_deref(),
+                    filtered_probes.as_deref(),
+                    &library_info,
+                    BarcodeInfo {
+                        pass_filter: barcode_info_pass_filter,
+                        genomes: genomes.clone(),
+                    },
+                    buffer_size,
+                )?;
+                multi_tmp.insert(sample.clone(), h5_path);
+                multi_writer.insert(sample.clone(), writer);
+                multi_visitor.insert(
+                    sample,
+                    MoleculeInfoVisitor {
+                        sample_filtered_barcodes,
+                        targets_per_lib: targets_per_lib.as_deref(),
+                        metrics: MoleculeInfoMetrics::default(),
+                    },
+                );
             }
+
+            // for each barcode, write to the appropriate sample molecule info
+            // The barcode_index_iter and bc_umi_info must both be sorted by barcode.
+            let mut barcode_index_iter = barcode_index.iter().copied().enumerate().peekable();
+            for bc_umi_info in reader.iter()? {
+                let bc_umi_info = bc_umi_info?;
+                let sample = barcode_to_sample.get_sample(&bc_umi_info.barcode);
+                if sample != &SampleAssignment::Unassigned {
+                    let barcode_idx =
+                        get_barcode_index(&mut barcode_index_iter, &bc_umi_info.barcode);
+                    multi_visitor.get_mut(sample).unwrap().visit(&bc_umi_info);
+                    multi_writer
+                        .get_mut(sample)
+                        .unwrap()
+                        .fill(barcode_idx as u64, &bc_umi_info)?;
+                }
+            }
+
+            // for each sample, write metrics summary to file and molecule info h5
+            let multi_mol_info_iter = sample_barcodes.get_samples().into_iter().map(|sample| {
+                // safe to unwrap, sample_assignments is the set of keys used to populate these
+                let visitor = multi_visitor.get_mut(sample).unwrap();
+                let mut writer = multi_writer.remove(sample).unwrap();
+                let h5_file = multi_tmp[sample].clone();
+
+                // various metrics dumped into molecule_info.h5 to support aggr
+                // if this is non-multiplexed, should use the raw metrics
+                // otherwise use sliced metrics
+                let per_sample_metrics_json = if sample_barcodes.is_multiplexed() {
+                    sample_to_metrics
+                        .get(sample)
+                        .expect("Sample did not have per-sample metrics JSON.")
+                } else {
+                    &args.matrix_computer_summary
+                };
+
+                let metrics = get_molecule_info_metrics(
+                    &args,
+                    per_sample_metrics_json,
+                    &visitor.metrics,
+                    molecule_info_type,
+                    args.reference_info.as_ref(),
+                    target_panel_summary,
+                )?;
+                writer.write_metrics(&serde_json::to_string(&metrics)?)?;
+                writer.finish(|barcode_idx| *barcode_index[barcode_idx].content())?;
+
+                // Write the SAMPLE_summary.json.
+                let summary: MetricsFile = rover.make_path(format!("{sample}_summary"));
+                let mut reporter = visitor.metrics.to_json_reporter();
+                if let Some(x) = calculate_frac_usable_confidently_mapped_reads_on_target(&metrics)
+                {
+                    reporter.insert("frac_usable_confidently_mapped_reads_on_target", x);
+                }
+                reporter.report(&summary)?;
+
+                anyhow::Ok(SampleMoleculeInfo {
+                    sample: sample.clone(),
+                    h5_file,
+                    summary,
+                })
+            });
+            let multi_mol_info: Vec<_> = multi_mol_info_iter.try_collect()?;
+            (multi_mol_info, sample_barcodes.is_multiplexed())
         };
-        // for each sample in the multiplex experiment, create a mol info file, visitor, and writer
-        let mut multi_tmp = HashMap::new();
-        let mut multi_visitor = HashMap::new();
-        let mut multi_writer = HashMap::new();
-        let library_info: Vec<_> = library_info
-            .into_iter()
-            .map(cr_types::LibraryInfo::Count)
-            .collect();
 
-        for sample in sample_barcodes.get_samples() {
-            let h5_path: H5File = rover.make_path(format!("molecule_info_{sample}"));
-            let mut writer = MoleculeInfoWriter::new(
-                &h5_path,
-                &feature_reference,
-                probes.as_deref(),
-                filtered_probes.as_deref(),
-                barcode_index.iter().map(|barcode| *barcode.content()),
-                &library_info,
-            )?;
-
-            let sample_filtered_barcodes = match sample_barcodes.get_barcodes(sample) {
-                Some(barcodes) => barcodes
-                    .iter()
-                    .filter(|barcode| library_filtered_barcodes.contains(barcode))
-                    .collect(),
-                None => library_filtered_barcodes.clone(),
-            };
-
-            // pass_filter table of molecule_info
-            let barcode_info_pass_filter = build_barcode_info(
-                &library_filtered_genome_barcodes,
-                &library_info,
-                barcode_index.iter().copied().enumerate(),
-                &sample_filtered_barcodes,
-                &genomes,
-            );
-            writer.write_barcode_info(&barcode_info_pass_filter, &genomes)?;
-            multi_tmp.insert(sample.clone(), h5_path);
-            multi_writer.insert(sample.clone(), writer);
-            multi_visitor.insert(
-                sample,
-                MoleculeInfoVisitor {
-                    sample_filtered_barcodes,
-                    targets_per_lib: targets_per_lib.as_deref(),
-                    metrics: MoleculeInfoMetrics::default(),
-                },
-            );
-        }
-
-        // At this point the memory for this stage seems to be near its maximum
-        // for each barcode, write to the appropriate sample molecule info
-        // The barcode_index_iter and bc_umi_info must both be sorted by barcode.
-        let mut barcode_index_iter = barcode_index.iter().copied().enumerate().peekable();
-        for bc_umi_info in reader.iter()? {
-            let bc_umi_info = bc_umi_info?;
-            let sample = barcode_to_sample.get_sample(&bc_umi_info.barcode);
-            if sample != &SampleAssignment::Unassigned {
-                let barcode_idx = get_barcode_index(&mut barcode_index_iter, &bc_umi_info.barcode);
-                multi_visitor.get_mut(sample).unwrap().visit(&bc_umi_info);
-                multi_writer
-                    .get_mut(sample)
-                    .unwrap()
-                    .fill(barcode_idx as u64, &bc_umi_info)?;
-            }
-        }
-
-        // for each sample, write metrics summary to file and molecule info h5
-        let multi_mol_info_iter = sample_barcodes.get_samples().into_iter().map(|sample| {
-            // safe to unwrap, sample_assignments is the set of keys used to populate these
-            let visitor = multi_visitor.get_mut(sample).unwrap();
-            let writer = multi_writer.get_mut(sample).unwrap();
-            let h5_file = multi_tmp[sample].clone();
-            writer.flush()?;
-
-            // various metrics dumped into molecule_info.h5 to support aggr
-            // if this is non-multiplexed, should use the raw metrics
-            // otherwise use sliced metrics
-            let per_sample_metrics_json = if sample_barcodes.is_multiplexed() {
-                sample_to_metrics
-                    .get(sample)
-                    .expect("Sample did not have per-sample metrics JSON.")
-            } else {
-                &args.matrix_computer_summary
-            };
-
-            let metrics = get_molecule_info_metrics(
-                &args,
-                per_sample_metrics_json,
-                &visitor.metrics,
-                molecule_info_type,
-                args.reference_info.as_ref(),
-                target_panel_summary,
-            )?;
-            writer.write_metrics(&serde_json::to_string(&metrics)?)?;
-
-            // Write the SAMPLE_summary.json.
-            let summary = rover.make_path(format!("{sample}_summary"));
-            let mut reporter = visitor.metrics.to_json_reporter();
-            if let Some(x) = calculate_frac_usable_confidently_mapped_reads_on_target(&metrics) {
-                reporter.insert("frac_usable_confidently_mapped_reads_on_target", x);
-            }
-            reporter.report(&summary)?;
-
-            anyhow::Ok(SampleMoleculeInfo {
-                sample: sample.clone(),
-                h5_file,
-                summary,
-            })
-        });
-        let multi_mol_info: Vec<_> = multi_mol_info_iter.try_collect()?;
-
-        for sample in &multi_mol_info {
-            // Trim out barcodes that have zero counts.
-            // FIXME: it would be a lot nicer to handle this when writing in the
-            // first place. This is the one-liner solution.
-            trim_barcodes(&sample.h5_file, false)?;
-        }
-
-        Ok(if sample_barcodes.is_multiplexed() {
+        Ok(if is_multiplexed {
             Self::StageOutputs {
                 single_mol_info: None,
                 multi_mol_info: Some(multi_mol_info),
@@ -392,7 +423,7 @@ fn get_library_metrics(
     target_set_name: Option<&str>,
 ) -> JMap {
     // Get the library info for unique libraries
-    let library_info = cr_types::rna_read::make_library_info(read_chunks, target_set_name);
+    let library_info = make_library_info(read_chunks, target_set_name);
 
     // Ensure that there is at most one gene expression library.
     let number_of_gene_expression_libraries = library_info
@@ -486,11 +517,11 @@ pub struct AnalysisParameters {
 
 // assemble a collection of metrics that go into the molecule_info.h5 to support aggr.
 fn get_gem_group_metrics(
-    force_cells: &Option<CellCallingParam>,
-    recovered_cells: &Option<CellCallingParam>,
+    force_cells: Option<&CellCallingParam>,
+    recovered_cells: Option<&CellCallingParam>,
 ) -> JMap {
-    let recovered_cells = recovered_cells.as_ref().and_then(CellCallingParam::sum);
-    let force_cells = force_cells.as_ref().and_then(CellCallingParam::sum);
+    let recovered_cells = recovered_cells.and_then(CellCallingParam::sum);
+    let force_cells = force_cells.and_then(CellCallingParam::sum);
     JMap::from_iter([(
         "1".to_string(),
         json!({
@@ -562,8 +593,8 @@ fn get_molecule_info_metrics(
     final_metrics.insert(LIBRARIES_METRIC.to_string(), Value::Object(lib_metrics));
 
     let gg_metrics = get_gem_group_metrics(
-        &Some(args.cell_calling_config.force_cells.clone()),
-        &Some(args.cell_calling_config.recovered_cells.clone()),
+        Some(&args.cell_calling_config.force_cells),
+        Some(&args.cell_calling_config.recovered_cells),
     );
     final_metrics.insert(GEM_GROUPS_METRIC.to_string(), Value::Object(gg_metrics));
 
@@ -597,7 +628,7 @@ fn get_molecule_info_metrics(
 
 fn load_targets_per_lib(
     feature_reference: &FeatureReference,
-    library_info: &[LibraryInfo],
+    library_info: &[RnaLibraryInfo],
 ) -> Option<Vec<TxHashSet<u32>>> {
     let Some(target_set) = &feature_reference.target_set else {
         return None;
@@ -662,12 +693,32 @@ impl MoleculeInfoVisitor<'_> {
     }
 }
 
+/// Return the index of the specified barcode in the sorted barcode index.
+/// Search forward from `start`: double the step until it passes the barcode, and then binary
+/// search the last step. The cost is logarithmic in the distance from `start` to the barcode,
+/// about twice the comparisons of a binary search of that distance. Barcodes that are close
+/// together cost about one comparison each, and a sample with few barcodes does not walk the
+/// index of all the others.
+/// `start`: an index not after the barcode
+fn find_barcode_index(barcode_index: &[Barcode], start: usize, barcode: &Barcode) -> usize {
+    let tail = &barcode_index[start..];
+    let step = successors(Some(1usize), |&step| step.checked_mul(2))
+        .find(|&step| step >= tail.len() || &tail[step] >= barcode)
+        .unwrap_or(tail.len());
+    let (lo, hi) = (step / 2, tail.len().min(step + 1));
+    let position = tail[lo..hi]
+        .binary_search(barcode)
+        .unwrap_or_else(|_| panic!("expected {barcode}"));
+    start + lo + position
+}
+
 /// Return the /barcode_info/pass_filter and /barcode_info/genomes datasets.
 /// pass_filter has three columns: barcode, library, genome.
+/// `barcode_index`: the barcodes in increasing order
 fn build_barcode_info(
     library_filtered_genome_barcodes: &[FilteredBarcodesCsvRow],
     library_info: &[cr_types::LibraryInfo],
-    barcode_index_iter: impl Iterator<Item = (usize, Barcode)>,
+    barcode_index: &[Barcode],
     sample_filtered_barcodes: &TxHashSet<&Barcode>,
     genomes: &[GenomeName],
 ) -> ndarray::Array2<u64> {
@@ -686,15 +737,16 @@ fn build_barcode_info(
         })
         .into_group_map();
 
-    // The barcode_index_iter and filtered barcodes must both be sorted by barcode.
-    let mut barcode_index_iter = barcode_index_iter.peekable();
+    // The barcodes are in increasing order, so each search starts at the previous barcode.
+    let mut start = 0;
     let barcode_library_genomes: Vec<[u64; 3]> = library_filtered_genome_barcodes
         .iter()
         .filter(|x| sample_filtered_barcodes.contains(&x.barcode))
         .map(|FilteredBarcodesCsvRow { genome, barcode }| (barcode, genome))
         .sorted()
         .flat_map(|(barcode, genome)| {
-            let barcode_idx = get_barcode_index(&mut barcode_index_iter, barcode);
+            let barcode_idx = find_barcode_index(barcode_index, start, barcode);
+            start = barcode_idx;
             let genome_idx = genome_to_idx[genome];
             gem_group_to_libraries[&barcode.gem_group()]
                 .iter()
@@ -703,4 +755,121 @@ fn build_barcode_info(
         .sorted()
         .collect();
     ndarray::Array2::from(barcode_library_genomes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use barcode::BarcodeContent;
+    use rand::rngs::SmallRng;
+    use rand::{RngExt, SeedableRng};
+
+    #[test]
+    fn test_per_sample_buffer_size() {
+        // Zero samples is treated as one rather than dividing by zero.
+        assert_eq!(per_sample_buffer_size(0), MOL_INFO_BUFFER_SZ);
+        // Few samples: the even share exceeds the cap, so each writer gets the cap.
+        assert_eq!(per_sample_buffer_size(1), MOL_INFO_BUFFER_SZ);
+        // The largest sample count whose even share (2^24 / 16 = 2^20) still reaches the cap.
+        assert_eq!(per_sample_buffer_size(16), MOL_INFO_BUFFER_SZ);
+        // The even share (986,895) is rounded down to a whole number of chunks.
+        assert_eq!(per_sample_buffer_size(17), 15 * COLUMN_CHUNK_SZ);
+        // The even share is exactly four chunks.
+        assert_eq!(per_sample_buffer_size(64), 4 * COLUMN_CHUNK_SZ);
+        // Many samples: the even share falls below one chunk, so the one-chunk floor applies and
+        // the total buffered exceeds TOTAL_BUFFER_MOLECULES.
+        assert_eq!(per_sample_buffer_size(384), COLUMN_CHUNK_SZ);
+        assert_eq!(per_sample_buffer_size(10_000), COLUMN_CHUNK_SZ);
+    }
+
+    /// Check `find_barcode_index` and `build_barcode_info` against the position of each barcode in
+    /// the index, on random inputs of sparse and dense sets of barcodes.
+    #[test]
+    fn test_build_barcode_info_matches_position_in_barcode_index() {
+        let mut rng = SmallRng::seed_from_u64(11);
+        let genomes = [GenomeName::from("GRCh38"), GenomeName::from("mm10")];
+        // Libraries 0 and 1 are in gem group 1, and library 2 is in gem group 2.
+        let library_info: Vec<_> = [(0, 1), (1, 1), (2, 2)]
+            .into_iter()
+            .map(|(library_id, gem_group)| {
+                cr_types::LibraryInfo::Count(RnaLibraryInfo {
+                    library_id,
+                    library_type: cr_types::LibraryType::Gex,
+                    gem_group,
+                    target_set_name: None,
+                })
+            })
+            .collect();
+        for _ in 0..200 {
+            let barcode_index: Vec<Barcode> = (0..rng.random_range(1..60))
+                .map(|_| {
+                    let sequence: String = (0..8)
+                        .map(|_| ["A", "C", "G", "T"][rng.random_range(0..4)])
+                        .collect();
+                    Barcode::with_content(
+                        rng.random_range(1..=2),
+                        BarcodeContent::from_bytes(sequence.as_bytes()).unwrap(),
+                        true,
+                    )
+                })
+                .sorted()
+                .dedup()
+                .collect();
+            let density = [0.05, 0.5, 1.0][rng.random_range(0..3)];
+            let filtered_rows: Vec<FilteredBarcodesCsvRow> = barcode_index
+                .iter()
+                .filter_map(|&barcode| {
+                    if rng.random_bool(density) {
+                        Some(FilteredBarcodesCsvRow {
+                            genome: genomes[rng.random_range(0..genomes.len())].clone(),
+                            barcode,
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let sample_barcodes: TxHashSet<&Barcode> = filtered_rows
+                .iter()
+                .map(|row| &row.barcode)
+                .filter(|_| rng.random_bool(0.7))
+                .collect();
+
+            for (i, barcode) in barcode_index.iter().enumerate() {
+                for start in [0, i / 2, i] {
+                    assert_eq!(i, find_barcode_index(&barcode_index, start, barcode));
+                }
+            }
+
+            let actual = build_barcode_info(
+                &filtered_rows,
+                &library_info,
+                &barcode_index,
+                &sample_barcodes,
+                &genomes,
+            );
+
+            let expected: Vec<[u64; 3]> = filtered_rows
+                .iter()
+                .filter(|row| sample_barcodes.contains(&row.barcode))
+                .flat_map(|row| {
+                    let barcode_idx = barcode_index
+                        .iter()
+                        .position(|barcode| barcode == &row.barcode)
+                        .unwrap();
+                    let genome_idx = genomes.iter().position(|x| x == &row.genome).unwrap();
+                    let libraries: &[usize] = if row.barcode.gem_group() == 1 {
+                        &[0, 1]
+                    } else {
+                        &[2]
+                    };
+                    libraries.iter().map(move |&lib_idx| {
+                        [barcode_idx as u64, lib_idx as u64, genome_idx as u64]
+                    })
+                })
+                .sorted()
+                .collect();
+            assert_eq!(ndarray::Array2::from(expected), actual);
+        }
+    }
 }

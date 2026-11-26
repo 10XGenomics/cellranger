@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use crate::{FloatAsInt, Percent};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Number, Value};

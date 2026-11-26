@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2026 10X Genomics, Inc. All rights reserved
 #
 
@@ -23,10 +21,11 @@ We emit:
         reducer accumulates per (gene x group);
       - `group_to_chunk`: for each perturbation group `p` (1-based), the MEASURE chunk (1-based)
         that owns it, so the splitter buckets each perturbation's statistics into a chunk;
-      - `num_perturbations`, `num_chunks`.
+      - `num_perturbations`, `num_chunks` (always equal to the number of entries in the mode's
+        `*_chunks` JSON, which is also the number of stats/bootstrap files the splitter emits).
   * per-mode `*_chunks` JSONs `[[perturbation_name, ...], ...]` (length = num_chunks) giving the
     perturbation names handled by each chunk, in slice order; consumed by
-    `MEASURE_PERTURBATIONS.split` to set each chunk's `which_perturbations` (unchanged contract).
+    `MEASURE_PERTURBATIONS.split` to set each chunk's `which_perturbations`.
 """
 
 from __future__ import annotations
@@ -59,7 +58,7 @@ stage COMPUTE_PRESPLIT_ASSIGNMENT(
     out json by_target_chunks,
     src py   "stages/feature/compute_presplit_assignment",
 ) using (
-    mem_gb   = 3,
+    mem_gb   = 2,
     volatile = strict,
 )
 """
@@ -69,19 +68,35 @@ stage COMPUTE_PRESPLIT_ASSIGNMENT(
 # because adding a split() purely to size memory is not worth it for a sub-GiB-peak stage.
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """COMPUTE_PRESPLIT_ASSIGNMENT stage inputs."""
 
-    protospacer_calls_per_cell: None | mro_filetypes.csv
+    protospacer_calls_per_cell: mro_filetypes.csv | None
     filtered_feature_counts_matrix: mro_filetypes.h5
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """COMPUTE_PRESPLIT_ASSIGNMENT stage outputs."""
 
     reduce_plan: mro_filetypes.json
     by_feature_chunks: mro_filetypes.json
     by_target_chunks: mro_filetypes.json
+
+
+def _chunk_perturbations(perturbations: list[str]) -> list[list[str]]:
+    """Partition `perturbations` into contiguous MEASURE chunks, preserving order.
+
+    The target chunk count is `min(100, P, ceil(P / 50))`; each chunk holds `ceil(P / target)`
+    perturbations, so the last chunk may be short and the returned list can have fewer than
+    `target` entries. Callers must take the chunk count from `len(result)`, never from the target.
+    Every returned chunk is non-empty and the chunks concatenate back to `perturbations`.
+    """
+    num_perturbations = len(perturbations)
+    if num_perturbations == 0:
+        return []
+    target_chunks = min(100, num_perturbations, math.ceil(num_perturbations / 50))
+    per_chunk = math.ceil(num_perturbations / target_chunks)
+    return [perturbations[s : s + per_chunk] for s in range(0, num_perturbations, per_chunk)]
 
 
 def _compute_mode(
@@ -94,27 +109,22 @@ def _compute_mode(
 
     The plan dict has `group_assignment` (-1 drop / 0 control / 1..P perturbation, per barcode),
     `group_to_chunk` (chunk 1..N for each perturbation group 1..P), `num_perturbations`,
-    `num_chunks`. `chunks[k - 1]` is the perturbation-name list handled by chunk k, preserving the
-    exact membership of `get_perturbations(...)[start:end]` so the chunk boundaries — and therefore
-    each `MEASURE_PERTURBATIONS` chunk's `group_a`/`group_b` — cannot drift from the matrix path.
+    `num_chunks` (== `len(chunks)`). `chunks[k - 1]` is the perturbation-name list handled by
+    chunk k, preserving the exact membership of `get_perturbations(...)[start:end]` so the chunk
+    boundaries — and therefore each `MEASURE_PERTURBATIONS` chunk's `group_a`/`group_b` — cannot
+    drift from the matrix path.
+
+    Control (group 0) membership is the cluster labelled `NON_TARGETING`. It does not depend on
+    whether the mode has any perturbations: the splitter reduces the shared control once and
+    requires every barcode to be control in both modes or in neither. A mode with no perturbations
+    has `num_chunks = 0` and no chunks, but still assigns its control cells to group 0.
     """
     target_calls, perturbation_keys = _get_ps_clusters(target_info, calls, barcodes, by_feature)
     perturbations = get_perturbations(calls, target_info, by_feature)
 
     num_perturbations = len(perturbations)
-    if num_perturbations == 0:
-        empty = {
-            "group_assignment": [-1] * len(barcodes),
-            "group_to_chunk": [],
-            "perturbation_names": [],
-            "num_perturbations": 0,
-            "num_chunks": 0,
-        }
-        return empty, []
-
-    num_chunks = min(100, num_perturbations, math.ceil(num_perturbations / 50))
-    per_chunk = math.ceil(num_perturbations / num_chunks)
-    chunks = [perturbations[s : s + per_chunk] for s in range(0, num_perturbations, per_chunk)]
+    chunks = _chunk_perturbations(perturbations)
+    num_chunks = len(chunks)
 
     # Global perturbation group ids (1..P) in get_perturbations order — the order the streaming
     # reducer's per-group accumulators are indexed by, and the order chunk slices partition.
@@ -147,7 +157,7 @@ def _compute_mode(
     return plan, chunks
 
 
-def _target_gene_rows(feature_ref, target_info: dict[str, TargetInfo]) -> list[int]:
+def _target_gene_rows(feature_ref, target_info: dict[str, TargetInfo]) -> list[int]:  # noqa: ANN001
     """GEX rows (0-based among GEX features, in storage order) of every targeted gene present.
 
     These are the feature rows of the small per-chunk "bootstrap" matrix the splitter writes; the
@@ -170,7 +180,7 @@ def _target_gene_rows(feature_ref, target_info: dict[str, TargetInfo]) -> list[i
     return sorted(rows)
 
 
-def main(args: StageInputs, outs: StageOutputs):
+def main(args: StageInputs, outs: StageOutputs):  # noqa: ANN201
     feature_ref = CountMatrix.load_feature_ref_from_h5_file(args.filtered_feature_counts_matrix)
     target_info = read_and_validate_feature_ref(feature_ref)
     barcodes = [

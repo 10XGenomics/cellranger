@@ -1,6 +1,3 @@
-// Copyright (c) 2018 10x Genomics, Inc. All rights reserved.
-#![expect(missing_docs)]
-
 //! Container for the FASTQ data from a single sequencing 'cluster',
 //! including the primary 'R1' and 'R2' and index 'I1' and 'I2' reads.
 
@@ -13,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt::{self, Debug};
 use std::io::Write;
 use std::ops::Range;
-use std::path::PathBuf;
+use universal_io::UniversalPath;
 
 // ▪ fastq crate imposes an upper limit of 68*1024 bytes for a fastq record (id & seq & qual)
 // ▪ bit-packed RpRange storage imposes a u15 limit of 32,767 on offsets and lengths
@@ -36,9 +33,13 @@ struct ReadOffset {
 /// the 10x barcode sequence in some 10x assays.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum WhichRead {
+    /// Read 1
     R1 = 0,
+    /// Read 2
     R2 = 1,
+    /// Index 1
     I1 = 2,
+    /// Index 2
     I2 = 3,
 }
 
@@ -64,6 +65,7 @@ whichread_from!(usize);
 whichread_from!(u32);
 
 impl WhichRead {
+    /// Return all four read types.
     pub const fn read_types() -> [WhichRead; 4] {
         [WhichRead::R1, WhichRead::R2, WhichRead::I1, WhichRead::I2]
     }
@@ -97,7 +99,9 @@ impl std::str::FromStr for WhichRead {
 /// Components of a FASTQ record.
 #[derive(Debug, Copy, Clone)]
 pub enum ReadPart {
+    /// The sequence
     Seq,
+    /// The quality scores
     Qual,
 }
 
@@ -116,7 +120,7 @@ pub enum ReadPart {
 /// ```rust
 /// extern crate fastq_set;
 /// extern crate fastq;
-/// use fastq_set::read_pair::{RpRange, WhichRead, ReadPart, ReadPair, ReadHeader};
+/// use fastq_set::{RpRange, WhichRead, ReadPart, ReadPair, ReadHeader};
 /// use fastq_set::WhichEnd;
 /// use fastq::OwnedRecord;
 /// let read1 = OwnedRecord {
@@ -174,7 +178,6 @@ impl Debug for RpRange {
     }
 }
 
-#[allow(clippy::len_without_is_empty)]
 impl RpRange {
     /// Create a `RpRange` that represent the interval [`offset`, `offset + len`) in
     /// the `read` component of a ReadPair.
@@ -191,8 +194,8 @@ impl RpRange {
     ///
     /// # Example
     /// ```rust
-    /// use fastq_set::read_pair::RpRange;
-    /// use fastq_set::read_pair::WhichRead;
+    /// use fastq_set::RpRange;
+    /// use fastq_set::WhichRead;
     /// let range = RpRange::new(WhichRead::R1, 10, Some(50));
     /// assert!(range.read() == WhichRead::R1);
     /// assert!(range.offset() == 10);
@@ -233,8 +236,9 @@ impl RpRange {
         ((self.val >> 15) & 0x7FFF) as usize
     }
 
+    #[expect(clippy::len_without_is_empty)]
     #[inline]
-    /// Retrieive the (optional) length from the internal representation
+    /// Retrieve the (optional) length from the internal representation
     pub fn len(self) -> Option<usize> {
         let len_bits = self.val & 0x7FFF;
         if len_bits == 0x7FFF {
@@ -280,7 +284,7 @@ impl RpRange {
     ///
     /// # Example
     /// ```rust
-    /// use fastq_set::read_pair::{RpRange, WhichRead};
+    /// use fastq_set::{RpRange, WhichRead};
     /// let read_seq = b"AAGCAGGGGCGGGCAAATCCAGCCGTTACCTTACACGCCCCACTGGGAAG";
     /// let full_range = RpRange::new(WhichRead::R1, 0, Some(read_seq.len()));
     /// let mut r1_range = RpRange::new(WhichRead::R1, 20, None);
@@ -343,7 +347,7 @@ impl RpRange {
     ///
     /// # Example
     /// ```rust
-    /// use fastq_set::read_pair::{RpRange, WhichRead};
+    /// use fastq_set::{RpRange, WhichRead};
     /// // 100 bases in R1 starting from base 10
     /// let mut rp_range = RpRange::new(WhichRead::R1, 10, Some(100));
     /// let shrink_range = 20..60;
@@ -391,7 +395,7 @@ impl RpRange {
     ///
     /// # Example
     /// ```rust
-    /// use fastq_set::read_pair::{RpRange, WhichRead};
+    /// use fastq_set::{RpRange, WhichRead};
     /// use fastq_set::WhichEnd;
     /// let mut rp_range1 = RpRange::new(WhichRead::R1, 40, None);
     /// // Trim 10 bases in the 5' end
@@ -447,6 +451,14 @@ impl RpRange {
     }
 }
 
+impl From<RpRange> for Range<usize> {
+    /// Convert an `RpRange` into a standard Rust `Range<usize>`.
+    /// Panics when it has no fixed length.
+    fn from(rp_range: RpRange) -> Self {
+        rp_range.offset()..rp_range.offset() + rp_range.len().unwrap()
+    }
+}
+
 /// Storage patterns for a read pair. There are two
 /// options which is a compromise between performance
 /// and memory usage.
@@ -481,6 +493,7 @@ pub enum ReadHeader {
 }
 
 impl ReadHeader {
+    /// Return `true` when the read header is configured to skip the ID.
     pub fn skip_id(self) -> bool {
         matches!(self, Self::SkipId)
     }
@@ -643,7 +656,7 @@ impl PushReadError {
     pub(crate) fn augment_id_mismatch(
         self,
         rec_num: &[RecordCount; 4],
-        paths: &[Option<PathBuf>; 4],
+        paths: &[Option<UniversalPath>; 4],
     ) -> anyhow::Error {
         match self {
             Self::General(err) => err,
@@ -666,10 +679,9 @@ impl PushReadError {
         }
     }
 
-    /// Produce a simple error message in the case of read ID mismatch.
-    /// It is likely that any code path calling this method will never actually
-    /// produce a read ID mismatch error.
-    pub(crate) fn basic_id_mismatch(self) -> anyhow::Error {
+    /// Convert into an `anyhow::Error`, producing a simple message in the
+    /// (typically unreachable) read-ID-mismatch case.
+    pub(crate) fn into_anyhow(self) -> anyhow::Error {
         match self {
             Self::General(err) => err,
             Self::ReadIdMismatch {
@@ -734,6 +746,69 @@ impl ReadPair {
         self.data.clone()
     }
 
+    /// Return a copy of this `ReadPair` whose bytes live in a fresh standalone
+    /// allocation, detached from any shared buffer this read currently views.
+    ///
+    /// Use before retaining a *subset* of reads long-term (e.g. spilling to a
+    /// shard) when the iterator uses [`ReadPairStorage::SharedBuffer`]: otherwise
+    /// each retained read pins its whole shared buffer alive (`data` is a
+    /// ref-counted view), and a sparse scatter of retained reads keeps *all* read
+    /// bytes resident. Detaching bounds memory while keeping the common,
+    /// consume-and-drop path zero-copy.
+    pub fn to_owned_detached(&self) -> ReadPair {
+        ReadPair {
+            id_len: self.id_len,
+            offsets: self.offsets,
+            data: Bytes::copy_from_slice(&self.data),
+        }
+    }
+
+    /// Return a copy of this `ReadPair` retaining only the listed reads; all
+    /// other reads (and their seq+qual bytes) are dropped from the backing
+    /// buffer. Retained reads keep their exact `WhichRead` slot, sequence,
+    /// quality, and the read ID, so `get`/`get_range`/`len` on a retained read
+    /// return byte-identical results. The returned `ReadPair` owns a fresh,
+    /// compacted allocation.
+    ///
+    /// Used to shrink a spilled read to just the barcode-bearing read(s) once
+    /// the alignment (which consumes a different read) has already been
+    /// resolved, so the dropped read's bytes never reach disk.
+    pub fn retain_reads(&self, keep: &[WhichRead]) -> ReadPair {
+        self.retain_reads_impl(keep, true)
+    }
+
+    /// Like [`retain_reads`](Self::retain_reads), but also drops the read ID from
+    /// the returned `ReadPair` (`id()` becomes `None`). Use when the retained
+    /// reads are consumed only for barcode/UMI processing, which never reads the
+    /// header — e.g. the align-first shunt stream, where the read ID is dead
+    /// weight on disk.
+    pub fn retain_reads_without_id(&self, keep: &[WhichRead]) -> ReadPair {
+        self.retain_reads_impl(keep, false)
+    }
+
+    fn retain_reads_impl(&self, keep: &[WhichRead], keep_id: bool) -> ReadPair {
+        let id_len = if keep_id { self.id_len } else { 0 };
+        let mut data = BytesMut::with_capacity(self.data.len());
+        // The read ID always occupies the start of the buffer (len `id_len`).
+        data.extend_from_slice(&self.data[0..id_len as usize]);
+        let mut offsets: [Option<ReadOffset>; 4] = [None; 4];
+        for which in WhichRead::read_types() {
+            if !keep.contains(&which) || self.offsets[which as usize].is_none() {
+                continue;
+            }
+            let seq_len = self.offsets[which as usize].unwrap().seq_len;
+            let start = data.len() as u16;
+            data.extend_from_slice(self.get(which, ReadPart::Seq).unwrap());
+            data.extend_from_slice(self.get(which, ReadPart::Qual).unwrap());
+            offsets[which as usize] = Some(ReadOffset { start, seq_len });
+        }
+        ReadPair {
+            id_len,
+            offsets,
+            data: data.freeze(),
+        }
+    }
+
     #[inline]
     /// Get a ReadPart `part` from a read `which` in this cluster
     pub fn get(&self, which: WhichRead, part: ReadPart) -> Option<&[u8]> {
@@ -753,6 +828,7 @@ impl ReadPair {
         read.and_then(|r| rp_range.slice(r))
     }
 
+    /// Check if the given range is valid for this read pair.
     pub fn check_range(&self, range: &RpRange, region_name: &str) -> Result<()> {
         let req_len = range.offset() + range.len().unwrap_or(0);
         let Some(read) = self.get(range.read(), ReadPart::Seq) else {
@@ -777,6 +853,7 @@ impl ReadPair {
         Some(self.offsets[which as usize]?.seq_len as usize)
     }
 
+    /// Check if the read pair is empty.
     pub fn is_empty(&self) -> bool {
         !self
             .offsets
@@ -816,7 +893,7 @@ impl ReadPair {
         for (rec, which) in rr.iter().zip(WhichRead::read_types()) {
             if let Some(rec) = rec {
                 rp.push_read(rec, which)
-                    .map_err(PushReadError::basic_id_mismatch)
+                    .map_err(PushReadError::into_anyhow)
                     .unwrap();
             }
         }
@@ -883,7 +960,7 @@ pub(crate) fn trim_read_pair_into(
             },
             which,
         )
-        .map_err(PushReadError::basic_id_mismatch)
+        .map_err(PushReadError::into_anyhow)
         .expect("trimming a ReadPair should never produce an ID mismatch");
     }
 
@@ -957,6 +1034,50 @@ mod tests {
     }
 
     #[test]
+    fn test_retain_reads() {
+        let r1 = OwnedRecord {
+            head: b"READID".to_vec(),
+            seq: b"ACGTACGT".to_vec(),
+            sep: None,
+            qual: b"IIIIIIII".to_vec(),
+        };
+        let r2 = OwnedRecord {
+            head: b"READID".to_vec(),
+            seq: b"TTTTGGGGCCCC".to_vec(),
+            sep: None,
+            qual: b"FFFFFFFFFFFF".to_vec(),
+        };
+        let rp = ReadPair::new([Some(r1), Some(r2), None, None], ReadHeader::KeepId);
+        let kept = rp.retain_reads(&[WhichRead::R1]);
+
+        // Retained read is byte-identical (seq, qual, ranges, length, id).
+        assert_eq!(
+            kept.get(WhichRead::R1, ReadPart::Seq),
+            rp.get(WhichRead::R1, ReadPart::Seq)
+        );
+        assert_eq!(
+            kept.get(WhichRead::R1, ReadPart::Qual),
+            rp.get(WhichRead::R1, ReadPart::Qual)
+        );
+        assert_eq!(
+            kept.get(WhichRead::R1, ReadPart::Seq),
+            Some(&b"ACGTACGT"[..])
+        );
+        assert_eq!(kept.len(WhichRead::R1), Some(8));
+        assert_eq!(kept.id(), rp.id());
+        let rng = RpRange::new(WhichRead::R1, 2, Some(4));
+        assert_eq!(
+            kept.get_range(rng, ReadPart::Seq),
+            rp.get_range(rng, ReadPart::Seq)
+        );
+
+        // Dropped read is gone, and its bytes are reclaimed from the buffer.
+        assert_eq!(kept.get(WhichRead::R2, ReadPart::Seq), None);
+        assert_eq!(kept.len(WhichRead::R2), None);
+        assert_eq!(kept.data().len(), rp.data().len() - 2 * 12);
+    }
+
+    #[test]
     fn test_rprange_slice() {
         let data = &[1u8, 2, 3, 4, 5];
         let r1 = RpRange::new(WhichRead::R1, 0, Some(5));
@@ -1022,7 +1143,7 @@ mod tests {
     #[should_panic]
     fn test_shrink_invalid_range_3() {
         let mut r = RpRange::new(WhichRead::R1, 10, Some(20));
-        #[allow(clippy::reversed_empty_ranges)]
+        #[expect(clippy::reversed_empty_ranges)]
         r.shrink(&(10..5));
     }
 

@@ -1,5 +1,4 @@
 //! I/O functionality
-#![deny(missing_docs)]
 
 use anyhow::{Context, Result};
 use itertools::Itertools;

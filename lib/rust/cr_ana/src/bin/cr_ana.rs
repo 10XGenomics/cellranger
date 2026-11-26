@@ -1,5 +1,4 @@
 //! cr_ana
-#![deny(missing_docs)]
 
 use anyhow::Result;
 use clap::Parser;
@@ -24,14 +23,14 @@ fn main() -> Result<()> {
     let args: Args = Args::parse();
 
     let (stage_registry, mro_registry) = martian_stages![
-        cr_ana::stages::assign_low_umi_cells::AssignLowUmiCells,
-        cr_ana::stages::diff_exp_stage::DiffExpStage,
-        cr_ana::stages::graph_clustering::GraphClusteringStage,
-        cr_ana::stages::hierarchical_clustering::HierarchicalClusteringStage,
-        cr_ana::stages::pca::PcaStage,
-        cr_ana::stages::pca2::RunPca2,
-        cr_ana::stages::tsne::RunTsne,
-        cr_ana::stages::umap::UmapStage,
+        cr_ana::stages::AssignLowUmiCells,
+        cr_ana::stages::DiffExpStage,
+        cr_ana::stages::GraphClusteringStage,
+        cr_ana::stages::HierarchicalClusteringStage,
+        cr_ana::stages::PcaStage,
+        cr_ana::stages::RunPca2,
+        cr_ana::stages::RunTsne,
+        cr_ana::stages::UmapStage,
     ];
 
     match args {

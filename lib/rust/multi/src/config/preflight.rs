@@ -1,38 +1,38 @@
-#![expect(missing_docs)]
-
 use super::{
     AntigenSpecificityRow, FunctionalMapRow, Library, MultiConfigCsv, ProbeBarcodeIterationMode,
-    SampleBarcodeColumn, SampleRow, create_feature_config, multiconst,
+    SampleBarcodeColumn, SampleRow, create_feature_config, libsconst, multiconst,
 };
 use crate::cmo_set::load_default_cmo_set;
-use crate::config::{ChemistrySet, PROBE_BARCODE_ID_GROUPING, get_default_overhang_set, libsconst};
-use anyhow::{Context, Result, bail, ensure};
-use barcode::whitelist::{
-    BarcodeId, RTLMultiplexingBarcodeType, categorize_rtl_multiplexing_barcode_id,
+use crate::config::{
+    ChemistryParam, ChemistrySet, PROBE_BARCODE_ID_GROUPING, get_default_overhang_set,
 };
-use cr_types::chemistry::{AutoOrRefinedChemistry, ChemistryDef, ChemistryName};
-use cr_types::reference::feature_extraction::FeatureExtractor;
-use cr_types::reference::feature_reference::{BeamMode, FeatureConfig, FeatureReference};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use barcode::{BarcodeId, RTLMultiplexingBarcodeType, categorize_rtl_multiplexing_barcode_id};
 use cr_types::{
-    BarcodeMultiplexingType, CellLevel, ERROR_CODE_INFO, FeatureBarcodeType, LibraryType,
-    ReadLevel, SequencingPlatform, VdjChainType,
+    AutoOrRefinedChemistry, BarcodeMultiplexingType, BeamMode, CellLevel, ChemistryDef,
+    ChemistryName, ERROR_CODE_INFO, FeatureBarcodeType, FeatureConfig, FeatureExtractor,
+    FeatureReference, LibraryType, ReadLevel, SequencingPlatform, VdjChainType,
+    validate_chemistry_for_platform, validate_gex_platforms_uniform,
+    validate_platform_for_library_type,
 };
 use fastq_set::WhichRead;
 use itertools::Itertools;
 use metric::{TxHashMap, TxHashSet, set};
 use std::collections::{HashMap, HashSet};
 use std::fmt::{Display, Formatter};
-use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 use std::sync::Arc;
 use strsim::levenshtein;
 use transcriptome::Transcriptome;
+use universal_io::UniversalPath;
 use vdj_reference::VdjReference;
 
+/// Section context for preflight errors.
 #[derive(Debug, Clone, Copy)]
 pub struct SectionCtx {
+    /// The section name.
     pub section: &'static str,
+    /// The field name.
     pub field: &'static str,
 }
 
@@ -42,25 +42,24 @@ impl Display for SectionCtx {
     }
 }
 
+/// Check for duplicate library definitions.
 pub fn check_duplicate_libraries(libs: &[Library]) -> Result<()> {
-    if libs.is_empty() {
-        bail!(
-            "TXRNGR10070: [{}] is empty, no libraries provided! Please specify 1 or more \
-             libraries. {ERROR_CODE_INFO}",
-            multiconst::LIBRARIES
-        );
-    }
+    ensure!(
+        !libs.is_empty(),
+        "TXRNGR10070: [{}] is empty, no libraries provided! Please specify 1 or more libraries. \
+         {ERROR_CODE_INFO}",
+        multiconst::LIBRARIES
+    );
     for i in 0..(libs.len() - 1) {
         for j in (i + 1)..libs.len() {
-            if libs[i].overlaps(&libs[j]) {
-                bail!(
-                    "TXRNGR10071: [{}] has overlapping library definitions between rows {} and \
-                     {}. {ERROR_CODE_INFO}",
-                    multiconst::LIBRARIES,
-                    i + 1,
-                    j + 1
-                );
-            }
+            ensure!(
+                !libs[i].overlaps(&libs[j]),
+                "TXRNGR10071: [{}] has overlapping library definitions between rows {} and \
+                 {}. {ERROR_CODE_INFO}",
+                multiconst::LIBRARIES,
+                i + 1,
+                j + 1
+            );
         }
     }
     Ok(())
@@ -122,7 +121,7 @@ fn test_reserved_words(words: &TxHashSet<String>) -> Vec<String> {
 
 pub const MULTI_HELP: &str = r#"No input FASTQs were found for the requested parameters.
 
-Please ensure the following for each entry in the [libraries] section of your multi CSV:
+Please ensure the following for each entry in the [libraries] section of your config CSV:
  - Make sure you are specifying the correct `fastq_id`, i.e. matching the sample sheet
  - Make sure your files follow the correct naming convention, e.g. SampleName_S1_L001_R1_001.fastq.gz (and the R2 version)
  - Make sure your `fastqs` points to the correct location.
@@ -134,85 +133,105 @@ Refer to the "Specifying Input FASTQs" page at https://support.10xgenomics.com/ 
 
 /// Ensure that the library types are compatible with RTL.
 pub fn check_libraries_rtl(cfg: &MultiConfigCsv) -> Result<()> {
-    use LibraryType::GeneExpression;
-
-    let (supported, unsupported): (Vec<_>, Vec<_>) = cfg
+    let unsupported: Vec<_> = cfg
         .libraries
         .library_types()
         .sorted()
         .dedup()
-        .partition(|&library_type| {
-            matches!(
+        .filter(|&library_type| {
+            !matches!(
                 library_type,
                 LibraryType::Gex
                     | LibraryType::Antibody
                     | LibraryType::Crispr
                     | LibraryType::Custom
+                    | LibraryType::Vdj(_)
             )
-        });
+        })
+        .collect();
     ensure!(
         unsupported.is_empty(),
         "TXRNGR10072: These library types are not compatible with Flex: {}. {ERROR_CODE_INFO}",
         unsupported.iter().format(", ")
     );
-
-    let supported: TxHashSet<LibraryType> = supported.into_iter().collect();
-    let requires_gex = set![LibraryType::Crispr, LibraryType::Custom];
-    let mut missing_gex = supported.intersection(&requires_gex).peekable();
-    ensure!(
-        missing_gex.peek().is_none() || supported.contains(&LibraryType::Gex),
-        "TXRNGR10073: A {} library must be paired with a {GeneExpression} library. {ERROR_CODE_INFO}",
-        missing_gex.sorted().format(", ")
-    );
     Ok(())
 }
 
+/// Check that `read_path` exists, is a folder, and is not empty.
+///
+/// A local path gets each of these checked separately (and additionally
+/// must be absolute), preserving four distinct, specific error messages. A
+/// remote path has no separate "exists"/"is a directory"/"is non-empty"
+/// checks to make: per [`universal_io::UniversalPath::is_dir`]'s own doc, a
+/// prefix's existence and non-emptiness are the same question for an object
+/// store (no distinct object marks an empty "directory"), and `is_absolute`
+/// is meaningless for an `s3://` URI, so all of this collapses into the one
+/// remote check below.
+fn check_read_path(read_path: &UniversalPath, hostname: &str) -> Result<()> {
+    match read_path.local_path() {
+        Some(local) => {
+            ensure!(
+                local.is_absolute(),
+                "TXRNGR10074: Specified sequencing data folder must be an absolute path: {}. \
+                 {ERROR_CODE_INFO}",
+                local.display(),
+            );
+            ensure!(
+                local.exists(),
+                "TXRNGR10075: On machine: {hostname}, specified sequencing data folder does not exist: \
+                 {}. {ERROR_CODE_INFO}",
+                local.display()
+            );
+            ensure!(
+                local.is_dir(),
+                "TXRNGR10076: Specified sequencing data directory is not a directory: {}. \
+                 {ERROR_CODE_INFO}",
+                local.display(),
+            );
+
+            ensure!(
+                std::fs::read_dir(local)
+                    .with_context(|| {
+                        format!(
+                            "On machine: {hostname}, permissions forbid opening specified \
+                             sequencing data directory: {}",
+                            local.display()
+                        )
+                    })?
+                    .next()
+                    .is_some(),
+                "TXRNGR10077: Specified sequencing data directory is empty: {}. {ERROR_CODE_INFO}",
+                local.display(),
+            );
+        }
+        None => {
+            ensure!(
+                read_path.is_dir()?,
+                "TXRNGR10089: On machine: {hostname}, specified sequencing data folder does \
+                 not exist or is empty: {read_path}. {ERROR_CODE_INFO}",
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Check libraries for errors.
 pub fn check_libraries(
     cfg: &MultiConfigCsv,
     fref: Option<Arc<FeatureReference>>,
     is_pd: bool,
     hostname: &str,
 ) -> Result<()> {
+    // Config-only checks run before any read_path is inspected.
+    check_platform_chemistries(
+        &cfg.libraries.libs,
+        cfg.gene_expression.as_ref().and_then(|gex| gex.chemistry),
+        is_pd,
+    )?;
+
     for lib in &cfg.libraries.libs {
         // check read_path exists, is a folder, is not empty, and sample indices are valid
-        if !lib.read_path.is_absolute() {
-            bail!(
-                "TXRNGR10074: Specified sequencing data folder must be an absolute path: {}. \
-                 {ERROR_CODE_INFO}",
-                lib.read_path.display(),
-            );
-        }
-        if !lib.read_path.exists() {
-            bail!(
-                "TXRNGR10075: On machine: {}, specified sequencing data folder does not exist: \
-                 {}. {ERROR_CODE_INFO}",
-                hostname,
-                lib.read_path.display(),
-            );
-        }
-        if !lib.read_path.is_dir() {
-            bail!(
-                "TXRNGR10076: Specified sequencing data directory is not a directory: {}. \
-                 {ERROR_CODE_INFO}",
-                lib.read_path.display(),
-            );
-        }
-
-        ensure!(
-            std::fs::read_dir(&lib.read_path)
-                .with_context(|| {
-                    format!(
-                        "On machine: {}, permissions forbid opening specified sequencing data \
-                         directory: {}",
-                        hostname,
-                        lib.read_path.display()
-                    )
-                })?
-                .next()
-                .is_some(),
-            "TXRNGR10077: Specified sequencing data directory is empty: {}. {ERROR_CODE_INFO}",
-            lib.read_path.display(),
-        );
+        check_read_path(&lib.read_path, hostname)?;
 
         // Make sure out reference actually contains this feature barcode type.
         if let Some(feature_type) = lib.feature_type.feature_barcode_type()
@@ -221,8 +240,8 @@ pub fn check_libraries(
             ensure!(
                 fref.feature_maps.contains_key(&feature_type),
                 "TXRNGR10014: You declared a library with feature_type = '{feature_type}', but \
-                     there are no features with that feature_type in the feature reference. \
-                     {ERROR_CODE_INFO}",
+                 there are no features with that feature_type in the feature reference. \
+                 {ERROR_CODE_INFO}",
                 feature_type = feature_type.as_str(),
             );
         }
@@ -273,10 +292,27 @@ pub fn check_libraries(
              not supported. {ERROR_CODE_INFO}"
         );
     }
+    check_cell_calling_libraries(cfg)?;
 
     Ok(())
 }
 
+/// Ensure that a Gene Expression or Antibody Capture library is present to call cells,
+/// unless every library is VDJ.
+fn check_cell_calling_libraries(cfg: &MultiConfigCsv) -> Result<()> {
+    ensure!(
+        cfg.libraries.library_types().all(|x| x.is_vdj())
+            || cfg.libraries.has_gene_expression()
+            || cfg.libraries.has_antibody_capture(),
+        "TXRNGR10073: You must specify at least one input library with either \
+         library_type == '{}' or library_type == '{}'. {ERROR_CODE_INFO}",
+        LibraryType::Gex,
+        LibraryType::Antibody,
+    );
+    Ok(())
+}
+
+/// Check sample definitions for errors.
 pub fn check_samples(
     cfg: &MultiConfigCsv,
     fref: Option<Arc<FeatureReference>>,
@@ -478,14 +514,54 @@ pub fn check_samples(
 
     // Validate OH IDs
     if samples.multiplexing_type == BarcodeMultiplexingType::ReadLevel(ReadLevel::OH) {
-        let default_overhang_ids: TxHashSet<String> = get_default_overhang_set()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
+        // Overhang multiplexing requires an OCM chemistry. Auto detection is
+        // resolved later, and custom chemistries define their own barcodes.
+        for (library_type, spec) in cfg.chemistry_specs()? {
+            if let AutoOrRefinedChemistry::Refined(chem) = spec {
+                ensure!(
+                    chem.is_ocm() || chem == ChemistryName::Custom,
+                    "TXRNGR10138: [{samples_section}] Overhang (OCM) barcode IDs were provided, \
+                     but the {chemistry} {chem} for {library_type} libraries is not an OCM \
+                     chemistry. Please specify an OCM chemistry{hint} or set the {chemistry} \
+                     to auto. {ERROR_CODE_INFO}",
+                    samples_section = multiconst::SAMPLES,
+                    chemistry = libsconst::CHEMISTRY,
+                    hint = chem
+                        .get_overhang_version()
+                        .map_or_else(|_| String::new(), |ocm| format!(" (e.g. {ocm})")),
+                );
+            }
+        }
+
+        let valid_overhang_ids: TxHashSet<String> = if !custom_chemistry_defs.is_empty() {
+            let mut ids = TxHashSet::default();
+            for chem_def in custom_chemistry_defs.values() {
+                if let Some(probe_spec) = chem_def.barcode_whitelist_spec().option_probe() {
+                    ids.extend(
+                        probe_spec
+                            .as_source()?
+                            .get_ids()?
+                            .iter()
+                            .map(ToString::to_string),
+                    );
+                }
+            }
+            ensure!(
+                !ids.is_empty(),
+                "Custom chemistry definition does not contain a probe barcode whitelist, \
+                 which is required for OCM multiplexing."
+            );
+            ids
+        } else {
+            get_default_overhang_set()
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
 
         for sample in &samples.rows {
             let invalid_result = get_invalid_id_entries(
-                &default_overhang_ids,
+                &valid_overhang_ids,
                 sample
                     .sample_barcode_ids(ProbeBarcodeIterationMode::All)
                     .unwrap(),
@@ -517,9 +593,21 @@ fn check_probe_barcode_id_grouping(
         .iter()
         .map(|x| categorize_rtl_multiplexing_barcode_id(x))
         .collect();
-    if barcode_types == [None] {
-        // This barcode ID is compatible with all library types.
-        return Ok(());
+
+    if barcode_types.contains(&None) {
+        // Contains a Flex v2 barcode ID.
+        let expected_library_types = if has_crispr_lib {
+            [Crispr].as_slice()
+        } else {
+            [].as_slice()
+        };
+        if barcode_types
+            .iter()
+            .flatten()
+            .all(|x| expected_library_types.contains(x))
+        {
+            return Ok(());
+        }
     }
 
     let barcode_types: Vec<_> = barcode_types.into_iter().flatten().collect();
@@ -527,8 +615,9 @@ fn check_probe_barcode_id_grouping(
         (false, false, false, false) => None,
         (true, false, false, false) => match_one(&barcode_types, Gene),
         (false, true, false, false) => match_one(&barcode_types, Antibody),
-        (true, true, false, false) => match_two(&barcode_types, Antibody),
-        (true, false, true, false) => match_two(&barcode_types, Crispr),
+        (true, true, false, false) => match_two(&barcode_types, Gene, Antibody),
+        (true, false, true, false) => match_two(&barcode_types, Gene, Crispr),
+        (false, true, true, false) => match_two(&barcode_types, Antibody, Crispr),
         (true, true, true, false) => match barcode_types.as_slice() {
             // Can match one, two, or three.
             // Order should always be RTL+AB+CR
@@ -552,9 +641,21 @@ fn check_probe_barcode_id_grouping(
                 ))
             }
         }
-        // We should be validating this case somewhere upstack.
-        (false, _, true, false) => panic!("CRISPR library present without GEX"),
-        (false, _, _, true) => panic!("Custom library present without GEX"),
+        (false, true, _, true) => {
+            if barcode_types.contains(&Antibody) {
+                None
+            } else {
+                Some(format!(
+                    "expected at least an {Antibody} barcode ID, not {}",
+                    barcode_types.iter().format(" + "),
+                ))
+            }
+        }
+        (false, false, _, _) => Some(
+            "multiplexing a CRISPR Guide Capture or Custom library requires a Gene Expression \
+             or Antibody Capture library"
+                .to_string(),
+        ),
     };
     if let Some(err) = err {
         bail!("TXRNGR10088: {err}: {ERROR_CODE_INFO}");
@@ -578,22 +679,24 @@ fn match_one(
     }
 }
 
-/// Match one or two barcodes; one must be RTL.
+/// Match a `primary` barcode, optionally followed by an `expected` barcode.
 fn match_two(
     barcode_types: &[RTLMultiplexingBarcodeType],
+    primary: RTLMultiplexingBarcodeType,
     expected: RTLMultiplexingBarcodeType,
 ) -> Option<String> {
-    use RTLMultiplexingBarcodeType::Gene;
     match barcode_types {
         [] => Some("no barcode ID provided".to_string()),
-        [Gene] => None,
-        [other_type] => Some(format!("expected a {Gene} barcode ID, not {other_type}")),
-        &[Gene, other] if other == expected => None,
-        &[other, Gene] if other == expected => Some(format!(
-            "when pairing {Gene} and {expected} barcode IDs, provide the {Gene} barcode ID first"
+        &[one] if one == primary => None,
+        [other_type] => Some(format!("expected a {primary} barcode ID, not {other_type}")),
+        &[first, second] if first == primary && second == expected => None,
+        &[first, second] if first == expected && second == primary => Some(format!(
+            "when pairing {primary} and {expected} barcode IDs, provide the {primary} barcode ID \
+             first"
         )),
         anything_else => Some(format!(
-            "expected either a {Gene} barcode ID or a pair of {Gene} + {expected} barcode IDs, not {}",
+            "expected either a {primary} barcode ID or a pair of {primary} + {expected} barcode \
+             IDs, not {}",
             anything_else.iter().format(" + "),
         )),
     }
@@ -615,10 +718,9 @@ pub fn check_duplicate_sample_barcode_ids(
             for sample_barcode_id in sample_barcode_ids {
                 if let Some(orig) = used.insert(sample_barcode_id, sample) {
                     bail!(
-                        "TXRNGR10098: Re-used {} ('{}') provided for sample '{}' (already \
+                        "TXRNGR10098: Re-used {} ('{sample_barcode_id}') provided for sample '{}' (already \
                          provided for sample '{}'). {ERROR_CODE_INFO}",
                         sample_barcode_column_name.as_str(),
-                        sample_barcode_id,
                         sample.sample_id,
                         orig.sample_id
                     );
@@ -698,66 +800,82 @@ const GEX_STAR_FILES: &[&str; 8] = &[
     "star/SAindex",
 ];
 
+/// Check the gene expression reference directory, which may be remote.
+///
+/// A remote reference is checked in place, without downloading it, apart from
+/// its GTF, which is streamed to build the returned [`Transcriptome`].
 pub fn check_gex_reference<D: Display>(
     ref_ctx: &D,
-    ref_path: &Path,
+    ref_path: &UniversalPath,
     hostname: &str,
 ) -> Result<Transcriptome> {
     for file in GEX_REF_FILES {
-        let path = &ref_path.join(file);
-        if check_file(ref_ctx, path).is_err() {
-            bail!(
+        check_readable(&ref_path.join(file)).map_err(|err| {
+            anyhow!(
                 "TXRNGR10102: Your {ref_ctx} does not contain the expected files, or they are \
-                 not readable. Please check your reference folder on {hostname}. \
+                 not readable ({err:#}). Please check your reference folder on {hostname}. \
                  {ERROR_CODE_INFO}"
-            );
-        }
+            )
+        })?;
     }
 
-    if check_file(ref_ctx, &ref_path.join("genes/genes.gtf")).is_err()
-        && check_file(ref_ctx, &ref_path.join("genes/genes.gtf.gz")).is_err()
-    {
-        bail!(
-            "TXRNGR10103: Your {} is missing gene annotations that should be present at \
-             {}/genes/genes.gtf[.gz], or they are not readable. Please check your reference \
-             folder on {}. {ERROR_CODE_INFO}",
-            ref_ctx,
-            ref_path.display(),
-            hostname,
-        );
-    }
+    check_readable(&ref_path.join("genes/genes.gtf"))
+        .or_else(|gtf_err| {
+            check_readable(&ref_path.join("genes/genes.gtf.gz"))
+                .map_err(|gz_err| anyhow!("{gtf_err:#}; {gz_err:#}"))
+        })
+        .map_err(|err| {
+            anyhow!(
+                "TXRNGR10103: Your {ref_ctx} is missing gene annotations that should be present \
+                 at {ref_path}/genes/genes.gtf[.gz], or they are not readable ({err:#}). Please \
+                 check your reference folder on {hostname}. {ERROR_CODE_INFO}"
+            )
+        })?;
 
     for file in GEX_STAR_FILES {
-        let path = &ref_path.join(file);
-        if check_file(ref_ctx, path).is_err() {
-            bail!(
-                "TXRNGR10104: Your {ref_ctx} does not appear to be indexed. Please run `mkref`. \
-                 {ERROR_CODE_INFO}"
-            );
-        }
+        check_readable(&ref_path.join(file)).map_err(|err| {
+            anyhow!(
+                "TXRNGR10104: Your {ref_ctx} does not appear to be indexed ({err:#}). Please \
+                 rebuild the reference. {ERROR_CODE_INFO}"
+            )
+        })?;
     }
 
-    Transcriptome::from_reference_path(ref_path)
+    if let Some(local) = ref_path.local_path() {
+        return Transcriptome::from_reference_path(local);
+    }
+    // The check above guarantees that one of these two is readable.
+    let gtf = ref_path.join("genes/genes.gtf");
+    let gtf = if gtf.is_file()? {
+        gtf
+    } else {
+        ref_path.join("genes/genes.gtf.gz")
+    };
+    Transcriptome::from_reader(gtf.open_maybe_compressed()?)
 }
 
+/// Check the feature reference file.
 pub fn check_feature_reference<D: Display>(
     ref_ctx: &D,
-    ref_path: &Path,
+    ref_path: &UniversalPath,
     hostname: &str,
     feature_config: Option<&FeatureConfig>,
 ) -> Result<Arc<FeatureReference>> {
-    if check_file(ref_ctx, ref_path).is_err() {
-        bail!(
-            "TXRNGR10105: Your {} is either missing or not readable from {}: {}. \
-             {ERROR_CODE_INFO}",
-            ref_ctx,
-            hostname,
-            ref_path.display(),
-        );
-    }
-    let rdr = BufReader::new(File::open(ref_path)?);
-    let fref = FeatureReference::new(&[], None, Some(rdr), None, None, None, feature_config)?;
-    let fref = Arc::new(fref);
+    check_readable(ref_path).map_err(|err| {
+        anyhow!(
+            "TXRNGR10105: Your {ref_ctx} is either missing or not readable from {hostname}: \
+             {err:#}. {ERROR_CODE_INFO}"
+        )
+    })?;
+    let fref = Arc::new(FeatureReference::new(
+        &[],
+        None,
+        Some(ref_path.open_maybe_compressed()?),
+        None,
+        None,
+        None,
+        feature_config,
+    )?);
     let _ = FeatureExtractor::new(fref.clone(), None)?;
     Ok(fref)
 }
@@ -822,7 +940,7 @@ pub fn build_feature_reference_with_cmos(
 
 fn check_cmo_set<D: Display>(
     ref_ctx: &D,
-    ref_path: &Path,
+    ref_path: &UniversalPath,
     hostname: &str,
 ) -> Result<Arc<FeatureReference>> {
     let fref = check_feature_reference(ref_ctx, ref_path, hostname, None)?;
@@ -836,57 +954,108 @@ fn check_cmo_set<D: Display>(
     Ok(fref)
 }
 
+/// The error code carried by every V(D)J reference content validation failure.
+const VDJ_REFERENCE_ERROR_CODE: &str = "TXRNGR10140";
+
+/// Check the VDJ reference directory.
+///
+/// The checks read the reference FASTA by local path, so a remote one is
+/// fetched into `scratch_dir` first and removed once checked.
 pub fn check_vdj_reference<D: Display>(
     ref_ctx: &D,
-    ref_path: &Path,
+    ref_path: &UniversalPath,
+    scratch_dir: &Path,
     hostname: &str,
 ) -> Result<VdjReference> {
     let path = ref_path.join("fasta/regions.fa");
-    if check_file(ref_ctx, &path).is_err() {
-        bail!(
-            "TXRNGR10107: Your {} does not contain the expected file ({}), or they are not \
-             readable. Please check your reference folder on {}. {ERROR_CODE_INFO}",
-            ref_ctx,
-            path.display(),
-            hostname,
-        );
-    }
-    VdjReference::check(ref_path).with_context(|| {
-        format!(
-            "Failed while verifying the contents of the V(D)J reference ({}) at \"{}\"",
-            ref_ctx,
-            ref_path.display(),
+    check_readable(&path).map_err(|err| {
+        anyhow!(
+            "TXRNGR10107: Your {ref_ctx} does not contain the expected file, or it is not \
+             readable ({err:#}). Please check your reference folder on {hostname}. \
+             {ERROR_CODE_INFO}"
         )
     })?;
-    let vdj_ref = VdjReference::from_reference_fasta(&path)?;
-    Ok(vdj_ref)
+    let local_ref = match ref_path.local_path() {
+        Some(local_ref) => local_ref,
+        None => {
+            std::fs::create_dir_all(scratch_dir.join("fasta"))?;
+            path.fetch_to_local(&scratch_dir.join("fasta/regions.fa"))?;
+            scratch_dir
+        }
+    };
+    let vdj_ref = VdjReference::check(local_ref)
+        .map_err(|err| {
+            // The fasta errors span several lines, so the code info goes on its own line.
+            let err = format!("{err:#}");
+            let err = err.trim_end();
+            let sep = if err.contains('\n') { "\n" } else { ". " };
+            anyhow!(
+                "{VDJ_REFERENCE_ERROR_CODE}: Failed while verifying the contents of the V(D)J \
+                 reference ({ref_ctx}) at {ref_path:?}: {err}{sep}{ERROR_CODE_INFO}"
+            )
+        })
+        .and_then(|()| VdjReference::from_reference_folder(local_ref));
+    if ref_path.is_remote() {
+        std::fs::remove_dir_all(scratch_dir)?;
+    }
+    vdj_ref
 }
 
-/// Validates compatibility of sequencing platform and library type.
-pub fn check_platform_restrictions(libraries: &[Library]) -> Result<()> {
+/// Validates compatibility of sequencing platform and library type, and that
+/// all Gene Expression libraries share a single platform.
+///
+/// Runs while parsing `[libraries]`, ahead of `check_physical_library_ids`
+/// and the read_path checks in `check_libraries`, so a platform error is
+/// reported instead of a less specific error from those checks, such as a
+/// physical_library_id conflict or a long-read read_path with no BAMs.
+pub(super) fn check_library_platforms(libraries: &[Library]) -> Result<()> {
     let mut gex_platforms = set![];
     for lib in libraries {
-        if matches!(
-            lib.platform,
-            SequencingPlatform::OxfordNanopore | SequencingPlatform::PacBio
-        ) {
-            ensure!(
-                lib.is_gex(),
-                "TXRNGR10108: [{}] Only Gene Expression libraries are supported with ONT or \
-                 PacBio platforms. {ERROR_CODE_INFO}",
-                multiconst::LIBRARIES,
-            );
-        }
+        validate_platform_for_library_type(lib.platform, lib.feature_type)?;
         if lib.is_gex() {
             gex_platforms.insert(lib.platform);
         }
     }
-    ensure!(
-        gex_platforms.len() <= 1,
-        "TXRNGR10109: [{}] All Gene Expression libraries must use the same sequencing platform. \
-         {ERROR_CODE_INFO}",
-        multiconst::LIBRARIES
-    );
+    validate_gex_platforms_uniform(&gex_platforms)
+}
+
+/// Validates compatibility of chemistry with sequencing platform.
+///
+/// `gex_chemistry` is the `[gene-expression]` section chemistry, used as a
+/// fallback for libraries that don't specify their own `chemistry` column.
+/// PD may run any chemistry on any platform; only CS runs are restricted to
+/// the on-market supported chemistry/library-type pairs on SBX.
+fn check_platform_chemistries(
+    libraries: &[Library],
+    gex_chemistry: Option<ChemistryParam>,
+    is_pd: bool,
+) -> Result<()> {
+    if !is_pd {
+        for lib in libraries {
+            if lib.platform != SequencingPlatform::Sbx {
+                continue;
+            }
+            // The per-row chemistry column wins; otherwise fall back to the
+            // [gene-expression] section chemistry, which may be a
+            // ChemistrySet that needs expanding for this library's type.
+            let chemistry = match lib.chemistry {
+                Some(chemistry) => chemistry,
+                None => {
+                    let Some(chemistry) = gex_chemistry else {
+                        continue;
+                    };
+                    match chemistry {
+                        ChemistryParam::AutoOrRefined(chemistry) => chemistry,
+                        ChemistryParam::Set(set) => AutoOrRefinedChemistry::Refined(
+                            set.chemistry_for_library_type(lib.feature_type)?,
+                        ),
+                    }
+                }
+            };
+            validate_chemistry_for_platform(lib.platform, chemistry, lib.feature_type)?;
+        }
+    }
+
     Ok(())
 }
 
@@ -905,27 +1074,24 @@ pub(super) fn check_library_combinations(libraries: &[Library]) -> Result<()> {
             uniq_vdj_features.insert(vdj_chain_type);
         }
     }
-    if has_antigen && !(has_gex && has_vdj) {
-        bail!(
-            "TXRNGR10110: [{}] Antigen Capture library requires paired VDJ and Gene Expression \
-             libraries. {ERROR_CODE_INFO}",
-            multiconst::LIBRARIES
-        );
-    }
-    if has_antigen && uniq_vdj_features.len() > 1 {
-        bail!(
-            "TXRNGR10111: [{}] Antigen Capture library cannot be accompanied by more than one \
-             VDJ feature type. {ERROR_CODE_INFO}",
-            multiconst::LIBRARIES
-        );
-    }
-    if has_antigen && has_crispr {
-        bail!(
-            "TXRNGR10112: [{}] The combination of Antigen Capture and CRISPR libraries is not \
-             supported. {ERROR_CODE_INFO}",
-            multiconst::LIBRARIES
-        );
-    }
+    ensure!(
+        !has_antigen || (has_gex && has_vdj),
+        "TXRNGR10110: [{}] Antigen Capture library requires paired VDJ and Gene Expression \
+         libraries. {ERROR_CODE_INFO}",
+        multiconst::LIBRARIES
+    );
+    ensure!(
+        !has_antigen || uniq_vdj_features.len() <= 1,
+        "TXRNGR10111: [{}] Antigen Capture library cannot be accompanied by more than one \
+         VDJ feature type. {ERROR_CODE_INFO}",
+        multiconst::LIBRARIES
+    );
+    ensure!(
+        !has_antigen || !has_crispr,
+        "TXRNGR10112: [{}] The combination of Antigen Capture and CRISPR libraries is not \
+         supported. {ERROR_CODE_INFO}",
+        multiconst::LIBRARIES
+    );
     Ok(())
 }
 
@@ -933,7 +1099,7 @@ pub(super) fn check_library_combinations(libraries: &[Library]) -> Result<()> {
 /// Currently only Flex libraries can use this feature, so make sure that anything
 /// specified here is a Flex chemistry.
 pub fn check_library_chemistries(libraries: &[Library]) -> Result<()> {
-    use libsconst::CHEMISTRY;
+    use cr_types::CHEMISTRY;
     use multiconst::LIBRARIES;
 
     let chems: Vec<_> = libraries.iter().filter_map(|l| l.chemistry).collect();
@@ -1011,12 +1177,11 @@ pub fn check_antigen_specificity(controls: &[AntigenSpecificityRow]) -> Result<(
     let mut control_ids = TxHashSet::default();
     for control in controls {
         // If the set did have this value present, insert returns false
-        if !control_ids.insert(&control.control_id) {
-            bail!(
-                "TXRNGR10118: Duplicate {} 'control_id'! {ERROR_CODE_INFO}",
-                control.control_id
-            );
-        }
+        ensure!(
+            control_ids.insert(&control.control_id),
+            "TXRNGR10118: Duplicate {} 'control_id'! {ERROR_CODE_INFO}",
+            control.control_id
+        );
     }
 
     let alleles: TxHashSet<_> = controls
@@ -1046,34 +1211,33 @@ pub fn check_feature_functional_map(func_map_rows: &[FunctionalMapRow]) -> Resul
     let mut seen_functional_names = TxHashSet::default();
     let mut seen_feature_ids = TxHashSet::default();
     for row in func_map_rows {
-        if !seen_functional_names.insert(&row.functional_name) {
-            bail!(
-                "TXRNGR10121: Duplicate {} 'functional_name' in [feature-functional-map] \
-                 section! {ERROR_CODE_INFO}",
-                row.functional_name
-            );
-        }
+        ensure!(
+            seen_functional_names.insert(&row.functional_name),
+            "TXRNGR10121: Duplicate {} 'functional_name' in [feature-functional-map] \
+             section! {ERROR_CODE_INFO}",
+            row.functional_name
+        );
         for feature_id in &row.feature_ids {
-            if !seen_feature_ids.insert(feature_id) {
-                bail!(
-                    "TXRNGR10122: Duplicate {feature_id} 'feature_id' in \
-                     [feature-functional-map] section! {ERROR_CODE_INFO}"
-                );
-            }
+            ensure!(
+                seen_feature_ids.insert(feature_id),
+                "TXRNGR10122: Duplicate {feature_id} 'feature_id' in \
+                 [feature-functional-map] section! {ERROR_CODE_INFO}"
+            );
         }
     }
     Ok(())
 }
 
-pub fn check_file<D: Display>(ctx: D, path: &Path) -> Result<()> {
-    if path.is_file() && File::open(path).is_ok() {
-        return Ok(());
-    }
-    bail!(
-        "TXRNGR10123: {} is not readable, please check file permissions: {}. {ERROR_CODE_INFO}",
-        ctx,
-        path.display()
-    )
+/// Check that a file exists and is readable, local or remote.
+///
+/// Opening the stream, not just checking metadata, catches a local file
+/// without read permission and an object whose HEAD is allowed but GET is not.
+/// The error is the specific cause, which names the path, for a caller to
+/// include in its own message.
+pub fn check_readable(path: &UniversalPath) -> Result<()> {
+    ensure!(path.is_file()?, "{path:?} does not exist or is not a file");
+    path.open_stream()?;
+    Ok(())
 }
 
 fn check_tenx_cmos(feature_ref: &FeatureReference) -> bool {
@@ -1217,14 +1381,13 @@ pub fn validate_cmo_set(
         }
         let fref = get_cmos(feature_ref.as_ref().unwrap());
         let cmos = get_cmos(cmo_set.as_ref());
-        if fref.symmetric_difference(&cmos).count() > 0 {
-            bail!(
-                "TXRNGR10128: Multiplexing Capture feature definitions provided in both the \
-                 [feature] reference-path and [gene-expression] cmo-set. You must put your \
-                 complete list of Multiplexing Capture feature definitions in only one of these \
-                 feature references. {ERROR_CODE_INFO}"
-            );
-        }
+        ensure!(
+            fref.symmetric_difference(&cmos).count() == 0,
+            "TXRNGR10128: Multiplexing Capture feature definitions provided in both the \
+             [feature] reference-path and [gene-expression] cmo-set. You must put your \
+             complete list of Multiplexing Capture feature definitions in only one of these \
+             feature references. {ERROR_CODE_INFO}"
+        );
         Ok(CmoSetAction::InFeatureRef(feature_ref.unwrap()))
     } else if let Some(cmo_set) = cmo_set {
         Ok(CmoSetAction::InCmoSet(feature_ref, cmo_set))
@@ -1242,8 +1405,118 @@ mod test {
     use super::*;
     use crate::config::scsv::XtraData;
     use crate::config::tests::assert_contains;
+    use cr_types::IndexScheme;
     use std::io::Write;
-    use tempfile::NamedTempFile;
+    use std::path::Path;
+    use tempfile::{NamedTempFile, TempDir};
+
+    /// A `UniversalPath` naming `path` as a `file://` URL, which `UniversalPath`
+    /// classifies as remote -- the same code path an `s3://` input takes,
+    /// without needing a real bucket.
+    fn file_url(path: &Path) -> UniversalPath {
+        format!("file://{}", path.display()).into()
+    }
+
+    #[test]
+    fn check_gex_reference_reads_a_remote_reference_in_place() {
+        let reference =
+            std::fs::canonicalize("../dui_tests/test_resources/reference/GRCh38-2020-A-chrM")
+                .unwrap();
+        let local = check_gex_reference(&"ref", &reference.as_path().into(), "host").unwrap();
+        let remote = check_gex_reference(&"ref", &file_url(&reference), "host").unwrap();
+        assert!(!remote.genes.is_empty());
+        assert_eq!(remote.genes.len(), local.genes.len());
+        assert_eq!(remote.transcripts.len(), local.transcripts.len());
+
+        let missing = TempDir::new().unwrap();
+        assert!(check_gex_reference(&"ref", &file_url(missing.path()), "host").is_err());
+    }
+
+    #[test]
+    fn check_read_path_accepts_a_non_empty_local_directory() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("r1.fastq"), b"x").unwrap();
+        check_read_path(&UniversalPath::from(dir.path()), "host").unwrap();
+    }
+
+    #[test]
+    fn check_read_path_rejects_a_relative_local_path() {
+        let err = check_read_path(&"relative/fastqs".into(), "host")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("must be an absolute path"), "{err}");
+    }
+
+    #[test]
+    fn check_read_path_rejects_a_missing_local_directory() {
+        let err = check_read_path(&"/no/such/fastqs".into(), "host")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("does not exist"), "{err}");
+    }
+
+    #[test]
+    fn check_read_path_rejects_an_empty_local_directory() {
+        let dir = TempDir::new().unwrap();
+        let err = check_read_path(&UniversalPath::from(dir.path()), "host")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is empty"), "{err}");
+    }
+
+    #[test]
+    fn check_read_path_accepts_a_non_empty_remote_directory() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("r1.fastq"), b"x").unwrap();
+        check_read_path(&file_url(dir.path()), "host").unwrap();
+    }
+
+    #[test]
+    fn check_read_path_rejects_an_absent_or_empty_remote_directory() {
+        // Absent and empty are indistinguishable for a remote prefix, so
+        // both a truly-missing path and an existing-but-empty one hit the
+        // same, single remote error message.
+        let dir = TempDir::new().unwrap();
+        for path in [dir.path().to_path_buf(), dir.path().join("absent")] {
+            let err = check_read_path(&file_url(&path), "host")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("does not exist or is empty"), "{err}");
+        }
+    }
+
+    #[test]
+    fn check_readable_rejects_an_unreadable_local_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("f.csv");
+        std::fs::write(&path, b"x").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root can read anything, so the check is only meaningful otherwise.
+        if std::fs::File::open(&path).is_err() {
+            assert!(check_readable(&path.clone().into()).is_err());
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        check_readable(&path.into()).unwrap();
+    }
+
+    #[test]
+    fn check_readable_accepts_a_remote_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("f.csv");
+        std::fs::write(&path, b"x").unwrap();
+        check_readable(&format!("file://{}", path.display()).into()).unwrap();
+    }
+
+    #[test]
+    fn check_readable_rejects_a_missing_remote_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("absent.csv");
+        let err = check_readable(&format!("file://{}", path.display()).into())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("does not exist or is not a file"), "{err}");
+    }
 
     #[test]
     fn test_check_probe_barcode_id_grouping() {
@@ -1259,11 +1532,17 @@ mod test {
             (vec!["BC001", "AB001"], (true, false, false, true)),
             (vec!["BC001", "CR001"], (true, false, false, true)),
             (vec!["BC001", "AB001", "CR001"], (true, false, true, true)),
+            (vec!["AB001"], (false, true, true, false)),
+            (vec!["AB001", "CR001"], (false, true, true, false)),
+            (vec!["AB001"], (false, true, false, true)),
+            (vec!["AB001", "CR001"], (false, true, false, true)),
+            // Flex v2
+            (vec!["A-A01"], (true, false, false, false)),
+            (vec!["A-A01", "A-A02"], (true, false, false, false)),
+            (vec!["A-A01", "CR001"], (true, false, true, false)),
         ];
         for (bcs, (has_gex, has_ab, has_cr, has_custom)) in should_be_ok {
-            assert!(
-                check_probe_barcode_id_grouping(&bcs, has_gex, has_ab, has_cr, has_custom).is_ok()
-            );
+            check_probe_barcode_id_grouping(&bcs, has_gex, has_ab, has_cr, has_custom).unwrap();
         }
 
         let should_fail = vec![
@@ -1285,6 +1564,10 @@ mod test {
             (vec!["BC001", "AB001", "BC002"], (true, false, true, false)), // too many
             (vec!["BC001", "CR001", "AB002"], (true, true, true, false)), // wrong order
             (vec!["BC001", "AB001", "BC002"], (true, true, true, false)), // wrong type
+            (vec!["CR001", "AB001"], (false, true, true, false)), // wrong order
+            (vec!["CR001"], (false, true, true, false)),  // only provided a CR barcode
+            (vec!["BC001"], (false, true, true, false)),  // wrong type
+            (vec!["CR001"], (false, true, false, true)),  // only provided a CR barcode
         ];
         for (bcs, (has_gex, has_ab, has_cr, has_custom)) in should_fail {
             assert!(
@@ -1301,7 +1584,7 @@ TotalSeqB_Hashtag_1,TotalB_HashTag_1,R2,^NNNNNNNNNN(BC)NNNNNNNNN,GTCAACTCTTTAGCG
 TotalSeqB_Hashtag_2,TotalB_HashTag_2,R2,^NNNNNNNNNN(BC)NNNNNNNNN,TGATGGCCTATTGGG,FEATURETEST
 TotalSeqB_Hashtag_3,TotalB_HashTag_3,R2,^NNNNNNNNNN(BC)NNNNNNNNN,TTCCGCCTCTCTTTG,FEATURETEST
 TotalSeqB_Hashtag_4,TotalB_HashTag_4,R2,^NNNNNNNNNN(BC)NNNNNNNNN,AGTAAGTTCAGCGTA,FEATURETEST";
-        let mut temp_file = NamedTempFile::new().unwrap();
+        let mut temp_file = NamedTempFile::with_suffix(".csv").unwrap();
         write!(temp_file, "{feature_ref}").unwrap();
 
         let contents = format!(
@@ -1350,6 +1633,46 @@ TotalSeqB_Hashtag_4,TotalB_HashTag_4,R2,^NNNNNNNNNN(BC)NNNNNNNNN,AGTAAGTTCAGCGTA
     }
 
     #[test]
+    fn a_remote_cmo_set_is_read_in_place() {
+        let mut cmo_set = NamedTempFile::with_suffix(".csv").unwrap();
+        write!(
+            cmo_set,
+            "id,name,read,pattern,sequence,feature_type\n\
+             MyCmo1,MyCmo1,R2,^NNNNNNNNNN(BC)NNNNNNNNN,GTCAACTCTTTAGCG,Multiplexing Capture\n"
+        )
+        .unwrap();
+
+        let contents = format!(
+            r"
+            [gene-expression]
+            ref,/ref
+            create-bam,false
+            cmo-set,{cmo_set_url}
+
+            [libraries]
+            fastq_path,sample_indices,lanes,physical_library_id,feature_types
+            /fastq_path,A,1,1,Gene Expression
+            /fastq_path,C,1,2,Multiplexing Capture
+
+            [samples]
+            sample_id,cmo_ids,description
+            Samp1,MyCmo1,Samp1",
+            cmo_set_url = file_url(cmo_set.path())
+        );
+
+        let cfg = MultiConfigCsv::from_reader(contents.as_bytes(), XtraData::new("tests")).unwrap();
+        let (feature_reference, _tenx_cmos) =
+            build_feature_reference_with_cmos(&cfg, true, "HOSTNAME").unwrap();
+        let feature_reference = feature_reference.unwrap();
+        assert!(
+            feature_reference
+                .feature_defs
+                .iter()
+                .any(|def| def.id == "MyCmo1")
+        );
+    }
+
+    #[test]
     fn test_check_samples_custom_chemistry_flex_v2_barcodes() {
         let contents = r"
             [gene-expression]
@@ -1383,5 +1706,424 @@ TotalSeqB_Hashtag_4,TotalB_HashTag_4,R2,^NNNNNNNNNN(BC)NNNNNNNNN,AGTAAGTTCAGCGTA
             &err,
             "Unknown probe_barcode_ids ('BC001') provided for sample 'Sample2'",
         );
+    }
+
+    #[test]
+    fn test_check_samples_custom_chemistry_ocm_barcodes() {
+        let contents = r"
+            [gene-expression]
+            ref,/path/to/ref
+            chemistry,custom
+            create-bam,false
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            gex,/path/to/fastqs,Gene Expression
+
+            [samples]
+            sample_id,ocm_barcode_ids
+            Sample1,OB1
+            Sample2,INVALID001
+            ";
+        let cfg = MultiConfigCsv::from_reader(contents.as_bytes(), XtraData::new("tests")).unwrap();
+        let index_scheme: IndexScheme = serde_json::from_str(
+            r#"{
+            "name": "test",
+            "barcode_extraction": null,
+            "read_defs": {
+                "strand": "-",
+                "endedness": "five_prime",
+                "rna_read_type": "R2",
+                "rna_read_offset": 0,
+                "rna_read_length": null,
+                "rna_read_min_length": null,
+                "rna_read2_type": null,
+                "rna_read2_offset": null,
+                "rna_read2_length": null,
+                "rna_read2_min_length": null,
+                "umi_read_type": "R1",
+                "umi_read_offset": 16,
+                "umi_read_length": 12,
+                "umi_read_min_length": null,
+                "barcode_read_type": "R1",
+                "barcode_read_offset": 0,
+                "barcode_read_length": 16,
+                "right_probe_barcode_read_type": "R1",
+                "right_probe_barcode_read_offset": 40,
+                "right_probe_barcode_read_length": 2,
+                "right_probe_barcode_whitelist": "overhang",
+                "right_probe_barcode_strand": "+",
+                "right_probe_barcode_kind": null
+            }
+        }"#,
+        )
+        .unwrap();
+        let err = check_samples(
+            &cfg,
+            None,
+            &[(
+                LibraryType::GeneExpression,
+                index_scheme.into_chemistry_def("dummy").unwrap(),
+            )]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_contains(
+            &err,
+            "Unknown overhang_ids ('INVALID001') provided for sample 'Sample2'",
+        );
+    }
+
+    #[test]
+    fn test_check_samples_custom_chemistry_ocm_no_probe_spec() {
+        let contents = r"
+            [gene-expression]
+            ref,/path/to/ref
+            chemistry,custom
+            create-bam,false
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            gex,/path/to/fastqs,Gene Expression
+
+            [samples]
+            sample_id,ocm_barcode_ids
+            Sample1,OB1
+            ";
+        let cfg = MultiConfigCsv::from_reader(contents.as_bytes(), XtraData::new("tests")).unwrap();
+        let index_scheme: IndexScheme = serde_json::from_str(
+            r#"{
+            "name": "test",
+            "barcode_extraction": null,
+            "read_defs": {
+                "strand": "-",
+                "endedness": "five_prime",
+                "rna_read_type": "R2",
+                "rna_read_offset": 0,
+                "rna_read_length": null,
+                "rna_read_min_length": null,
+                "rna_read2_type": null,
+                "rna_read2_offset": null,
+                "rna_read2_length": null,
+                "rna_read2_min_length": null,
+                "umi_read_type": "R1",
+                "umi_read_offset": 16,
+                "umi_read_length": 12,
+                "umi_read_min_length": null,
+                "barcode_read_type": "R1",
+                "barcode_read_offset": 0,
+                "barcode_read_length": 16,
+                "right_probe_barcode_read_type": null,
+                "right_probe_barcode_read_offset": null,
+                "right_probe_barcode_read_length": null,
+                "right_probe_barcode_whitelist": null,
+                "right_probe_barcode_strand": null,
+                "right_probe_barcode_kind": null
+            }
+        }"#,
+        )
+        .unwrap();
+        let err = check_samples(
+            &cfg,
+            None,
+            &[(
+                LibraryType::GeneExpression,
+                index_scheme.into_chemistry_def("dummy").unwrap(),
+            )]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_contains(
+            &err,
+            "Custom chemistry definition does not contain a probe barcode whitelist, \
+             which is required for OCM multiplexing.",
+        );
+    }
+
+    /// Parse `csv` and run `check_platform_chemistries` on it.
+    fn check_platform_chemistries_csv(csv: &str, is_pd: bool) -> Result<()> {
+        let cfg = MultiConfigCsv::from_reader(csv.as_bytes(), XtraData::new("tests"))?;
+        check_platform_chemistries(
+            &cfg.libraries.libs,
+            cfg.gene_expression.as_ref().and_then(|gex| gex.chemistry),
+            is_pd,
+        )
+    }
+
+    fn assert_platform_chemistries_fail(csv: &str, is_pd: bool, expected: &[&str]) {
+        let err = check_platform_chemistries_csv(csv, is_pd)
+            .unwrap_err()
+            .to_string();
+        for expected in expected {
+            assert_contains(&err, expected);
+        }
+    }
+
+    /// MFRP-Ab reads its sample probe barcode from R2, unlike MFRP-Ab-R1,
+    /// so it is not supported on SBX.
+    const SBX_MFRP_AB_PER_ROW: &str = r"
+[gene-expression]
+ref,/path/to/gex/ref
+probe-set,/path/to/probe_set.csv
+create-bam,true
+
+[feature]
+ref,/path/to/feature_ref.csv
+
+[libraries]
+platform,read_path,feature_types,fastq_id,chemistry
+sbx,/path/to/gex,Gene Expression,,MFRP-RNA-R1
+sbx,/path/to/ab,Antibody Capture,,MFRP-Ab
+
+[samples]
+sample_id,probe_barcode_ids
+s1,BC001+AB001
+";
+
+    #[test]
+    fn test_check_platform_chemistries_sbx_chemistry_per_row_unsupported() {
+        assert_platform_chemistries_fail(
+            SBX_MFRP_AB_PER_ROW,
+            false,
+            &["MFRP-Ab", "Antibody", "SBX"],
+        );
+    }
+
+    /// The SBX chemistry error is reported before any read_path is inspected.
+    #[test]
+    fn test_check_libraries_sbx_chemistry_before_read_path() {
+        let cfg =
+            MultiConfigCsv::from_reader(SBX_MFRP_AB_PER_ROW.as_bytes(), XtraData::new("tests"))
+                .unwrap();
+        let err = check_libraries(&cfg, None, false, "localhost")
+            .unwrap_err()
+            .to_string();
+        assert_contains(
+            &err,
+            "is not supported for Antibody Capture libraries on the SBX",
+        );
+    }
+
+    #[test]
+    fn test_check_platform_chemistries_sbx_chemistry_unrestricted_for_pd() {
+        check_platform_chemistries_csv(SBX_MFRP_AB_PER_ROW, true).unwrap();
+    }
+
+    #[test]
+    fn test_check_platform_chemistries_sbx_chemistry_gene_expression_fallback_supported() {
+        check_platform_chemistries_csv(
+            r"
+[gene-expression]
+ref,/path/to/gex/ref
+probe-set,/path/to/probe_set.csv
+chemistry,SFRP
+create-bam,true
+
+[libraries]
+platform,read_path,feature_types,fastq_id
+sbx,/path/to/gex,Gene Expression,
+",
+            false,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_check_platform_chemistries_sbx_chemistry_set_expansion_unsupported() {
+        // The MFRP chemistry set expands to MFRP-Ab for Antibody Capture
+        // (and to the equally unsupported MFRP-RNA for Gene Expression, so
+        // that library is left out here),
+        // which reads its sample probe barcode from R2 and so is not
+        // supported on SBX.
+        assert_platform_chemistries_fail(
+            r"
+[gene-expression]
+ref,/path/to/gex/ref
+probe-set,/path/to/probe_set.csv
+chemistry,MFRP
+create-bam,true
+
+[feature]
+ref,/path/to/feature_ref.csv
+
+[libraries]
+platform,read_path,feature_types,fastq_id
+sbx,/path/to/ab,Antibody Capture,
+
+[samples]
+sample_id,probe_barcode_ids
+s1,BC001+AB001
+",
+            false,
+            &["MFRP-Ab", "Antibody", "SBX"],
+        );
+    }
+
+    fn ocm_chemistry_config(chemistry: &str) -> MultiConfigCsv {
+        let contents = format!(
+            r"
+            [gene-expression]
+            ref,/ref
+            create-bam,false
+            {chemistry}
+
+            [libraries]
+            fastq_id,fastqs,feature_types
+            gex,/path/to/fastqs,Gene Expression
+
+            [samples]
+            sample_id,ocm_barcode_ids
+            Sample1,OB1
+            Sample2,OB2
+            "
+        );
+        MultiConfigCsv::from_reader(contents.as_bytes(), XtraData::new("tests")).unwrap()
+    }
+
+    #[test]
+    fn test_check_samples_ocm_barcodes_require_ocm_chemistry() {
+        for chemistry in ["SC3Pv4", "SC3Pv3", "SC3Pv3HT", "SC5P-R2-v3", "SC5P-PE-v3"] {
+            let cfg = ocm_chemistry_config(&format!("chemistry,{chemistry}"));
+            let err = check_samples(&cfg, None, &HashMap::new())
+                .expect_err(chemistry)
+                .to_string();
+            assert_contains(&err, "is not an OCM chemistry");
+        }
+    }
+
+    #[test]
+    fn test_check_samples_ocm_barcodes_suggest_ocm_chemistry() {
+        let cfg = ocm_chemistry_config("chemistry,SC3Pv4-polyA");
+        let err = check_samples(&cfg, None, &HashMap::new())
+            .unwrap_err()
+            .to_string();
+        assert_contains(&err, "(e.g. SC3Pv4-polyA-OCM)");
+    }
+
+    #[test]
+    fn test_check_samples_ocm_barcodes_allow_ocm_and_auto_chemistry() {
+        for chemistry in [
+            "chemistry,auto",
+            "chemistry,SC3Pv4OCM",
+            "chemistry,SC3Pv4-polyA-OCM",
+            "chemistry,SC5P-R2-OCM-v3",
+            "",
+        ] {
+            let cfg = ocm_chemistry_config(chemistry);
+            check_samples(&cfg, None, &HashMap::new()).expect(chemistry);
+        }
+    }
+
+    #[test]
+    fn check_vdj_reference_reads_a_remote_reference() {
+        let local =
+            Path::new("../dui_tests/test_resources/reference/vdj_GRCh38_alts_ensembl-4.0.0");
+        let remote = file_url(&std::fs::canonicalize(local).unwrap());
+        let scratch = TempDir::new().unwrap();
+        let scratch_dir = scratch.path().join("vdj_reference");
+        assert_eq!(
+            check_vdj_reference(&"VDJ reference", &remote, &scratch_dir, "host").unwrap(),
+            check_vdj_reference(&"VDJ reference", &local.into(), &scratch_dir, "host").unwrap()
+        );
+        assert!(!scratch_dir.exists(), "the scratch copy is removed");
+        let missing = file_url(&std::fs::canonicalize(".").unwrap());
+        let err =
+            check_vdj_reference(&"VDJ reference", &missing, &scratch_dir, "host").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("does not contain the expected file"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn check_vdj_reference_error_codes() {
+        let scratch = TempDir::new().unwrap();
+        let scratch_dir = scratch.path().join("vdj_reference");
+        for (case, reference, invalid_contents) in [
+            ("not a fasta", "vdj_invalid_1", true),
+            ("bad sequence", "vdj_invalid_2", true),
+            ("bad headers", "vdj_invalid_3", true),
+            ("no regions.fa", "GRCh38-2020-A-chrM", false),
+        ] {
+            let local = Path::new("../dui_tests/test_resources/reference").join(reference);
+            let err = check_vdj_reference(&"VDJ reference", &local.into(), &scratch_dir, "host")
+                .expect_err(case)
+                .to_string();
+            assert_eq!(
+                err.starts_with(&format!("{VDJ_REFERENCE_ERROR_CODE}: ")),
+                invalid_contents,
+                "{case}: {err}"
+            );
+            assert_eq!(
+                err.contains("does not contain the expected file"),
+                !invalid_contents,
+                "{case}: {err}"
+            );
+        }
+    }
+
+    /// Check the library types of a Universal or Flex config with one library of each of the
+    /// given feature types.
+    fn check_cell_calling_feature_types(feature_types: &[&str], flex: bool) -> Result<()> {
+        let flex_params = if flex {
+            "probe-set,/path/to/probe_set.csv\nchemistry,SFRP\n"
+        } else {
+            ""
+        };
+        let libraries: String = feature_types
+            .iter()
+            .enumerate()
+            .map(|(i, feature_type)| format!("/path/to/lib{i},{feature_type},lib{i}\n"))
+            .collect();
+        let csv = format!(
+            "[gene-expression]\nref,/path/to/ref\ncreate-bam,true\n{flex_params}\n\
+             [feature]\nref,/path/to/features.csv\n\n\
+             [vdj]\nref,/path/to/vdj_ref\n\n\
+             [libraries]\nfastqs,feature_types,fastq_id\n{libraries}"
+        );
+        let cfg = MultiConfigCsv::from_reader(csv.as_bytes(), XtraData::new("tests"))?;
+        assert_eq!(cfg.is_rtl(), flex);
+        if cfg.is_rtl() {
+            check_libraries_rtl(&cfg)?;
+        }
+        check_cell_calling_libraries(&cfg)
+    }
+
+    #[test]
+    fn test_check_cell_calling_libraries() {
+        for flex in [false, true] {
+            for rejected in [
+                &["CRISPR Guide Capture"][..],
+                &["Custom"],
+                &["CRISPR Guide Capture", "Custom"],
+                &["CRISPR Guide Capture", "VDJ-T"],
+            ] {
+                let err = check_cell_calling_feature_types(rejected, flex)
+                    .unwrap_err()
+                    .to_string();
+                assert_contains(
+                    &err,
+                    "You must specify at least one input library with either library_type == \
+                     'Gene Expression' or library_type == 'Antibody Capture'",
+                );
+            }
+            for accepted in [
+                &["Gene Expression"][..],
+                &["Antibody Capture"],
+                &["Gene Expression", "CRISPR Guide Capture"],
+                &["Antibody Capture", "CRISPR Guide Capture"],
+                &["Antibody Capture", "Custom"],
+                &["VDJ-T"],
+                &["VDJ-B", "VDJ-T"],
+                &["VDJ-T", "Antibody Capture"],
+            ] {
+                check_cell_calling_feature_types(accepted, flex)
+                    .unwrap_or_else(|err| panic!("{accepted:?} flex={flex}: {err:#}"));
+            }
+        }
     }
 }

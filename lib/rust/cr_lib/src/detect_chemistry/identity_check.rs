@@ -1,13 +1,11 @@
 //! Detect accidental duplication of FASTQ files.
-#![deny(missing_docs)]
 
 use super::chemistry_filter::DetectChemistryUnit;
 use anyhow::{Result, bail};
-use fastq_set::read_pair::{ReadPair, ReadPart, WhichRead};
+use fastq_set::{FastqSet, ReadPair, ReadPart, WhichRead};
 use metric::{TxHashMap, TxHasher};
 use std::collections::hash_map::Entry;
 use std::hash::Hasher;
-use std::path::Path;
 
 pub(crate) fn check_read_identity(
     unit: &DetectChemistryUnit,
@@ -32,12 +30,9 @@ pub(crate) fn check_read_identity(
             Some(sample_name) => bail!(
                 "R1 and R2 reads identical in sample \"{}\" at \"{}\"",
                 sample_name,
-                unit.read_path.display()
+                unit.read_path
             ),
-            None => bail!(
-                "R1 and R2 reads identical at \"{}\"",
-                unit.read_path.display()
-            ),
+            None => bail!("R1 and R2 reads identical at \"{}\"", unit.read_path),
         };
     }
     Ok((r1_hash, r2_hash))
@@ -46,17 +41,19 @@ pub(crate) fn check_read_identity(
 pub(crate) fn check_fastq_identity<'a>(
     units: impl Iterator<Item = &'a DetectChemistryUnit>,
 ) -> Result<()> {
-    fn format_unit_fastq(
-        unit: &DetectChemistryUnit,
-        fastq: &fastq_set::read_pair_iter::FastqSet,
-    ) -> String {
+    fn format_unit_fastq(unit: &DetectChemistryUnit, fastq: &FastqSet) -> String {
+        // A `UniversalPath` has no `parent()` — it deliberately does not decay into
+        // a `Path` — so the containing directory is taken off its string form,
+        // which works for a local path and an object-store URI alike. This is
+        // for an error message only.
+        let r1 = fastq.r1.to_string();
+        let dir = r1.rsplit_once('/').map_or("", |(dir, _)| dir);
         format!(
-            "{}\"{}\"",
+            "{}\"{dir}\"",
             match unit.group {
                 Some(ref g) => format!("{g} in "),
                 None => String::new(),
             },
-            Path::new(&fastq.r1).parent().unwrap().display(),
         )
     }
     let mut hashes = TxHashMap::default();

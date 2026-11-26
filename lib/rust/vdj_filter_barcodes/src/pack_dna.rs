@@ -1,4 +1,3 @@
-#![deny(missing_docs)]
 pub(super) fn pack_bases_80(x: &[u8; 80], y: &mut [u8; 20]) {
     for i in 0..20 {
         y[i] = 0;

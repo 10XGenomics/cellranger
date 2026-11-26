@@ -1,8 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 #
 """Run the reference builder to generate a 10X-compatible reference."""
+
 import martian
 
 from cellranger.reference_builder import (
@@ -29,12 +28,12 @@ stage _MAKE_REFERENCE(
 """
 
 
-def split(args):
+def split(args):  # noqa: ANN001, ANN201
     """Set memory and CPU resources."""
     return {"chunks": [], "join": {"__mem_gb": args.mem_gb, "__threads": args.num_threads}}
 
 
-def join(args, outs, _chunk_defs, _chunk_outs):
+def join(args, outs, _chunk_defs, _chunk_outs):  # noqa: ANN001, ANN201
     assert args.genome_names
     assert len(args.genome_names) == len(args.fasta_files)
     assert len(args.genome_names) == len(args.gtf_files)
@@ -53,4 +52,4 @@ def join(args, outs, _chunk_defs, _chunk_outs):
         )
         reference_builder.build_gex_reference()
     except (GtfParseError, GexReferenceError) as ex:
-        martian.exit(f"mkref has failed: error building reference package\n{ex}")
+        martian.exit(f"Reference build has failed: error building reference package\n{ex}")

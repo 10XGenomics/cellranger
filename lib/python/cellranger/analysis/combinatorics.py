@@ -10,8 +10,7 @@ import numpy as np
 from scipy.special import comb
 
 
-# pylint: disable=invalid-name
-def multinomial_comb(cnts):
+def multinomial_comb(cnts):  # noqa: ANN001, ANN201
     """Number of N choose k1, k2, ...k_n combinations possible.
 
     from a vector of counts k_i summing to N
@@ -22,7 +21,7 @@ def multinomial_comb(cnts):
     return numerator / np.prod(denominator)
 
 
-def calc_all_possible_nonnegative_solutions(n, r):
+def calc_all_possible_nonnegative_solutions(n, r):  # noqa: ANN001, ANN201
     """Calculate number of solutions.
 
     Solutions to::
@@ -34,7 +33,7 @@ def calc_all_possible_nonnegative_solutions(n, r):
     return comb(N, k)
 
 
-def calc_all_possible_positive_solutions(n, r):
+def calc_all_possible_positive_solutions(n, r):  # noqa: ANN001, ANN201
     """Calculate number of integer solutions.
 
     Solutions to:
@@ -50,7 +49,9 @@ def calc_all_possible_positive_solutions(n, r):
     return calc_all_possible_nonnegative_solutions(n, r - n)
 
 
-def generate_all_multiplets(n_tags: int, max_multiplets: int, add_unit_vector_at_end: bool = False):
+def generate_all_multiplets(  # noqa: ANN201
+    n_tags: int, max_multiplets: int, add_unit_vector_at_end: bool = False
+):
     """Effectively generate all solutions.
 
     Solutions to::

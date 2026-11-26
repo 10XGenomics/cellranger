@@ -3,6 +3,7 @@
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 
 """Code to produce altair umi and Genes distribution plots for the websummary."""
+
 import altair as alt
 import pandas as pd
 import polars as pl
@@ -18,7 +19,7 @@ alt.data_transformers.disable_max_rows()
 SAMPLING_THRESHOLD = 1000
 
 
-def _make_boxplot(counts: str):
+def _make_boxplot(counts: str):  # noqa: ANN202
     """Helper function to make a base boxplot.
 
     Args:
@@ -28,8 +29,13 @@ def _make_boxplot(counts: str):
     return boxplot
 
 
-def _make_violin_plot(
-    data, counts: str, group_by_name: str, y_label: str, set_scale: bool, logy: bool = False
+def _make_violin_plot(  # noqa: ANN202
+    data,  # noqa: ANN001
+    counts: str,
+    group_by_name: str,
+    y_label: str,
+    set_scale: bool,
+    logy: bool = False,
 ):
     """Helper function to make a base violin plot.
 
@@ -84,8 +90,13 @@ def _make_violin_plot(
     return violin
 
 
-def _combine_box_violin_plots(
-    boxplot, violin, data, group_by_name, plot_width, rotate_labels=False
+def _combine_box_violin_plots(  # noqa: ANN202
+    boxplot,  # noqa: ANN001
+    violin,  # noqa: ANN001
+    data,  # noqa: ANN001
+    group_by_name,  # noqa: ANN001
+    plot_width,  # noqa: ANN001
+    rotate_labels=False,  # noqa: ANN001
 ):
     """Combine violin and box plots.
 
@@ -128,7 +139,7 @@ def _combine_box_violin_plots(
     return violin_box_plot
 
 
-def make_violin_plot_help(is_spatial: bool):
+def make_violin_plot_help(is_spatial: bool):  # noqa: ANN201
     """Produce the help text seen in the web summary.
 
     Args:
@@ -147,7 +158,7 @@ def make_violin_plot_help(is_spatial: bool):
     return violin_plot_help
 
 
-def make_gene_umi_violin_plots(
+def make_gene_umi_violin_plots(  # noqa: ANN201
     sample_data: SampleData,
     library_type: str,
     is_spatial: bool,
@@ -215,7 +226,7 @@ def make_gene_umi_violin_plots(
     return violin_plot_data
 
 
-def make_cell_types_df(
+def make_cell_types_df(  # noqa: ANN201
     h5_path: str,
     cell_types_path: str,
     barcode_lower_bound: int,
@@ -235,7 +246,7 @@ def make_cell_types_df(
     per_bc_counts = per_barcode_umis_in_library(
         matrix_path=h5_path, library=rna_library.GENE_EXPRESSION_LIBRARY_TYPE
     )
-    bcs, counts = list(zip(*per_bc_counts.items()))
+    bcs, counts = list(zip(*per_bc_counts.items(), strict=False))
     counts_per_bcs = pl.DataFrame({"barcode": bcs, "umi_counts": counts})
     cell_types = (
         pl.read_csv(cell_types_path, null_values=["NA"])
@@ -257,7 +268,7 @@ def make_cell_types_df(
     return cell_types, cell_levels
 
 
-def make_cell_types_violin_plot(
+def make_cell_types_violin_plot(  # noqa: ANN201
     h5_path: str,
     cell_types: str,
     barcode_lower_bound: int,
@@ -312,7 +323,7 @@ def make_cell_types_violin_plot(
         return violin_box_plot
 
 
-def make_cell_types_boxplot(
+def make_cell_types_boxplot(  # noqa: ANN201
     h5_path: str,
     cell_types: str,
     barcode_lower_bound: int,

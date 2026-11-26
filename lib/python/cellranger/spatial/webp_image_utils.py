@@ -5,7 +5,7 @@ import numpy as np
 from PIL import Image
 
 
-def compute_crop_bbox(width, height, crop_box, padding):
+def compute_crop_bbox(width, height, crop_box, padding):  # noqa: ANN001, ANN201
     """Compute crop bbox."""
     if padding is None:
         padding = 0
@@ -16,13 +16,19 @@ def compute_crop_bbox(width, height, crop_box, padding):
     return (left, upper, right, lower)
 
 
-def get_crop_bbox(img: Image.Image, crop_box: np.ndarray, padding: int | None = None):
+def get_crop_bbox(  # noqa: ANN201
+    img: Image.Image, crop_box: np.ndarray, padding: int | None = None
+):
     """Get crop bbox."""
     return compute_crop_bbox(img.width, img.height, crop_box, padding)
 
 
-def convert_img_to_webp(
-    input_image_path, output_webp_path, quality=50, crop_box=None, padding: int = 0
+def convert_img_to_webp(  # noqa: ANN201
+    input_image_path,  # noqa: ANN001
+    output_webp_path,  # noqa: ANN001
+    quality=50,  # noqa: ANN001
+    crop_box=None,  # noqa: ANN001
+    padding: int = 0,
 ):
     """Convert an image to a WebP image with the specified quality and optional cropping.
 
@@ -39,6 +45,6 @@ def convert_img_to_webp(
     with Image.open(input_image_path) as img:
         if crop_box is not None:
             crop_bbox = get_crop_bbox(img, crop_box=crop_box, padding=padding)
-            img = img.crop(crop_bbox)
+            img = img.crop(crop_bbox)  # noqa: PLW2901
         img.save(output_webp_path, format="WEBP", quality=quality, method=6)
     return output_webp_path

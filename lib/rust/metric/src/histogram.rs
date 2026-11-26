@@ -1,7 +1,7 @@
 //! This module defines structures useful in keeping track of distributions.
 //! The following structs are defined
 //! * `SimpleHistogram<K>` : Histogram to keep track of counts of different items
-#![deny(missing_docs)]
+
 use crate::{CountMetric, JsonReport, JsonReporter, Metric, TxHashMap};
 use itertools::Itertools;
 use metric_derive::Metric;
@@ -59,7 +59,7 @@ where
 }
 
 /// The interface presented by a generic implementation of a histogram.
-#[allow(private_bounds)] // This trait isn't intended to be implemented outside this module.
+#[expect(private_bounds)] // This trait isn't intended to be implemented outside this module.
 pub trait Histogram<K>: HistogramStorage<K>
 where
     K: Hash + Eq + Ord,
@@ -146,16 +146,6 @@ where
         for x in iter {
             self.observe_owned(x);
         }
-    }
-
-    /// Create a `SimpleHistogram` from an iterator of owned items.
-    fn from_iter_owned(iter: impl IntoIterator<Item = K>) -> Self
-    where
-        Self: Sized + Default,
-    {
-        let mut histogram = Self::default();
-        histogram.extend_owned(iter);
-        histogram
     }
 
     /// Insert an entry into the histogram, replacing the entry if it already exists.
@@ -834,14 +824,8 @@ mod tests {
     }
 
     #[test]
-    fn test_from_iterator_ref() {
+    fn test_from_iter() {
         let hist = SimpleHistogram::<i32>::from_iter(&[1, 2, 3]);
-        assert_eq!(hist.len(), 3);
-    }
-
-    #[test]
-    fn test_from_iterator_owned() {
-        let hist = SimpleHistogram::<i32>::from_iter_owned(0..3);
         assert_eq!(hist.len(), 3);
     }
 
@@ -853,7 +837,7 @@ mod tests {
 
     #[test]
     fn test_ordered() {
-        let hist = OrderedHistogram::<i32>::from_iter_owned([3, 1, 2, 3, 5]);
+        let hist: OrderedHistogram<i32> = [3, 1, 2, 3, 5].iter().collect();
         assert_eq!(
             hist.into_iter()
                 .map(|(k, count)| (k, count.count()))

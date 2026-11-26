@@ -1,26 +1,27 @@
-#![deny(missing_docs)]
-
-use crate::make_shard_metrics::{MakeShardMetricProc, MakeShardMetricsAccum};
+use crate::make_shard_metrics::{
+    MakeShardMetricProc, MakeShardMetricsAccum, unknown_fbc_histogram_factory,
+};
 use anyhow::Result;
 use barcode::{Barcode, BarcodeConstructMetric};
-use cr_bam::constants::{ALN_BC_DISK_CHUNK_SZ, ALN_BC_ITEM_BUFFER_SZ};
-use cr_types::chemistry::ChemistryDef;
-use cr_types::rna_read::{RnaChunk, RnaProcessor, RnaRead};
-use fastq_set::length_trim_iter::trim_read_lengths;
-use fastq_set::long_read_adapter_trimmer::{InsertDefinition, LongReadTrimmer, TrimmedReadVisitor};
-use fastq_set::read_pair::{ReadHeader, ReadPair, ReadPairStorage};
-use fastq_set::{BackgroundIteratorScopedExt, ProcessResult};
+use cr_bam::{ALN_BC_DISK_CHUNK_SZ, ALN_BC_ITEM_BUFFER_SZ};
+use cr_types::{ChemistryDef, RnaChunk, RnaProcessor, RnaRead};
+use fastq_set::{
+    BackgroundIteratorScopedExt, BamReadMetrics, InsertDefinition, LongReadTrimmer, ProcessResult,
+    ReadHeader, ReadPair, ReadPairStorage, ReaderMode, TrimmedReadVisitor, trim_read_lengths,
+};
 use itertools::{Either, Itertools, process_results};
 use json_report_derive::JsonReport;
+use martian_filetypes::bin_file::{BincodeFile, LazyBincodeWriter};
+use martian_filetypes::{LazyFileTypeIO, LazyWrite};
 use metric::{CountMetric, Histogram, Metric, PercentMetric, SimpleHistogram};
 use metric_derive::Metric;
+use par_proc::DropFoldShard;
 use pariter::IteratorExt;
 use serde::{Deserialize, Serialize};
 use shardio::{Compressor, SortKey, process_sorted_bufs};
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Mutex};
 
 /// The largest size of each buffer sent to a shard writer.
 /// shardio splits the requested item buffer size into two ping-pong buffers,
@@ -43,14 +44,40 @@ const INITIAL_INVALID_READ_BUF_SIZE: usize = MAX_READ_BUF_SIZE / 16;
 /// a bit heavier.
 const NUM_WORKERS: usize = 2;
 
-/// Number of downstream processor workers to use if we are doing bgzf decompression.
-/// This was tuned to ensure that the read producer is never stalled.
-const NUM_WORKERS_BGZF: usize = NUM_WORKERS * 3;
+/// Number of downstream processor workers to use if we are doing bgzf FASTQ
+/// decompression. This was tuned to ensure that the read producer is never stalled.
+const NUM_WORKERS_BGZF_FASTQ: usize = NUM_WORKERS * 3;
+
+/// Number of downstream processor workers to use if we are reading from BAM.
+/// TODO: tune this empirically; currently assumed equal to the bgzf FASTQ case.
+const NUM_WORKERS_BGZF_BAM: usize = NUM_WORKERS_BGZF_FASTQ;
 
 /// Use this many threads with bgzf decompression itself. This gives about 2.7 GB/s
 /// throughput into fastq-rs's ~2 GB/s throughput, ensuring that decompression
 /// is not the bottleneck.
-const NUM_DECOMPRESSION_WORKERS_BGZF: usize = 4;
+pub const NUM_DECOMPRESSION_WORKERS_BGZF_FASTQ: usize = 4;
+
+/// TODO: tune the BAM thread count.
+pub const NUM_DECOMPRESSION_WORKERS_BGZF_BAM: usize = 4;
+
+/// Number of reader threads to request for a given [`ReaderMode`].
+fn reader_threads_for_mode(mode: ReaderMode) -> Option<usize> {
+    match mode {
+        ReaderMode::Bam => Some(NUM_DECOMPRESSION_WORKERS_BGZF_BAM),
+        ReaderMode::BgzfFastq => Some(NUM_DECOMPRESSION_WORKERS_BGZF_FASTQ),
+        ReaderMode::PlainFastq => None,
+    }
+}
+
+/// Number of downstream (metrics/serialization/compression) worker threads to
+/// use for a given [`ReaderMode`].
+fn shard_workers_for_mode(mode: ReaderMode) -> usize {
+    match mode {
+        ReaderMode::Bam => NUM_WORKERS_BGZF_BAM,
+        ReaderMode::BgzfFastq => NUM_WORKERS_BGZF_FASTQ,
+        ReaderMode::PlainFastq => NUM_WORKERS,
+    }
+}
 
 pub(super) struct BarcodeSortResults {
     pub metrics: BarcodeSortMetrics,
@@ -71,11 +98,15 @@ pub fn execute_barcode_sort_with_visitor(
     chem: ChemistryDef,
     valid_path: PathBuf,
     invalid_path: PathBuf,
+    read_subsample_path: &ReadSubsampleFile,
     max_iters: Option<usize>,
     proc: &MakeShardMetricProc,
     header_handling: ReadHeader,
-    use_multithread_bgzf: bool,
+    reader_mode: ReaderMode,
+    unknown_fbc_run_prefix: PathBuf,
 ) -> Result<BarcodeSortResults> {
+    let num_reader_threads = reader_threads_for_mode(reader_mode);
+    let shard_workers = shard_workers_for_mode(reader_mode);
     let mut valid_bc_counts = SimpleHistogram::default();
     let mut metrics = BarcodeSortMetrics::default();
 
@@ -84,19 +115,22 @@ pub fn execute_barcode_sort_with_visitor(
 
     let processor = &RnaProcessor::new(chunk.clone(), chem.clone())?;
 
-    let metric_shard_sink: Arc<Mutex<Vec<MakeShardMetricsAccum>>> = Arc::default();
-    // This is cloned once per worker in this state, so each worker gets an
-    // initialized copy of the metrics accumulator.
-    let mut metric_shard = MetricShard {
-        state: Some(MakeShardMetricsAccum::new(
-            proc.feature_count,
-            chunk.library_id(),
-            &chem,
-        )),
-        sink: metric_shard_sink.clone(),
+    // Each worker gets a fresh metrics accumulator. They share one unknown
+    // feature-barcode histogram factory so that they can be merged.
+    let (mut metric_shard, metric_shard_sink) = {
+        let feature_count = proc.feature_count;
+        let library_id = chunk.library_id();
+        let chem = chem.clone();
+        let unknown_fbcs = unknown_fbc_histogram_factory(unknown_fbc_run_prefix);
+        DropFoldShard::new(move || {
+            MakeShardMetricsAccum::new(feature_count, library_id, &chem, &unknown_fbcs)
+        })
     };
 
     let mut read_trimming_metrics = ReadTrimmingMetrics::default();
+    let mut bam_metrics = BamReadMetrics::default();
+
+    let mut read_sampler = ReadSampler::new(read_subsample_path)?;
 
     // Use a scope to manage all worker threads.
     std::thread::scope(|s| {
@@ -104,12 +138,6 @@ pub fn execute_barcode_sort_with_visitor(
         let (send_invalid, recv_invalid) = sync_channel(1);
 
         let mut read_buffers = ReadBuffers::new(send_valid, send_invalid);
-
-        let shard_workers = if use_multithread_bgzf {
-            NUM_WORKERS_BGZF
-        } else {
-            NUM_WORKERS
-        };
         let send_err = &send_err;
         s.spawn(move || {
             if let Err(err) = process_read_buffers(valid_path, recv_valid, shard_workers) {
@@ -121,15 +149,20 @@ pub fn execute_barcode_sort_with_visitor(
                 let _ = send_err.send(err);
             }
         });
-
+        // Apply the initial_reads cap to the raw read pairs coming off the
+        // FASTQ/BAM, before adapter trimming or length trimming. This ensures
+        // initial_reads bounds how many reads we read and attempt to process,
+        // consistently for short reads and long reads: reads discarded
+        // downstream (rejected by adapter-boundary detection, trimmed away,
+        // or found unprocessable due to insufficient length) still count
+        // against the budget rather than being backfilled by additional raw
+        // reads.
         let iter = chunk
-            .read_iter(
-                header_handling,
-                use_multithread_bgzf.then_some(NUM_DECOMPRESSION_WORKERS_BGZF),
-            )?
+            .read_iter(header_handling, num_reader_threads, Some(&mut bam_metrics))?
             .storage(ReadPairStorage::SharedBuffer)
             .background_scoped(s, BATCH_SIZE)
-            .flatten();
+            .flatten()
+            .take(max_iters.unwrap_or(usize::MAX));
 
         let iter = match chunk.adapter_trimmer_config.as_ref() {
             None => Either::Left(iter),
@@ -150,8 +183,6 @@ pub fn execute_barcode_sort_with_visitor(
             Either::Right(trim_read_lengths(iter, trim))
         };
 
-        let iter = iter.take(max_iters.unwrap_or(usize::MAX));
-
         process_results(iter, |reads| {
             let batched = reads.batching(|i| {
                 let mut batch = Vec::with_capacity(BATCH_SIZE);
@@ -162,32 +193,27 @@ pub fn execute_barcode_sort_with_visitor(
 
             let iter = batched.parallel_map_scoped_custom(
                 s,
-                |o| {
-                    o.threads(if use_multithread_bgzf {
-                        NUM_WORKERS_BGZF
-                    } else {
-                        NUM_WORKERS
-                    })
-                },
-                move |batch| {
-                    let metric_accum = metric_shard.state.as_mut().unwrap();
+                |o| o.threads(shard_workers),
+                move |batch| -> Result<Vec<RnaRead>> {
+                    let metric_accum = metric_shard.state_mut();
                     batch
                         .into_iter()
                         .filter_map(|r| match processor.process_read(r) {
-                            ProcessResult::Processed(read) => {
-                                proc.visit_processed_read(&read, metric_accum);
-                                Some(read)
-                            }
+                            ProcessResult::Processed(read) => Some(
+                                proc.visit_processed_read(&read, metric_accum)
+                                    .map(|()| read),
+                            ),
                             ProcessResult::Unprocessed { .. } => {
                                 metric_accum.metrics.unprocessed_read_pairs += 1;
                                 None
                             }
                         })
-                        .collect::<Vec<_>>()
+                        .try_collect()
                 },
             );
 
-            for proc_read in iter.flatten() {
+            for proc_read in iter.flatten_ok() {
+                let proc_read = proc_read?;
                 metrics.valid_items_in.merge(
                     proc_read
                         .segmented_barcode
@@ -195,6 +221,7 @@ pub fn execute_barcode_sort_with_visitor(
                         .map(CountMetric::from)
                         .into(),
                 );
+                read_sampler.sample(&proc_read)?;
                 if (if proc_read.barcode_is_valid() {
                     valid_bc_counts.observe_owned(proc_read.barcode());
                     metrics.valid_items += 1;
@@ -210,7 +237,8 @@ pub fn execute_barcode_sort_with_visitor(
                     break;
                 }
             }
-        })?;
+            anyhow::Ok(())
+        })??;
 
         anyhow::Ok(())
     })?;
@@ -223,23 +251,19 @@ pub fn execute_barcode_sort_with_visitor(
 
     println!("Processed {nreads} reads");
 
+    read_sampler.finalize()?;
+
     // Fold up all the metric accumulators. Note that this must be outside of
     // the scope to ensure that all scoped workers are guaranteed to have joined,
-    // thus why we can get the Vec out of the Arc below. We could refactor the
-    // scope to use a regular & reference instead of Arc to statically prevent
-    // this from being used incorrectly.
-    let mut accum = Arc::try_unwrap(metric_shard_sink)
-        .expect("all worker threads should have terminated")
-        .into_inner()
-        .unwrap()
-        .into_iter()
-        .reduce(|mut x, y| {
-            x.merge(y);
-            x
-        })
-        .unwrap();
-    if read_trimming_metrics.total_raw_reads.count() > 0 {
+    // so that the sink holds the only remaining reference.
+    let mut accum = metric_shard_sink
+        .fold()?
+        .expect("at least one metric accumulator");
+    if read_trimming_metrics.has_raw_reads() {
         accum.metrics.read_trimming_metrics = Some(read_trimming_metrics);
+    }
+    if bam_metrics.oversized_trimmed.count() > 0 {
+        accum.metrics.bam_metrics = Some(bam_metrics);
     }
 
     Ok(BarcodeSortResults {
@@ -249,28 +273,35 @@ pub fn execute_barcode_sort_with_visitor(
     })
 }
 
-/// We need one metrics accumulator per worker - but pariter doesn't
-/// have something like fold, so we need a way to get this back out
-/// of the worker thread at the end of processing. We make use of drop
-/// semantics so that each metric accumulator hands itself back to
-/// the original calling context when processing is complete.
-#[derive(Clone)]
-struct MetricShard {
-    // Needs to be Option so we can take out the value on Drop.
-    state: Option<MakeShardMetricsAccum>,
-    sink: Arc<Mutex<Vec<MakeShardMetricsAccum>>>,
+/// A bincode file containing a subsample of all reads.
+pub type ReadSubsampleFile = BincodeFile<Vec<RnaRead>>;
+
+/// Write a sample of all reads out to a bincode file.
+struct ReadSampler {
+    writer: LazyBincodeWriter<RnaRead>,
+    count: usize,
 }
-impl Drop for MetricShard {
-    fn drop(&mut self) {
-        let Some(s) = self.state.take() else {
-            return;
-        };
-        let Ok(mut guard) = self.sink.lock() else {
-            // If the mutex is poisoned, someone panicked, we're going to crash.
-            // Just skip this and drop the metrics.
-            return;
-        };
-        guard.push(s);
+
+impl ReadSampler {
+    fn new(file: &ReadSubsampleFile) -> Result<Self> {
+        Ok(Self {
+            writer: file.lazy_writer()?,
+            count: 0,
+        })
+    }
+
+    /// Write 0.1% of all reads out to disk.
+    fn sample(&mut self, read: &RnaRead) -> Result<()> {
+        self.count += 1;
+        if self.count.is_multiple_of(1000) {
+            self.writer.write_item(read)?;
+        }
+        Ok(())
+    }
+
+    fn finalize(self) -> Result<()> {
+        self.writer.finish()?;
+        Ok(())
     }
 }
 
@@ -548,7 +579,7 @@ pub enum TrimmedReadCategory {
 
 /// Add necessary per read metrics here.
 #[derive(Default)]
-pub struct PerReadMetrics {
+pub(crate) struct PerReadMetrics {
     insert_category: Option<TrimmedReadCategory>,
     insert_size: Option<usize>,
 }
@@ -578,6 +609,10 @@ pub struct ReadTrimmingMetrics {
 }
 
 impl ReadTrimmingMetrics {
+    pub(crate) fn has_raw_reads(&self) -> bool {
+        self.total_raw_reads.count() > 0
+    }
+
     /// Computed fields added to the JSON reporter: median insert size.
     fn extra_reports(&self) -> metric::JsonReporter {
         let mut reporter = metric::JsonReporter::default();
@@ -594,7 +629,7 @@ impl ReadTrimmingMetrics {
             .map(|v| v as i64)
     }
 
-    pub fn update(&mut self, other: PerReadMetrics) {
+    pub(crate) fn update(&mut self, other: PerReadMetrics) {
         self.total_raw_reads.increment();
         if let Some(category) = other.insert_category {
             if category == TrimmedReadCategory::InsertCanonical
@@ -622,23 +657,28 @@ impl ReadTrimmingMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cr_types::chemistry::adapter::layouts;
-    use fastq_set::OwnedRecord;
-    use fastq_set::long_read_adapter_trimmer::{
-        DEFAULT_MAX_R2_LENGTH, ReadSplittingStrategy, TrimmerConfig,
-    };
-    use fastq_set::read_pair::{ReadHeader, ReadPair};
+    use cr_types::layouts;
+    use fastq::OwnedRecord;
+    use fastq_set::{DEFAULT_MAX_R2_LENGTH, ReadSplittingStrategy, TrimmerConfig};
 
-    const RTL_GEX: TrimmerConfig = TrimmerConfig {
-        layout: layouts::FLEX_GEX,
+    const RTL_V2_GEX: TrimmerConfig = TrimmerConfig {
+        layout: layouts::FLEX_V2_GEX,
         splitting_strategy: ReadSplittingStrategy::AdapterLocated {},
         allow_truncated_constructs: false,
         is_directional: true,
         max_r2_length: DEFAULT_MAX_R2_LENGTH,
     };
 
-    const UNIVERSAL_GEX: TrimmerConfig = TrimmerConfig {
-        layout: layouts::THREE_PRIME_GEX,
+    const RTL_V1_GEX: TrimmerConfig = TrimmerConfig {
+        layout: layouts::FLEX_V1_GEX,
+        splitting_strategy: ReadSplittingStrategy::AdapterLocated {},
+        allow_truncated_constructs: false,
+        is_directional: true,
+        max_r2_length: DEFAULT_MAX_R2_LENGTH,
+    };
+
+    const FIXED_OFFSET_GEX: TrimmerConfig = TrimmerConfig {
+        layout: layouts::UNIVERSAL_GEX,
         splitting_strategy: ReadSplittingStrategy::FixedOffset { offset: 4 },
         allow_truncated_constructs: true,
         is_directional: true,
@@ -677,10 +717,10 @@ mod tests {
     }
 
     #[test]
-    fn test_rtl_gex_canonical_full_length() {
+    fn test_rtl_v2_gex_canonical_full_length() {
         // (r1 22 bases)(GGGG)(x12 12 bases)(spacer 13 bases)(ATGCA)(small_rna_r2_rc 12 bases)
         check_per_read_metrics(
-            &RTL_GEX,
+            &RTL_V2_GEX,
             b"CTACACGACGCTCTTCCGATCT|GGGG|TTGCTAGGACCG|TTTCTTATATGGG|ATGCA|TGGAATTCTCGG",
             Some(TrimmedReadCategory::InsertCanonical),
             Some(34),
@@ -688,10 +728,10 @@ mod tests {
     }
 
     #[test]
-    fn test_rtl_gex_truncated_rejected() {
+    fn test_rtl_v2_gex_truncated_rejected() {
         // (r1 22 bases)(GGGG)(x12 12 bases)(spacer 13 bases)(ATGCA) — missing terminal 3p adapter
         check_per_read_metrics(
-            &RTL_GEX,
+            &RTL_V2_GEX,
             b"CTACACGACGCTCTTCCGATCT|GGGG|TTGCTAGGACCG|TTTCTTATATGGG|ATGCA",
             Some(TrimmedReadCategory::RejectedTruncated),
             None,
@@ -699,10 +739,10 @@ mod tests {
     }
 
     #[test]
-    fn test_rtl_gex_missing_x12_unrecognized() {
+    fn test_rtl_v2_gex_missing_x12_unrecognized() {
         // (r1 22 bases)(GGGG)(spacer 13 bases)(ATGCA)(small_rna_r2_rc 12 bases) — missing x12 adapter
         check_per_read_metrics(
-            &RTL_GEX,
+            &RTL_V2_GEX,
             b"CTACACGACGCTCTTCCGATCT|GGGG|TTTCTTATATGGG|ATGCA|TGGAATTCTCGG",
             Some(TrimmedReadCategory::Unrecognized),
             None,
@@ -713,10 +753,10 @@ mod tests {
     fn test_universal_gex_canonical_full_length() {
         // (r1_bp12 12 bases)(4 bases)(poly_t 20 bases)(4 bases)(rt_primer_rc 28 bases)
         check_per_read_metrics(
-            &UNIVERSAL_GEX,
+            &FIXED_OFFSET_GEX,
             b"CTCTTCCGATCT|TTCC|TTTTTTTTTTTTTTTTTTTT|GATC|ATGTACTCTGCGTTGATACCACTGCTT",
             Some(TrimmedReadCategory::InsertCanonical),
-            Some(28),
+            Some(31),
         );
     }
 
@@ -724,7 +764,7 @@ mod tests {
     fn test_universal_gex_truncated() {
         // (r1_bp12 12 bases)(4 bases)(poly_t 20 bases)(4 bases) — missing terminal 3p adapter, truncated allowed
         check_per_read_metrics(
-            &UNIVERSAL_GEX,
+            &FIXED_OFFSET_GEX,
             b"CTCTTCCGATCT|TTCC|TTTTTTTTTTTTTTTTTTTT|GATC",
             Some(TrimmedReadCategory::InsertTruncated),
             Some(28),
@@ -735,10 +775,90 @@ mod tests {
     fn test_universal_gex_unrecognized() {
         // No 5' terminal adapter, so no canonical/truncated topology can be formed.
         check_per_read_metrics(
-            &UNIVERSAL_GEX,
+            &FIXED_OFFSET_GEX,
             b"TTCC|TTTTTTTTTTTTTTTTTTTT|GATC|ATGTACTCTGCGTTGATACCACTGCTT",
             Some(TrimmedReadCategory::Unrecognized),
             None,
         );
+    }
+
+    #[test]
+    fn test_rtl_v1_gex_canonical_full_length() {
+        // (r1 22 bases)(GGGG)(x12 12 bases)(splint_v1 16 bases)(ATGCA)(small_rna_r2_rc 12 bases)
+        check_per_read_metrics(
+            &RTL_V1_GEX,
+            b"CTACACGACGCTCTTCCGATCT|GGGG|TTGCTAGGACCG|TACGTGCTAACCGCGT|ATGCA|TGGAATTCTCGG",
+            Some(TrimmedReadCategory::InsertCanonical),
+            Some(37),
+        );
+    }
+
+    #[test]
+    fn test_rtl_v1_gex_truncated_rejected() {
+        // (r1 22 bases)(GGGG)(x12 12 bases)(splint_v1 16 bases)(ATGCA) — missing terminal 3p adapter
+        check_per_read_metrics(
+            &RTL_V1_GEX,
+            b"CTACACGACGCTCTTCCGATCT|GGGG|TTGCTAGGACCG|TACGTGCTAACCGCGT|ATGCA",
+            Some(TrimmedReadCategory::RejectedTruncated),
+            None,
+        );
+    }
+
+    #[test]
+    fn test_rtl_v1_gex_missing_x12_unrecognized() {
+        // (r1 22 bases)(GGGG)(splint_v1 16 bases)(ATGCA)(small_rna_r2_rc 12 bases) — missing x12 adapter
+        check_per_read_metrics(
+            &RTL_V1_GEX,
+            b"CTACACGACGCTCTTCCGATCT|GGGG|TACGTGCTAACCGCGT|ATGCA|TGGAATTCTCGG",
+            Some(TrimmedReadCategory::Unrecognized),
+            None,
+        );
+    }
+
+    /// `execute_barcode_sort_with_visitor` applies the `initial_reads` cap
+    /// (`.take(max_iters)`) to the raw read pairs *before* handing them to
+    /// `pseudo_paired_from_adapters_iter`. This proves that composition: reads
+    /// rejected by adapter-boundary detection are not backfilled by pulling
+    /// additional raw reads past the cap, matching the short-read chemistry
+    /// behavior where `initial_reads` bounds raw reads consumed rather than
+    /// reads successfully processed.
+    #[test]
+    fn test_initial_reads_cap_applies_to_raw_reads_not_backfilled() {
+        const VALID_SEQ: &[u8] =
+            b"CTACACGACGCTCTTCCGATCT|GGGG|TTGCTAGGACCG|TTTCTTATATGGG|ATGCA|TGGAATTCTCGG";
+        const UNRECOGNIZED_SEQ: &[u8] =
+            b"CTACACGACGCTCTTCCGATCT|GGGG|TTTCTTATATGGG|ATGCA|TGGAATTCTCGG";
+
+        // 6 raw reads: valid, unrecognized, valid, unrecognized, valid, valid.
+        // Capping at 4 raw reads (before trimming) should only ever see the
+        // first 4 (2 valid, 2 unrecognized), yielding 2 outputs -- the two
+        // trailing valid reads must never be consumed.
+        let raw_reads: Vec<Result<ReadPair>> = [
+            VALID_SEQ,
+            UNRECOGNIZED_SEQ,
+            VALID_SEQ,
+            UNRECOGNIZED_SEQ,
+            VALID_SEQ,
+            VALID_SEQ,
+        ]
+        .into_iter()
+        .map(|seq| Ok(make_read_pair(clean_read(seq))))
+        .collect();
+        let num_raw_reads = raw_reads.len();
+
+        let mut metrics = ReadTrimmingMetrics::default();
+        let capped_iter = raw_reads.into_iter().take(4);
+        let output: Vec<ReadPair> = pseudo_paired_from_adapters_iter(
+            capped_iter,
+            RTL_V2_GEX.into_trimmer(),
+            ReadHeader::KeepId,
+            &mut metrics,
+        )
+        .try_collect()
+        .unwrap();
+
+        assert_eq!(metrics.total_raw_reads.count(), 4);
+        assert!(metrics.total_raw_reads.count() < num_raw_reads as i64);
+        assert_eq!(output.len(), 2);
     }
 }

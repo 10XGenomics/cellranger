@@ -1,6 +1,5 @@
 //! Martian stage LOGIC_NOT
 //! Return the logical not of its input argument.
-#![deny(missing_docs)]
 
 use anyhow::Result;
 use martian::{MartianMain, MartianRover};

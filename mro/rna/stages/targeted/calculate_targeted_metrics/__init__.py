@@ -50,20 +50,19 @@ MIN_RPU_THRESHOLD = 2.5
 TARGETED_RPU_METRIC_KEY = "mean_reads_per_umi_per_gene_cells_on_target"
 
 
-def split(args):
+def split(args):  # noqa: ANN001, ANN201
     _, num_barcodes, nnz = CountMatrix.load_dims_from_h5(args.filtered_gene_bc_matrices)
     mem_gib = max(5, 2 + CountMatrix.get_mem_gb_from_matrix_dim(num_barcodes, nnz, scale=1.4))
     print(f"{num_barcodes=},{nnz=},{mem_gib=}")
     return {"chunks": [], "join": {"__mem_gb": mem_gib}}
 
 
-# pylint: disable=invalid-name, singleton-comparison
-def get_enrichment_metrics(
+def get_enrichment_metrics(  # noqa: ANN201
     is_spatial: bool,
-    pfm,
-    disable_rpu_enrichments,
-    method=OFFTARGETS_ONLY,
-    THRESHOLD_FRAC=0.5,
+    pfm,  # noqa: ANN001
+    disable_rpu_enrichments,  # noqa: ANN001
+    method=OFFTARGETS_ONLY,  # noqa: ANN001
+    THRESHOLD_FRAC=0.5,  # noqa: ANN001, N803
 ):
     """Computes a log_rpu_threshold above which to consider a gene enriched, and.
 
@@ -160,7 +159,7 @@ def get_enrichment_metrics(
     else:
         pfm[ENRICHMENT_COLNAME] = pfm[LOG_RPU_CELLS_COLNAME] > log_rpu_threshold
         if method == OFFTARGETS_ONLY:
-            pfm.loc[pfm[TARGETING_COLNAME] == False][ENRICHMENT_COLNAME] = np.nan
+            pfm.loc[pfm[TARGETING_COLNAME] == False][ENRICHMENT_COLNAME] = np.nan  # noqa: E712
 
     # nomenclature is confusing, but both quantities are wanted:
     # detected -> >= 1 cell-UMI count (named for consistency with GEX)
@@ -178,14 +177,13 @@ def get_enrichment_metrics(
         (pfm[TARGETING_COLNAME] == 0) & (pfm[f"{FEATURE_DF_UMI_COL}_cells"] < MIN_UMIS)
     ).sum()
 
-    n_on_target_genes = pfm[pfm[TARGETING_COLNAME] == True].shape[0]
-    n_off_target_genes = pfm[pfm[TARGETING_COLNAME] == False].shape[0]
+    n_on_target_genes = pfm[pfm[TARGETING_COLNAME] == True].shape[0]  # noqa: E712
+    n_off_target_genes = pfm[pfm[TARGETING_COLNAME] == False].shape[0]  # noqa: E712
 
     enrichment_calc_metrics.update(
         {
             "num_genes_not_detected_on_target": n_on_target_genes_not_detected,
             "num_genes_not_detected_off_target": n_off_target_genes_not_detected,
-            "num_genes_detected_on_target": n_on_target_genes - n_on_target_genes_not_detected,
             "num_genes_detected_off_target": n_off_target_genes - n_off_target_genes_not_detected,
             "num_genes_not_quantifiable_on_target": n_on_target_genes_not_quantifiable,
             "num_genes_not_quantifiable_off_target": n_off_target_genes_not_quantifiable,
@@ -206,7 +204,6 @@ def get_enrichment_metrics(
 
     enrichment_calc_metrics.update(
         {
-            "num_genes_on_target": n_on_target_genes,
             "num_genes_off_target": n_off_target_genes,
             "num_genes_quantifiable_on_target": n_on_target_genes
             - n_on_target_genes_not_quantifiable,
@@ -218,7 +215,7 @@ def get_enrichment_metrics(
     return pfm, enrichment_calc_metrics
 
 
-def get_mean_per_gene_rpu_metrics(is_spatial: bool, pfm):
+def get_mean_per_gene_rpu_metrics(is_spatial: bool, pfm):  # noqa: ANN001, ANN201
     """Compute reads per UMI statistics per gene, for targeted and off-target genes."""
     per_gene_rpu_metrics = {}
 
@@ -268,19 +265,16 @@ def get_mean_per_gene_rpu_metrics(is_spatial: bool, pfm):
     return per_gene_rpu_metrics
 
 
-def get_feature_summary_df(molecule_info_fn, genome: str | None = None):
+def get_feature_summary_df(molecule_info_fn):  # noqa: ANN001, ANN201
     """Returns a dataframe with UMI and read counts per gene."""
     with MoleculeCounter.open(molecule_info_fn, "r") as mc:
         feature_summary_df = pdu.collapse_feature_counts(
             mc,
             filter_library_idx=mc.get_library_indices_by_type()[GENE_EXPRESSION_LIBRARY_TYPE],
-            barcode_genome=genome,
         )
         feature_ref = mc.feature_reference
         target_gene_indices = feature_ref.get_target_feature_indices()
         target_gene_ids = [feature_ref.feature_defs[i].id for i in target_gene_indices]
-        if genome is not None:
-            feature_summary_df = feature_summary_df[feature_summary_df.genome == genome]
 
     # filter to GEX features
     feature_summary_df = feature_summary_df[
@@ -305,12 +299,11 @@ def get_feature_summary_df(molecule_info_fn, genome: str | None = None):
     return feature_summary_df
 
 
-# pylint: disable=too-many-locals
-def join(args, outs, chunk_defs, chunk_outs):
+def join(args, outs, chunk_defs, chunk_outs):  # noqa: ANN001, ANN201, ARG001 FIXME
     # need to translate and use a couple metrics from the original summary
     with open(args.basic_counter_summary) as in_f:
         basic_counter_metrics = json.load(in_f)
-    all_targeted_metrics: dict[str, Any] = dict()
+    all_targeted_metrics: dict[str, Any] = {}
 
     # add a warning flag if we're processing an unsupported targeted panel for spatial
     if args.is_spatial:
@@ -320,128 +313,67 @@ def join(args, outs, chunk_defs, chunk_outs):
             target_panel_summary["target_panel_type"] in SPATIAL_TARGET_DISALLOWED_PANEL_TYPES
         )
 
-    # get table of per_feature_metrics
+    feature_ref = CountMatrix.load_feature_ref_from_h5_file(args.filtered_gene_bc_matrices)
+    assert feature_ref.get_target_feature_indices() is not None, (
+        "Targeted panel not found in feature reference."
+    )
+    _, num_cells, _ = CountMatrix.load_dims_from_h5(args.filtered_gene_bc_matrices)
 
-    # add a few useful metrics from count matrix to targeted metrics
-    matrix = CountMatrix.load_h5_file(args.filtered_gene_bc_matrices)
-    all_target_feature_indices = matrix.feature_ref.get_target_feature_indices()
-    assert all_target_feature_indices is not None, "Targeted panel not found in feature reference."
-    genomes = matrix.get_genomes()
-    if len(genomes) < 2:
-        genomes = [None]
-    else:
-        genomes = [None] + genomes
-    for genome in genomes:
-        targeted_metrics = dict()
-        feature_summary_df = get_feature_summary_df(
-            args.molecule_info,
-            genome=genome,
-        )
-        if genome is None:
-            metric_prefix = ""
-            target_feature_by_genome_indices = all_target_feature_indices
-        else:
-            metric_prefix = f"{genome}_"
-            target_feature_by_genome_indices = sorted(
-                set(all_target_feature_indices).intersection(
-                    matrix.feature_ref.get_feature_indices_by_genome(genome)
-                )
-            )
-        matrix_view = matrix.view().select_features(target_feature_by_genome_indices)
+    feature_summary_df = get_feature_summary_df(args.molecule_info)
 
-        median_on_target_umis_per_cell = np.nanmedian(matrix_view.sum(axis=0))
-        median_on_target_genes_per_cell = np.nanmedian(matrix_view.count_ge(axis=0, threshold=1))
-        _, num_cells, _ = CountMatrix.load_dims_from_h5(args.filtered_gene_bc_matrices)
+    with MoleculeCounter.open(args.molecule_info, "r") as mc:
+        gex_library_indices = mc.get_library_indices_by_type()[GENE_EXPRESSION_LIBRARY_TYPE]
+        raw_reads_per_lib = mc.get_raw_read_pairs_per_library()
+        total_reads = np.sum([raw_reads_per_lib[idx] for idx in gex_library_indices])
+    # This can be a NaN so need to convert before multiplying below
+    multi_transcriptome_targeted_conf_mapped_reads_frac_float = float(
+        basic_counter_metrics["multi_transcriptome_targeted_conf_mapped_reads_frac"]
+    )
+    mean_targeted_reads_per_cell = robust_divide(
+        multi_transcriptome_targeted_conf_mapped_reads_frac_float * total_reads,
+        num_cells,
+    )
+    all_targeted_metrics.update(
+        {
+            "total_targeted_reads_per_filtered_bc": mean_targeted_reads_per_cell,
+            # rewrite these metrics with usual suffix notation for easier use in WS
+            "multi_frac_conf_transcriptomic_reads_on_target": basic_counter_metrics[
+                "multi_transcriptome_targeted_conf_mapped_reads_frac"
+            ],
+            "multi_frac_conf_transcriptomic_reads_off_target": basic_counter_metrics[
+                "multi_transcriptome_untargeted_conf_mapped_reads_frac"
+            ],
+        }
+    )
 
-        with MoleculeCounter.open(args.molecule_info, "r") as mc:
-            gex_library_indices = mc.get_library_indices_by_type()[GENE_EXPRESSION_LIBRARY_TYPE]
-            raw_reads_per_lib = mc.get_raw_read_pairs_per_library()
-            total_reads = np.sum([raw_reads_per_lib[idx] for idx in gex_library_indices])
-        # This can be a NaN so need to convert before multiplying below
-        multi_transcriptome_targeted_conf_mapped_reads_frac_float = float(
-            basic_counter_metrics["multi_transcriptome_targeted_conf_mapped_reads_frac"]
-        )
-        mean_targeted_reads_per_cell = robust_divide(
-            multi_transcriptome_targeted_conf_mapped_reads_frac_float * total_reads,
-            num_cells,
-        )
-        targeted_metrics.update(
-            {
-                f"{metric_prefix}median_umis_per_cell_on_target": median_on_target_umis_per_cell,
-                f"{metric_prefix}median_genes_per_cell_on_target": median_on_target_genes_per_cell,
-                f"{metric_prefix}total_targeted_reads_per_filtered_bc": mean_targeted_reads_per_cell,
-                # rewrite these metrics with usual suffix notation for easier use in WS
-                f"{metric_prefix}multi_frac_conf_transcriptomic_reads_on_target": basic_counter_metrics[
-                    "multi_transcriptome_targeted_conf_mapped_reads_frac"
-                ],
-                f"{metric_prefix}multi_frac_conf_transcriptomic_reads_off_target": basic_counter_metrics[
-                    "multi_transcriptome_untargeted_conf_mapped_reads_frac"
-                ],
-            }
-        )
+    # add targeted sequencing saturation
+    total_targeted_reads = feature_summary_df[feature_summary_df[TARGETING_COLNAME]][
+        "num_reads"
+    ].sum()
+    total_targeted_umis = feature_summary_df[feature_summary_df[TARGETING_COLNAME]][
+        "num_umis"
+    ].sum()
+    all_targeted_metrics["multi_cdna_pcr_dupe_reads_frac_on_target"] = robust_divide(
+        total_targeted_reads - total_targeted_umis, total_targeted_reads
+    )
 
-        # add targeted sequencing saturation
-        total_targeted_reads = feature_summary_df[feature_summary_df[TARGETING_COLNAME]][
-            "num_reads"
-        ].sum()
-        total_targeted_umis = feature_summary_df[feature_summary_df[TARGETING_COLNAME]][
-            "num_umis"
-        ].sum()
-        targeted_sequencing_saturation = robust_divide(
-            total_targeted_reads - total_targeted_umis, total_targeted_reads
-        )
-        targeted_metrics[f"{metric_prefix}multi_cdna_pcr_dupe_reads_frac_on_target"] = (
-            targeted_sequencing_saturation
-        )
+    # get RPU metrics
+    all_targeted_metrics.update(get_mean_per_gene_rpu_metrics(args.is_spatial, feature_summary_df))
+    disable_rpu_enrichments = np.isnan(all_targeted_metrics[TARGETED_RPU_METRIC_KEY]) or (
+        all_targeted_metrics[TARGETED_RPU_METRIC_KEY] < MIN_RPU_THRESHOLD
+    )
 
-        # get RPU metrics
-        targeted_metrics.update(
-            {
-                f"{metric_prefix}{k}": v
-                for k, v in get_mean_per_gene_rpu_metrics(
-                    args.is_spatial,
-                    feature_summary_df,
-                ).items()
-            }
-        )
-        disable_rpu_enrichments = np.isnan(
-            targeted_metrics[metric_prefix + TARGETED_RPU_METRIC_KEY]
-        ) or (targeted_metrics[metric_prefix + TARGETED_RPU_METRIC_KEY] < MIN_RPU_THRESHOLD)
+    # get per gene enrichments
+    feature_summary_df, enrichment_calc_metrics = get_enrichment_metrics(
+        args.is_spatial,
+        feature_summary_df,
+        disable_rpu_enrichments,
+        method=BOTH_TIED,
+    )
+    all_targeted_metrics.update(enrichment_calc_metrics)
 
-        # get per gene enrichments
-        feature_summary_df, enrichment_calc_metrics = get_enrichment_metrics(
-            args.is_spatial,
-            feature_summary_df,
-            disable_rpu_enrichments,
-            method=BOTH_TIED,
-        )
-        targeted_metrics.update(
-            {f"{metric_prefix}{k}": v for k, v in enrichment_calc_metrics.items()}
-        )
-
-        if genome is None:
-            # For the input unfiltered by genome, output all metrics + CSV
-            all_targeted_metrics.update(targeted_metrics)
-            feature_summary_df = feature_summary_df.drop(columns=["genome"])
-            feature_summary_df.to_csv(outs.per_feature_metrics_csv, index=False)
-        else:
-            # In BY-Flex, we only need these per genome metrics for the WS:
-            # - median_umis_per_cell_on_target
-            # - median_genes_per_cell_on_target
-            # - num_genes_detected_on_target
-            all_targeted_metrics.update(
-                {
-                    key: targeted_metrics[key]
-                    for key in (
-                        f"{metric_prefix}{k}"
-                        for k in [
-                            "median_umis_per_cell_on_target",
-                            "median_genes_per_cell_on_target",
-                            "num_genes_detected_on_target",
-                        ]
-                    )
-                }
-            )
+    feature_summary_df = feature_summary_df.drop(columns=["genome"])
+    feature_summary_df.to_csv(outs.per_feature_metrics_csv, index=False)
 
     with open(outs.summary, "w") as outf:
         tk_safe_json.dump_numpy(all_targeted_metrics, outf)

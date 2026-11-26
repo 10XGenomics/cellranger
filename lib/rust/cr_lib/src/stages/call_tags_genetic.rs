@@ -1,8 +1,8 @@
 //! Martian stage CALL_TAGS_GENETIC
 //! Assign cells to samples using genetic demultiplexing (Souporcell).
+
 use anyhow::Result;
-use cr_types::filtered_barcodes::FilteredBarcodesCsv;
-use cr_types::{GeneticDemuxParams, Mtx};
+use cr_types::{FilteredBarcodesCsv, GeneticDemuxParams, Mtx};
 use itertools::Itertools;
 use martian::{MartianRover, MartianStage, MartianVoid, Resource, StageDef};
 use martian_derive::{MartianStruct, make_mro};

@@ -38,7 +38,7 @@ SPATIAL_WHITELIST = [
 NUM_BARCODES_PER_MEM_GB = 500000
 
 
-def is_whitelist_spatial(whitelist_name: str):
+def is_whitelist_spatial(whitelist_name: str):  # noqa: ANN201
     """Is the barcode a spatial (visium) whitelist?
 
     Method returns True if the name is present on a predefined list
@@ -71,7 +71,7 @@ def load_barcode_tsv(filename: str | bytes, as_set=False) -> set[bytes] | list[b
         barcodes = [x.strip() for x in bc_file if b"#" not in x]
     barcode_set = set(barcodes)
     if len(barcodes) != len(barcode_set):
-        raise ValueError(f"Duplicates found in barcode whitelist: {filename}")
+        raise ValueError(f"Duplicates found in barcode whitelist: {filename}")  # noqa: TRY003
     return barcode_set if as_set else barcodes
 
 
@@ -129,12 +129,12 @@ def get_barcode_whitelist_paths(filenames: str) -> str:
     return ",".join([get_barcode_whitelist_path(p) for p in paths])
 
 
-class WhitelistNotFound(Exception):
+class WhitelistNotFound(Exception):  # noqa: N818
     """Raised when a named whitelist is not found."""
 
 
 @overload
-def load_barcode_whitelist(filename: None, as_set=False) -> None: ...
+def load_barcode_whitelist(filename: None, as_set=False) -> None: ...  # noqa: ANN001
 
 
 @overload
@@ -159,14 +159,14 @@ def load_barcode_whitelist(
     filename: str | None,
     as_set: bool = False,
     translation: bool = False,
-) -> None | set[bytes] | list[bytes]:
+) -> set[bytes] | list[bytes] | None:
     """Load barcodes from a barcode whitelist file."""
     path = get_barcode_whitelist_path(filename, translation)
 
     if path is None:
         return None
     if not os.path.isfile(path):
-        raise WhitelistNotFound(f"Unable to find barcode whitelist: {path}")
+        raise WhitelistNotFound(f"Unable to find barcode whitelist: {path}")  # noqa: TRY003
 
     return load_barcode_tsv(path, as_set)
 
@@ -175,7 +175,7 @@ def load_probe_barcode_map(
     name: str | None = None,
     *,
     path: str | None = None,
-    strand: str | None = None,
+    strand: str | None = None,  # noqa: ARG001 FIXME
 ) -> dict[str, str]:
     """Return a dict of barcode IDs to their translated sequences.
 
@@ -206,9 +206,13 @@ def load_probe_barcode_map(
     return barcode_id_to_seq
 
 
-def get_mem_gb_request_from_barcode_whitelist(
-    barcode_whitelist_fn: str | None, gem_groups=None, use_min=True, double=False
+def get_mem_gb_request_from_barcode_whitelist(  # noqa: ANN201
+    barcode_whitelist_fn: str | None,
+    gem_groups=None,  # noqa: ANN001
+    use_min=True,  # noqa: ANN001
+    double=False,  # noqa: ANN001
 ):
+    """Estimate the memory (GB) needed to hold barcode data for the given whitelist and gem groups."""
     barcode_whitelist = load_barcode_whitelist(barcode_whitelist_fn)
 
     if use_min:

@@ -1,5 +1,4 @@
 // Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 // Functions relating to the identification if iNKT and MAIT cells.
 
@@ -9,7 +8,7 @@
 
 use crate::core::defs::ExactClonotype;
 use string_utils::TextUtils;
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 use vector_utils::{bin_member, reverse_sort, unique_sort};
 
 pub(crate) fn species(refdata: &RefData) -> &'static str {

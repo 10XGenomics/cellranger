@@ -1,9 +1,6 @@
-#![deny(missing_docs)]
-
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail, ensure};
 use core::iter::IntoIterator;
-use cr_types::in_flight::{InFlightPool, Reservation};
-use cr_types::spill_vec::SpillVec;
+use cr_types::{InFlightPool, Reservation, SpillVec};
 use crossbeam_channel::unbounded;
 use crossbeam_utils::thread::{Scope, ScopedJoinHandle};
 use itertools::Itertools;
@@ -29,7 +26,7 @@ pub trait Proc {
 /// The maximum number of items to hold in memory before spilling to disk.
 pub const MAX_ITEMS_IN_MEM: usize = 1 << 19;
 
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity)]
 fn start_processors<'a, 'b, P, T, K>(
     processors: Vec<P>,
     scope: &'a Scope<'b>,
@@ -75,14 +72,8 @@ where
     // let the threads finish up & return the processors
     let mut results = Vec::with_capacity(handles.len());
     for h in handles {
-        // join() Returns Result<Result<P, E>, E>
-        match h.join() {
-            // return the inner processor value, bubbling up an Err
-            Ok(v) => results.push(v?),
-
-            // if a thread panicked, capture the stack trace
-            Err(e) => return Err(anyhow!(decipher_panic(e))),
-        }
+        // Capture the stack trace if a thread panicked.
+        results.push(h.join().map_err(|err| anyhow!(decipher_panic(err)))??);
     }
 
     Ok(results)
@@ -93,11 +84,16 @@ where
 /// processors of type `P`. Return the processor objects once all the groups have been processed.
 /// Processor objects should carry any output IO handles or metrics/results accumulators as
 /// state.
+///
+/// Groups with more than `spill_threshold` items keep only that many in memory and spill the
+/// remainder to disk. `spill_threshold` may not exceed [`MAX_ITEMS_IN_MEM`], which bounds the
+/// total number of items in flight across all workers.
 pub fn group_by_processor<I, F, P, T, K, S>(
     iterable: I,
     processors: Vec<P>,
     key: F,
     spill_folder: &Path,
+    spill_threshold: usize,
 ) -> Result<Vec<P>>
 where
     T: 'static + Send + Sync, // Type returned by the iterable, wrapped in a result.
@@ -111,8 +107,14 @@ where
     F: Fn(&T) -> K,
     I: IntoIterator<Item = Result<T>>,
 {
-    // Bound max number of items in flight to the max size of the spill vec.
+    // Bound the total number of items in flight. A group larger than `spill_threshold` keeps only
+    // `spill_threshold` items in memory and spills the rest to disk, so one group never holds
+    // more than that many in-flight items, which must therefore fit within the bound.
     let max_items_in_flight = MAX_ITEMS_IN_MEM;
+    ensure!(
+        spill_threshold <= max_items_in_flight,
+        "spill threshold {spill_threshold} exceeds the in-flight limit {max_items_in_flight}"
+    );
     // Create a scope where the processor threads will run
     // Note that scoped threads are a mechanism to guarantee to the compiler that spawned
     // threads will be joined before the scope ends, thereby allowing the threads to borrow
@@ -130,7 +132,7 @@ where
             })
         {
             let spill_file = S::new(spill_folder, key.to_string());
-            let mut spill_vec = SpillVec::new(MAX_ITEMS_IN_MEM, spill_file);
+            let mut spill_vec = SpillVec::new(spill_threshold, spill_file);
             for item in group_iter {
                 spill_vec.push(item?)?;
             }
@@ -153,7 +155,7 @@ where
 
     match r {
         Ok(v) => v,
-        Err(e) => Err(anyhow!(decipher_panic(e))),
+        Err(e) => bail!(decipher_panic(e)),
     }
 }
 
@@ -235,7 +237,7 @@ where
 
     match r {
         Ok(v) => v,
-        Err(e) => Err(anyhow!(decipher_panic(e))),
+        Err(e) => bail!(decipher_panic(e)),
     }
 }
 
@@ -252,7 +254,7 @@ fn decipher_panic(p: Box<dyn Any + 'static + Send>) -> String {
 #[cfg(test)]
 mod proc_tests {
     use super::*;
-    use cr_types::in_flight::TryIntoIterator;
+    use cr_types::TryIntoIterator;
     use martian_filetypes::bin_file::BincodeFile;
     use quickcheck::{Arbitrary, Gen};
     use serde::{Deserialize, Serialize};
@@ -315,7 +317,7 @@ mod proc_tests {
     where
         BincodeFile<Vec<T>>: LazyFileTypeIO<T>,
     {
-        #[allow(clippy::type_complexity)]
+        #[expect(clippy::type_complexity)]
         items: Vec<(K, Reservation<SpillVec<T, BincodeFile<Vec<T>>>>)>,
         phantom: PhantomData<K>,
     }
@@ -347,12 +349,16 @@ mod proc_tests {
 
     #[test]
     fn run_test_proc() -> Result<()> {
-        test_proc(12)?;
-        test_proc(1000)?;
-        test_proc(100_000)
+        test_proc(12, MAX_ITEMS_IN_MEM)?;
+        test_proc(1000, MAX_ITEMS_IN_MEM)?;
+        test_proc(100_000, MAX_ITEMS_IN_MEM)?;
+        // A tiny threshold forces nearly every group through the spill path.
+        test_proc(12, 3)?;
+        test_proc(1000, 7)?;
+        test_proc(100_000, 64)
     }
 
-    fn test_proc(n_items: usize) -> Result<()> {
+    fn test_proc(n_items: usize, spill_threshold: usize) -> Result<()> {
         let disk_chunk_size = 10;
         let producer_chunk_size = 2;
         let buffer_size = 20;
@@ -391,7 +397,13 @@ mod proc_tests {
         let iter = reader.iter_range(&Range::all())?;
         let tmp_dir = tempfile::tempdir()?;
         let processors = vec![ProcIntoVec::new(), ProcIntoVec::new(), ProcIntoVec::new()];
-        let r = group_by_processor(iter, processors, |item| item.d, tmp_dir.path())?;
+        let r = group_by_processor(
+            iter,
+            processors,
+            |item| item.d,
+            tmp_dir.path(),
+            spill_threshold,
+        )?;
 
         let mut all_items = Vec::new();
 
@@ -432,7 +444,7 @@ mod proc_tests {
         let processors = vec![ProcPanic, ProcPanic, ProcPanic, ProcPanic];
         let r = group_by_processor(iter, processors, |item| item);
         assert!(r.is_err());
-        println!("{:?}", r);
+        println!("{r:?}");
     }
     */
 
@@ -444,7 +456,7 @@ mod proc_tests {
         type Err = anyhow::Error;
 
         fn process(&mut self, _item: Self::Item) -> Result<()> {
-            Err(anyhow!("ProcErr errored"))
+            bail!("ProcErr errored")
         }
     }
 
@@ -454,7 +466,13 @@ mod proc_tests {
         let iter = (0..10000).map(Ok);
         let processors = vec![ProcErr, ProcErr, ProcErr, ProcErr];
         let tmp_dir = tempfile::tempdir().unwrap();
-        let r = group_by_processor(iter, processors, |item| *item, tmp_dir.path());
+        let r = group_by_processor(
+            iter,
+            processors,
+            |item| *item,
+            tmp_dir.path(),
+            MAX_ITEMS_IN_MEM,
+        );
         assert!(r.is_err());
         println!("{r:?}");
     }

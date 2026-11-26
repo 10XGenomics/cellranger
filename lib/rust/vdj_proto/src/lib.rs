@@ -2,6 +2,9 @@
 #![deny(missing_docs)]
 
 mod adapters;
-pub mod io;
+mod io;
 #[expect(missing_docs)]
-pub mod types;
+mod types;
+
+pub use self::io::{PROTOBUF_VERSION, VdjProtoReader, VdjProtoWriter};
+pub use self::types::{MetricsSummary, MultiplexingMethod, Receptor, VdjMetadata, VdjReferenceRaw};

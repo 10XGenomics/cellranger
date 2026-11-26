@@ -33,7 +33,7 @@ def build_cell_barcode_dataset(
     total = len(decoded)
     if total > max_barcodes:
         seed = int(hashlib.blake2b(sample_id.encode(), digest_size=8).hexdigest(), 16)
-        decoded = random.Random(seed).sample(decoded, max_barcodes)
+        decoded = random.Random(seed).sample(decoded, max_barcodes)  # noqa: S311
         decoded.sort()
         subsampled = True
     else:

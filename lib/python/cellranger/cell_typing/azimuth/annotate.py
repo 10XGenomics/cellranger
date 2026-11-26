@@ -110,6 +110,10 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
         The type of annotation pipeline to use.
     eval_batch_size : int, default=8192
         Batch size for inference.
+    onnx_session_options : onnxruntime.SessionOptions, optional
+        Session options passed to the underlying onnxruntime inference
+        and calibration sessions, e.g. to bound the number of threads
+        onnxruntime uses.
 
     Attributes:
     ----------
@@ -139,21 +143,26 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
     standard workflow is sufficient for your needs.
     """
 
-    def __init__(self, annotation_pipeline="supervised", eval_batch_size=8192):
+    def __init__(  # noqa: ANN204
+        self,
+        annotation_pipeline="supervised",  # noqa: ANN001
+        eval_batch_size=8192,  # noqa: ANN001
+        onnx_session_options=None,  # noqa: ANN001
+    ):
 
         if not isinstance(annotation_pipeline, str):
-            raise TypeError("annotation_pipeline must be a string")
+            raise TypeError("annotation_pipeline must be a string")  # noqa: TRY003
 
         if not isinstance(eval_batch_size, int):
-            raise TypeError("eval_batch_size must be an integer")
+            raise TypeError("eval_batch_size must be an integer")  # noqa: TRY003
 
         self._annotation_pipeline = annotation_pipeline
         self._eval_batch_size = eval_batch_size
 
-        super().__init__(annotation_pipeline)
+        super().__init__(annotation_pipeline, onnx_session_options=onnx_session_options)
 
         if not hasattr(self, "model_meta"):
-            raise RuntimeError("Failed to load model metadata")
+            raise RuntimeError("Failed to load model metadata")  # noqa: TRY003
 
         self.inference_model_name = self.model_meta["inference_model_name"]
         self.max_depth = self.model_meta["max_depth"]
@@ -162,7 +171,7 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
         self.calibration_method = self.model_meta["calibration"]
         self.azimuth_version = self.model_meta["version"]
 
-        self.X_query = None  # pylint: disable=invalid-name
+        self.X_query = None
         self.query_features = None
         self.cells_meta = None
         self.num_cells = None
@@ -176,7 +185,7 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
     def get_azimuth_version() -> str:
         return model_metadata.get("version", "unknown")
 
-    def query_feature_barcode_matrix_h5(self, matrix_path):
+    def query_feature_barcode_matrix_h5(self, matrix_path):  # noqa: ANN001, ANN201
         """Load query data from feature-barcode matrix H5."""
         cmatrix = cr_matrix.CountMatrix.load_h5_file(matrix_path)
         cmatrix = cmatrix.select_features_by_type(rna_library.GENE_EXPRESSION_LIBRARY_TYPE)
@@ -188,7 +197,11 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
         self.cells_meta = [x.decode() for x in cmatrix.bcs]
         self.num_cells = self.X_query.shape[0]
 
-    def process_query(self, normalization_override=False, norm_check_batch_size=100):
+    def process_query(  # noqa: ANN201
+        self,
+        normalization_override=False,  # noqa: ANN001
+        norm_check_batch_size=100,  # noqa: ANN001
+    ):
         """Process the query data to prepare it for inference.
 
         This method prepares the expression data for the inference model
@@ -222,10 +235,10 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
         feature panel.
         """
         if not isinstance(normalization_override, bool):
-            raise TypeError("normalization override must be a bool")
+            raise TypeError("normalization override must be a bool")  # noqa: TRY003
 
         if not isinstance(norm_check_batch_size, int):
-            raise TypeError("norm_check_batch_size must be an integer")
+            raise TypeError("norm_check_batch_size must be an integer")  # noqa: TRY003
 
         query_processing_class = InferenceInputData(
             self.X_query,
@@ -239,7 +252,7 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
             annotation_pipeline=self._annotation_pipeline
         )
 
-    def run_inference_model(self):
+    def run_inference_model(self):  # noqa: ANN201
         """Run the inference model on the processed query data.
 
         This method executes the neural network inference to generate
@@ -262,9 +275,9 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
         The raw outputs should typically be processed using the
         process_outputs() method before further use downstream.
         """
-        assert (
-            self._inference_input_matrix is not None
-        ), "Input matrix not initialized. Call process_query() first."
+        assert self._inference_input_matrix is not None, (
+            "Input matrix not initialized. Call process_query() first."
+        )
 
         inference_class = Inference(
             self._inference_input_matrix,
@@ -278,7 +291,7 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
 
         return self._inference_outputs_unprocessed
 
-    def calibrate_predictions(self):
+    def calibrate_predictions(self):  # noqa: ANN201
         """Apply calibration to softmax outputs using trained calibrators.
 
         This method calibrates the softmax probability outputs from each
@@ -369,7 +382,7 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
 
         return self._inference_outputs_unprocessed
 
-    def process_outputs(self, mode="minimal"):
+    def process_outputs(self, mode="minimal"):  # noqa: ANN001, ANN201
         """Process raw inference outputs into usable predictions.
 
         This method organizes the raw inference outputs into a structured
@@ -396,9 +409,10 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
         -----
         This method should be called after run_inference_model().
         """
-        assert mode in ["minimal", "detailed"], (
-            "mode for output processing should be either " "'minimal' or 'detailed'"
-        )
+        assert mode in [
+            "minimal",
+            "detailed",
+        ], "mode for output processing should be either 'minimal' or 'detailed'"
 
         labels_pred = self._inference_outputs_unprocessed["hierarchical_label_preds"]
         labels_prob = self._inference_outputs_unprocessed["probability_of_preds"]
@@ -429,7 +443,7 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
 
         return self.processed_outputs
 
-    def refine_labels(self, refine_level):
+    def refine_labels(self, refine_level):  # noqa: ANN001, ANN201
         """Refine hierarchical labels to a consistent level of granularity.
 
         This method applies post-processing rules to standardize
@@ -463,13 +477,12 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
             "fine",
         ], "refine_level should be 'broad', 'medium', or 'fine'."
 
-        assert (
-            self._inference_outputs_unprocessed is not None
-        ), "Labels can be refined only after inference model has been run."
+        assert self._inference_outputs_unprocessed is not None, (
+            "Labels can be refined only after inference model has been run."
+        )
 
         print(
-            "Interpreting label predictions for consistent granularity "
-            f"at {refine_level} level.\n"
+            f"Interpreting label predictions for consistent granularity at {refine_level} level.\n"
         )
 
         # All refine levels reuse the base outputs (combined labels + the
@@ -478,7 +491,6 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
             self.process_outputs()
 
         if refine_level in ["medium", "fine"]:
-
             softmax_probs = self._inference_outputs_unprocessed["softmax_vals_all"]
 
             refine_class = PostprocessingAzimuthLabels(
@@ -495,11 +507,11 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
         else:
             results = self.processed_outputs["level_zero_labels"]
 
-        (self._azimuth_refined_labels[f"azimuth_{refine_level}"]) = results
+        self._azimuth_refined_labels[f"azimuth_{refine_level}"] = results
 
         return results
 
-    def azimuth_refine(self):
+    def azimuth_refine(self):  # noqa: ANN201
         """Refine cell type annotations at multiple granularity levels.
 
         This method applies a hierarchical refinement of cell type labels,
@@ -517,7 +529,7 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
         _ = self.refine_labels(refine_level="medium")
         _ = self.refine_labels(refine_level="fine")
 
-    def write_results_to_csv(self, output_csv_path, fill_unannotated=False):
+    def write_results_to_csv(self, output_csv_path, fill_unannotated=False):  # noqa: ANN001, ANN201
         """Write inference results to a CSV.
 
         Args:
@@ -527,7 +539,7 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
                 to the parent label (Broad -> Medium -> Fine).
         """
         if self.processed_outputs is None:
-            raise RuntimeError(
+            raise RuntimeError(  # noqa: TRY003
                 "Processed outputs not found. Please call process_outputs() before writing results."
             )
 
@@ -573,7 +585,7 @@ class AzimuthNN(AutoloadInferenceTools):  # pylint: disable=too-many-instance-at
 
         # Combine all columns into a single structured matrix for writing
         if self.cells_meta is None:
-            raise ValueError(
+            raise ValueError(  # noqa: TRY003
                 "cells_meta (barcode_col) is None. Please ensure query_feature_barcode_matrix_h5() has been called and completed successfully."
             )
         barcode_col = np.array(self.cells_meta, dtype=object)

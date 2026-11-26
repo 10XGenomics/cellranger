@@ -1,7 +1,8 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2019 10X Genomics, Inc. All rights reserved.
 #
+
+"""Downsample raw and filtered matrices to equalize read depth per library type across aggregated samples."""
+
 from __future__ import annotations
 
 import array
@@ -58,7 +59,7 @@ stage NORMALIZE_DEPTH(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """NORMALIZE_DEPTH stage inputs."""
 
     gem_group_index: dict  # TODO: be more specific with the type here
@@ -68,7 +69,7 @@ class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
     targeted_depth_factor: float
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """NORMALIZE_DEPTH stage outputs."""
 
     raw_matrices_h5: list[mro_filetypes.h5]
@@ -100,16 +101,18 @@ TARGETED_READ_PAIRS_METRIC = "targeted_read_pairs"
 NUM_MOLECULE_INFO_ENTRIES_PER_CHUNK_RUST = 400000000
 
 
-def _get_non_zero_min_rpc_by_lt(library_info: list[dict[str, Any]], usable_rpc: np.ndarray):
+def _get_non_zero_min_rpc_by_lt(  # noqa: ANN202
+    library_info: list[dict[str, Any]], usable_rpc: np.ndarray
+):
     """Determine lowest non-zero depth for each library type."""
     lt_rpcs = {lib[rna_library.LIBRARY_TYPE]: array.array("d") for lib in library_info}
-    for lib, rpc in zip(library_info, usable_rpc):
+    for lib, rpc in zip(library_info, usable_rpc, strict=False):
         if rpc > 0:
             lt_rpcs[lib[rna_library.LIBRARY_TYPE]].append(rpc)
     return {lt: min(rpcs) if len(rpcs) else 0 for lt, rpcs in lt_rpcs.items()}
 
 
-def _adjust_frac_kept(
+def _adjust_frac_kept(  # noqa: ANN202
     targeted_depth_factor: float, library_info: list[dict[str, Any]], frac_reads_kept: np.ndarray
 ):
     """Try to multiply all targeted sample `frac_reads_kept` by `targeted_depth_factor` if possible.
@@ -136,12 +139,14 @@ def any_incorrect_usable_read_pairs(mc: MoleculeCounter) -> bool:
     return any(
         usable_read_pairs >= feature_read_pairs
         for feature_read_pairs, usable_read_pairs in zip(
-            mc.get_transcriptomic_read_pairs_per_library(), mc.get_usable_read_pairs_per_library()
+            mc.get_transcriptomic_read_pairs_per_library(),
+            mc.get_usable_read_pairs_per_library(),
+            strict=False,
         )
     )
 
 
-def split(args: StageInputs):
+def split(args: StageInputs):  # pylint: disable=too-many-locals  # noqa: ANN201
     # default to downsampling by mapped reads
     downsample = args.normalization_mode != cr_constants.NORM_MODE_NONE
     reads_per_library = None
@@ -156,7 +161,7 @@ def split(args: StageInputs):
         if is_targeted_aggr:
             try:
                 if any_incorrect_usable_read_pairs(mc):
-                    raise ValueError
+                    raise ValueError  # noqa: TRY301
                 # when the only GEX libraries present are targeted, can just fetch the on target usable reads
                 gex_indices = mc.get_library_indices_by_type().get(
                     rna_library.GENE_EXPRESSION_LIBRARY_TYPE, []
@@ -271,7 +276,7 @@ def split(args: StageInputs):
     return {"chunks": chunks, "join": {"__mem_gb": join_mem_gib, "__threads": 2}}
 
 
-def summarize_read_matrix(matrix, library_info, barcode_info, barcode_seqs):
+def summarize_read_matrix(matrix, library_info, barcode_info, barcode_seqs):  # noqa: ANN001, ANN201
     """Summarize matrix of read-pair counts."""
     lib_types = rna_library.sorted_library_types(library_info)
 
@@ -308,7 +313,11 @@ def summarize_read_matrix(matrix, library_info, barcode_info, barcode_seqs):
     return summary
 
 
-def _make_metrics_out(args, library_info: list[dict[str, Any]], mc: MoleculeCounter):
+def _make_metrics_out(  # noqa: ANN202
+    args,  # noqa: ANN001
+    library_info: list[dict[str, Any]],
+    mc: MoleculeCounter,
+):
     metrics_in = mc.get_all_metrics()
     metrics_out = copy.deepcopy(metrics_in)
 
@@ -369,7 +378,7 @@ def _get_new_read_pairs(
     )
 
 
-def _get_matrix(
+def _get_matrix(  # noqa: ANN202
     chunk: slice,
     mc: MoleculeCounter,
     new_read_pairs: np.ndarray,
@@ -413,7 +422,7 @@ def _get_matrix(
     return read_matrix, umi_matrix
 
 
-def _get_barcode_idxs(gem_groups, gem_group_barcode_ranges):
+def _get_barcode_idxs(gem_groups, gem_group_barcode_ranges):  # noqa: ANN001, ANN202
     # Get the range of possible barcode indices for each gem group.
     idx_ranges = np.array(
         [(gg, idx[0], idx[1]) for gg, idx in gem_group_barcode_ranges], dtype=np.int64
@@ -429,7 +438,7 @@ def _get_barcode_idxs(gem_groups, gem_group_barcode_ranges):
     return gg_barcode_idx[:, 0], gg_barcode_idx[:, 1]
 
 
-def _update_metrics(
+def _update_metrics(  # pylint: disable=too-many-locals  # noqa: ANN202
     args: ChunkInputs,
     frac_reads_kept: np.ndarray,
     mc: MoleculeCounter,
@@ -486,6 +495,7 @@ def _update_metrics(
         gem_groups,
         gg_barcode_idx_start[1:],
         gg_barcode_idx_start[1:] + gg_barcode_idx_len[1:],
+        strict=False,
     ):
         chnksize = idx_end - idx_start
         if chnksize > 0:
@@ -523,7 +533,7 @@ def _update_metrics(
     return raw_umi_matrix, barcode_seqs, read_summary
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
     np.random.seed(0)
 
     LogPerf.mem()
@@ -577,13 +587,13 @@ def main(args: ChunkInputs, outs: ChunkOutputs):
     outs.filtered_matrices_mex = None  # FIXME: These outs do not exist
 
 
-def join(
+def join(  # noqa: ANN201, PLR0915, pylint: disable=too-many-locals
     args: StageInputs,
     outs: StageOutputs,
     chunk_defs: list[ChunkInputs],
     chunk_outs: list[ChunkOutputs],
 ):
-    IS_SPATIAL = MoleculeCounter.open(args.molecules, "r").is_spatial_data()
+    IS_SPATIAL = MoleculeCounter.open(args.molecules, "r").is_spatial_data()  # noqa: N806
 
     # Pass through the matrix chunks and nnz counts
     outs.raw_matrices_h5 = [o.raw_matrix_h5 for o in chunk_outs]
@@ -615,7 +625,7 @@ def join(
         else:
             genomes, genome_indices = [rna_library.MULTI_REFS_PREFIX], [None]
 
-        for genome, genome_idx in zip(genomes, genome_indices):
+        for genome, genome_idx in zip(genomes, genome_indices, strict=False):
             prefix = f"{rna_library.get_library_type_metric_prefix(lib_type)}{genome}"
             filtered_bcs = MoleculeCounter.get_filtered_barcodes(
                 barcode_info,
@@ -686,7 +696,7 @@ def join(
             )
 
             frac_reads_kept = summary["frac_reads_kept"][lib_idx]
-            if not frac_reads_kept is None:
+            if frac_reads_kept is not None:
                 min_frac_reads_kept[lib_type_idx] = min(
                     min_frac_reads_kept[lib_type_idx], frac_reads_kept
                 )
@@ -724,7 +734,7 @@ def join(
                 }
             )
 
-            if TARGETED_READ_PAIRS_METRIC in lib_metrics.keys():
+            if TARGETED_READ_PAIRS_METRIC in lib_metrics:
                 targeted_read_pairs = lib_metrics[TARGETED_READ_PAIRS_METRIC]
                 pre_norm_targeted_rpc = tk_stats.robust_divide(targeted_read_pairs, n_cells)
                 summary.update(

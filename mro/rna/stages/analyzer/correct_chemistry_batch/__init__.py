@@ -1,7 +1,8 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2018 10x Genomics, Inc. All rights reserved.
 #
+
+"""Align PCA-reduced batches using mutual nearest neighbors to correct for chemistry batch effects."""
+
 import pickle
 import sys
 from collections import defaultdict
@@ -17,41 +18,42 @@ import cellranger.utils as cr_util
 
 __MRO__ = """
 stage CORRECT_CHEMISTRY_BATCH(
-    in  pickle     dimred_matrix,
-    in  pickle     matrix_barcode_feature_info,
-    in  map[]      library_info,
-    in  string     library_type,
-    in  int        cbc_knn,
-    in  float      cbc_alpha,
-    in  float      cbc_sigma,
-    in  bool       cbc_realign_panorama,
-    out float      batch_score_before_correction,
-    out float      batch_score_after_correction,
-    out h5         aligned_pca_h5,
-    out path       aligned_pca_csv,
-    out PcaOutputs aligned_pca,
-    out map[]      aligned_pca_map,
-    src py         "stages/analyzer/correct_chemistry_batch",
+    in  pickle          dimred_matrix,
+    in  pickle          matrix_barcode_feature_info,
+    in  map[]           library_info,
+    in  string          library_type,
+    in  int             cbc_knn,
+    in  float           cbc_alpha,
+    in  float           cbc_sigma,
+    in  bool            cbc_realign_panorama,
+    out float           batch_score_before_correction,
+    out float           batch_score_after_correction,
+    out h5              aligned_pca_h5,
+    out path            aligned_pca_csv,
+    out map<PcaOutputs> aligned_pca_map,
+    src py              "stages/analyzer/correct_chemistry_batch",
 ) split (
-    in  int        batch_id,
-    in  map        batch_to_bc_indices,
-    in  pickle     ordered_dimred_matrix,
-    in  pickle     idx_to_batch_id,
-    in  bool       need_reorder_barcode,
-    in  pickle     barcode_reorder_index,
-    out binary     batch_nearest_neighbor,
+    in  int             batch_id,
+    in  map             batch_to_bc_indices,
+    in  pickle          ordered_dimred_matrix,
+    in  pickle          idx_to_batch_id,
+    in  bool            need_reorder_barcode,
+    in  pickle          barcode_reorder_index,
+    out binary          batch_nearest_neighbor,
+) using (
+    volatile = strict,
 )
 """
 
 NUM_ENTRIES_PER_MEM_GB = 2000000
-JOIN_MEM_GB = 64
+JOIN_MEM_GB = 42
 
 
-def option(arg, default):
+def option(arg, default):  # noqa: ANN001, ANN201
     return arg if arg is not None else default
 
 
-def split(args):
+def split(args):  # pylint: disable=too-many-locals  # noqa: ANN001, ANN201
     # As of 8/2/2020 the library_info looks like:
     # [
     #     {
@@ -86,13 +88,13 @@ def split(args):
 
     # load the barcodes
     with open(args.matrix_barcode_feature_info, "rb") as fp:
-        bc_feature_info = pickle.load(fp)
+        bc_feature_info = pickle.load(fp)  # noqa: S301
     bcs = bc_feature_info.get("barcodes")
 
     batch_ids = np.array(cr_util.bcs_suffices_to_names(bcs, gg_id_to_batch_id))
 
     with open(args.dimred_matrix, "rb") as fp:
-        dimred_matrix = pickle.load(fp)
+        dimred_matrix = pickle.load(fp)  # noqa: S301
 
     # re-order matrix such that barcodes from same batch are grouped together
     new_bc_indices = None
@@ -147,29 +149,28 @@ def split(args):
     # presuming all in one batch, dimred_matrix, cur_matrix, ref_matrix
     main_mem_gb = max(int(3.0 * matrix_mem_gb + nn_mem_gb + 1.0), h5_constants.MIN_MEM_GB)
 
-    chunks = []
-    for batch_id in range(len(batch_to_bc_indices)):
-        chunks.append(
-            {
-                "__mem_gb": main_mem_gb,
-                "batch_id": batch_id,
-                "batch_to_bc_indices": batch_to_bc_indices,
-                "ordered_dimred_matrix": ordered_dimred_matrix_file,
-                "idx_to_batch_id": idx_to_batch_id_file,
-                "need_reorder_barcode": need_reorder_barcode,
-                "barcode_reorder_index": barcode_reorder_index_file,
-            }
-        )
+    chunks = [
+        {
+            "__mem_gb": main_mem_gb,
+            "batch_id": batch_id,
+            "batch_to_bc_indices": batch_to_bc_indices,
+            "ordered_dimred_matrix": ordered_dimred_matrix_file,
+            "idx_to_batch_id": idx_to_batch_id_file,
+            "need_reorder_barcode": need_reorder_barcode,
+            "barcode_reorder_index": barcode_reorder_index_file,
+        }
+        for batch_id in range(len(batch_to_bc_indices))
+    ]
 
     return {"chunks": chunks, "join": {"__mem_gb": JOIN_MEM_GB}}
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     dimred_matrix_file = (
         args.dimred_matrix if args.ordered_dimred_matrix is None else args.ordered_dimred_matrix
     )
     with open(dimred_matrix_file, "rb") as fp:
-        dimred_matrix = pickle.load(fp)
+        dimred_matrix = pickle.load(fp)  # noqa: S301
 
     cbc_knn = option(args.cbc_knn, analysis_constants.CBC_KNN)
 
@@ -198,7 +199,7 @@ def main(args, outs):
         from_idx = nn_idx_left if from_idx is None else np.concatenate([from_idx, nn_idx_left])
         to_idx = nn_idx_right if to_idx is None else np.concatenate([to_idx, nn_idx_right])
 
-        for i, j in zip(from_idx, to_idx):
+        for i, j in zip(from_idx, to_idx, strict=False):
             batch_nearest_neighbor[(args.batch_id, batch_id)].add((i, j))
 
     outs.batch_nearest_neighbor = martian.make_path("batch_nearest_neighbor.binary")
@@ -206,9 +207,14 @@ def main(args, outs):
         cr_batch_correction.serialize_batch_nearest_neighbor(fp, batch_nearest_neighbor)
 
 
-def join(args, outs, chunk_defs, chunk_outs):
+def join(  # noqa: ANN201, PLR0915, pylint: disable=too-many-locals
+    args,  # noqa: ANN001
+    outs,  # noqa: ANN001
+    chunk_defs,  # noqa: ANN001
+    chunk_outs,  # noqa: ANN001
+):
     # TODO: clean this up
-    # pylint: disable=too-many-locals
+
     chunk_def = chunk_defs[0]
     batch_to_bc_indices = {int(k): v for (k, v) in chunk_def.batch_to_bc_indices.items()}
 
@@ -218,10 +224,10 @@ def join(args, outs, chunk_defs, chunk_outs):
         else chunk_def.ordered_dimred_matrix
     )
     with open(dimred_matrix_file, "rb") as fp:
-        dimred_matrix = pickle.load(fp)
+        dimred_matrix = pickle.load(fp)  # noqa: S301
 
     with open(chunk_def.idx_to_batch_id, "rb") as fp:
-        idx_to_batch_id = pickle.load(fp)
+        idx_to_batch_id = pickle.load(fp)  # noqa: S301
 
     # batch score before correction
     outs.batch_score_before_correction = cr_batch_correction.batch_effect_score(
@@ -232,15 +238,14 @@ def join(args, outs, chunk_defs, chunk_outs):
     for chunk_out in chunk_outs:
         with open(chunk_out.batch_nearest_neighbor, "rb") as fp:
             batch_nearest_neighbor = cr_batch_correction.deserialize_batch_nearest_neighbor(fp)
-        for k, v in batch_nearest_neighbor.items():
-            nn_pairs[k] = v
+        nn_pairs.update(batch_nearest_neighbor)
 
     mutual_nn = {}  # mnn between batches
     overlap_percentage = {}  # percentage of matching cells (max of batch i and batch j)
 
-    for i in range(len(batch_to_bc_indices)):
-        batch_i_size = batch_to_bc_indices[i][1] - batch_to_bc_indices[i][0]
-        for j in range(len(batch_to_bc_indices)):
+    for i, (_, (i_start, i_end)) in enumerate(batch_to_bc_indices.items()):
+        batch_i_size = i_end - i_start
+        for j, (_, (j_start, j_end)) in enumerate(batch_to_bc_indices.items()):
             if i >= j:
                 continue
 
@@ -251,7 +256,7 @@ def join(args, outs, chunk_defs, chunk_outs):
             nn_ji = {(y, x) for x, y in nn_pairs[(j, i)]}
             mutual_nn[(i, j)] = nn_ij & nn_ji
 
-            batch_j_size = batch_to_bc_indices[j][1] - batch_to_bc_indices[j][0]
+            batch_j_size = j_end - j_start
             overlap_percentage[(i, j)] = max(
                 float(len({idx for idx, _ in mutual_nn[(i, j)]})) / batch_i_size,
                 float(len({idx for _, idx in mutual_nn[(i, j)]})) / batch_j_size,
@@ -315,7 +320,7 @@ def join(args, outs, chunk_defs, chunk_outs):
 
         # merge panorama j (current) to panorama i (reference)
         # ordered batch id <-> ordered index range
-        batches_in_panorama_j = sorted(list(panoramas[panorama_idx_j]))
+        batches_in_panorama_j = sorted(panoramas[panorama_idx_j])
         cur_submatrix_idx = np.concatenate(
             [
                 np.arange(batch_to_bc_indices[b][0], batch_to_bc_indices[b][1])
@@ -343,9 +348,9 @@ def join(args, outs, chunk_defs, chunk_outs):
         base = 0
         for b in batches_in_panorama_j:
             batch_size = batch_to_bc_indices[b][1] - batch_to_bc_indices[b][0]
-            aligned_dimred_matrix[
-                batch_to_bc_indices[b][0] : batch_to_bc_indices[b][1], :
-            ] += corr_vector[base : (base + batch_size), :]
+            aligned_dimred_matrix[batch_to_bc_indices[b][0] : batch_to_bc_indices[b][1], :] += (
+                corr_vector[base : (base + batch_size), :]
+            )
             base += batch_size
 
         # merge panoramas and delete panorama j
@@ -360,7 +365,7 @@ def join(args, outs, chunk_defs, chunk_outs):
 
     if chunk_def.need_reorder_barcode:
         with open(chunk_def.barcode_reorder_index, "rb") as fp:
-            barcode_reorder_index = pickle.load(fp)
+            barcode_reorder_index = pickle.load(fp)  # noqa: S301
         aligned_dimred_matrix = aligned_dimred_matrix[barcode_reorder_index]
 
     # TODO: currently save the aligned matrix (dimred) into pca h5 format, for downstream analysis
@@ -372,7 +377,7 @@ def join(args, outs, chunk_defs, chunk_outs):
 
     # load the barcodes and feature info
     with open(args.matrix_barcode_feature_info, "rb") as fp:
-        bc_feature_info = pickle.load(fp)
+        bc_feature_info = pickle.load(fp)  # noqa: S301
     bcs = bc_feature_info.get("barcodes")
 
     cr_pca.save_pca2_csv(pca_map, bcs, outs.aligned_pca_csv, library_type=args.library_type)

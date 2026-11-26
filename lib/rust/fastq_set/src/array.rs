@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Borrow;
@@ -44,9 +42,9 @@ where
         let len = self.length as usize;
         assert!(
             src.len() <= (N - len),
-            "Input slice has length {} which exceeds the remaining capacity of {} bytes in the ByteArray",
+            "Input slice of {} bytes exceeds the remaining capacity of {} bytes in the ByteArray<{N}>",
             src.len(),
-            N - len
+            N - len,
         );
         self.bytes[len..len + src.len()].copy_from_slice(src);
         self.length += src.len() as u8;

@@ -1,21 +1,20 @@
 //! Detection of probe barcode pairing between gene expression and feature barcoding.
-#![deny(missing_docs)]
+
 use crate::barcode_overlap::{
-    FRPGemBarcodeOverlapRow, GelBeadBarcodesPerProbeBarcode, ProbeBarcodeGelBeadGrouper,
-    calculate_frp_gem_barcode_overlap,
+    FRPGemBarcodeOverlapRow, GelBeadBarcodesPerProbeBarcode, calculate_frp_gem_barcode_overlap,
+    count_gel_bead_barcodes_per_probe_barcode,
 };
 use crate::detect_chemistry::chemistry_filter::UnitsPerLibrary;
 use anyhow::Result;
-use barcode::whitelist::{
-    BarcodeId, RTLMultiplexingBarcodeType, categorize_rtl_multiplexing_barcode_id,
+use barcode::{
+    BarcodeConstruct, BarcodeId, BcSegSeq, BcSeq, RTLMultiplexingBarcodeType, WhitelistSource,
+    categorize_rtl_multiplexing_barcode_id,
 };
-use barcode::{BarcodeConstruct, BcSegSeq, WhitelistSource};
-use cr_types::LibraryType;
-use cr_types::chemistry::ChemistryDefs;
-use fastq_set::read_pair::ReadPart;
+use cr_types::{ChemistryDefs, LibraryType};
+use fastq_set::ReadPart;
 use itertools::Itertools;
 use metric::TxHashMap;
-use multi::config::MultiConfigCsv;
+use multi::MultiConfigCsv;
 use std::collections::{HashMap, HashSet};
 
 /// Return true if we should detect probe barcode pairings.
@@ -75,13 +74,15 @@ pub fn detect_probe_barcode_pairing(
                     })
                 })
                 .map(|barcode_components| match barcode_components {
-                    BarcodeConstruct::GelBeadAndProbe(x) => x,
+                    BarcodeConstruct::GelBeadAndProbe(x) => {
+                        (x.map(|seq| BcSeq::from_bytes(seq.as_bytes())), 1)
+                    }
                     _ => unreachable!("unexpected {barcode_components:?}"),
                 })
         })
     });
     let mut gel_bead_barcodes_per_probe_barcode =
-        ProbeBarcodeGelBeadGrouper::group_all(barcodes_iter, &probe_barcode_seq_to_id);
+        count_gel_bead_barcodes_per_probe_barcode(barcodes_iter, &probe_barcode_seq_to_id);
     filter_gel_bead_barcodes_per_probe_barcode(&mut gel_bead_barcodes_per_probe_barcode);
 
     let overlaps = calculate_frp_gem_barcode_overlap(&gel_bead_barcodes_per_probe_barcode);
@@ -95,13 +96,14 @@ pub fn detect_probe_barcode_pairing(
 
 fn flatten_probe_barcode_seq_to_id(
     whitelist_sources: &HashMap<&LibraryType, BarcodeConstruct<WhitelistSource>>,
-) -> Result<TxHashMap<BcSegSeq, BarcodeId>> {
+) -> Result<TxHashMap<BcSeq, BarcodeId>> {
     let mut seq_to_id: TxHashMap<_, _> = HashMap::default();
     for whitelist_source in whitelist_sources
         .values()
         .map(|whitelist_source| whitelist_source.as_ref().probe())
     {
         for (seq, id) in whitelist_source.as_raw_seq_to_id()? {
+            let seq = BcSeq::from_bytes(seq.as_bytes());
             let id_mapping = seq_to_id.entry(seq).or_insert(id);
             assert!(
                 id == *id_mapping,
@@ -115,10 +117,7 @@ fn flatten_probe_barcode_seq_to_id(
 
 /// Filter the mapping from probe barcode to gel bead barcodes.
 /// Ignore all probe barcodes seen in only a tiny fraction of GEMs.
-fn filter_gel_bead_barcodes_per_probe_barcode<T>(mapping: &mut GelBeadBarcodesPerProbeBarcode<T>)
-where
-    T: Eq + std::hash::Hash + Copy,
-{
+fn filter_gel_bead_barcodes_per_probe_barcode(mapping: &mut GelBeadBarcodesPerProbeBarcode) {
     let total_gel_beads = mapping
         .values()
         .flatten()
@@ -183,7 +182,7 @@ fn calculate_matching(
 #[cfg(test)]
 mod test {
     use super::calculate_matching;
-    use barcode::whitelist::BarcodeId;
+    use barcode::BarcodeId;
 
     #[test]
     fn test_calculate_matching() {

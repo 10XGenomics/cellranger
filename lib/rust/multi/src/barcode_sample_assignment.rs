@@ -1,4 +1,3 @@
-#![expect(missing_docs)]
 use crate::config::csv::CsvParser;
 use crate::config::parse::{Parse, ParseCtx};
 use crate::config::scsv::{Section, Span, XtraData, plain_csv};
@@ -16,6 +15,7 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::str::FromStr;
 use std::string::ToString;
+use universal_io::UniversalPath;
 
 /// A Barcode with sequence and gem group
 #[derive(Debug)]
@@ -27,16 +27,13 @@ impl FromStr for Barcode {
     fn from_str(s: &str) -> Result<Self> {
         let mut parts = s.split('-');
         let barcode = parts.next().unwrap().to_string();
-        if !barcode.trim_matches(&['A', 'C', 'G', 'T'][..]).is_empty() {
-            bail!("invalid barcode: {s}");
-        }
+        ensure!(
+            barcode.trim_matches(&['A', 'C', 'G', 'T'][..]).is_empty(),
+            "invalid barcode: {s}"
+        );
         let gem_group = parts.next().unwrap_or("1").parse::<u16>()?;
-        if gem_group != 1 {
-            bail!("invalid gem group {gem_group}, must be 1");
-        }
-        if parts.next().is_some() {
-            bail!("invalid barcode: {s}");
-        }
+        ensure!(gem_group == 1, "invalid gem group {gem_group}, must be 1");
+        ensure!(parts.next().is_none(), "invalid barcode: {s}");
         Ok(Barcode((barcode, gem_group)))
     }
 }
@@ -82,6 +79,7 @@ struct SampleAssignmentRow {
     assignment: SampleAssignment,
 }
 
+/// Sample assignment CSV parser.
 #[derive(Debug)]
 pub struct SampleAssignmentCsv {
     rows: Vec<SampleAssignmentRow>,
@@ -90,24 +88,22 @@ pub struct SampleAssignmentCsv {
 }
 
 impl SampleAssignmentCsv {
-    pub fn from_file(path: &Path, cfg: &MultiConfigCsv) -> Result<Self> {
-        let buf = std::fs::read_to_string(path)?;
+    /// Parse a sample assignment CSV from a file.
+    pub fn from_file(path: &UniversalPath, cfg: &MultiConfigCsv) -> Result<Self> {
+        let buf = path.read_to_string()?;
         let s = if buf.starts_with('\u{feff}') {
             &buf.as_str()[3..]
         } else {
             buf.as_str()
         };
-        let input = Span::new_extra(s, path.into());
-        let name = format!("{}", path.display());
+        let input = Span::new_extra(s, path.to_string().into());
+        let name = path.to_string();
 
-        Self::from_span(input, name, cfg).with_context(|| {
-            anyhow!(
-                "Error parsing barcode sample assignment file '{}'",
-                path.display()
-            )
-        })
+        Self::from_span(input, name, cfg)
+            .with_context(|| anyhow!("Error parsing barcode sample assignment file '{path}'"))
     }
 
+    /// Parse a sample assignment CSV from a span.
     pub fn from_span<'a, X: Into<LocatedSpan<&'a str, XtraData>>>(
         span: X,
         name: String,
@@ -128,6 +124,7 @@ impl SampleAssignmentCsv {
         SampleAssignmentCsv::try_from((&sec, cfg))
     }
 
+    /// Write sample barcodes to a JSON file.
     pub fn to_sample_barcodes_json(&self, path: &Path) -> Result<()> {
         use SampleAssignment::{Sample, SampleTag};
         let sample_barcodes = self.samples.iter().fold(
@@ -154,6 +151,7 @@ impl SampleAssignmentCsv {
         Ok(())
     }
 
+    /// Write cell barcodes to a JSON file.
     pub fn to_cell_barcodes_json(&self, path: &Path) -> Result<()> {
         let barcodes: Vec<_> = self
             .rows
@@ -165,6 +163,7 @@ impl SampleAssignmentCsv {
         Ok(())
     }
 
+    /// Write non-singlet barcodes to a JSON file.
     pub fn to_non_singlet_barcodes_json(&self, path: &Path) -> Result<()> {
         let assignments = {
             let mut asgmts = TxHashMap::<String, Vec<String>>::default();
@@ -185,6 +184,8 @@ impl SampleAssignmentCsv {
         serde_json::to_writer_pretty(&mut writer, &assignments)?;
         Ok(())
     }
+
+    /// Write cells per tag to a JSON file.
     pub fn to_cells_per_tag_json(&self, path: &Path) -> Result<bool> {
         use SampleAssignment::{Multiplet, Sample, SampleTag};
         let cells_per_tag = self.cmo_sample_map.iter().fold(
@@ -287,7 +288,7 @@ impl<'a> TryFrom<(&Section<'a, String>, &MultiConfigCsv)> for SampleAssignmentCs
                 |_| Ok(None),
                 |si| {
                     si.parse::<Ident>(ctx.with_col(SAMPLE_ID))
-                        .map(|x| Some(String::from(x)))
+                        .map(|x| Some(x.into_string()))
                 },
             )?;
 
@@ -295,7 +296,7 @@ impl<'a> TryFrom<(&Section<'a, String>, &MultiConfigCsv)> for SampleAssignmentCs
                 |_| Ok(None),
                 |si| {
                     si.parse::<Ident>(ctx.with_col(ASSIGNMENT))
-                        .map(|x| Some(String::from(x)))
+                        .map(|x| Some(x.into_string()))
                 },
             )?;
 
@@ -352,9 +353,10 @@ impl<'a> TryFrom<(&Section<'a, String>, &MultiConfigCsv)> for SampleAssignmentCs
             .map(|r| r.barcode.to_string())
             .duplicates()
             .collect();
-        if !duplicated_barcodes.is_empty() {
-            bail!("Barcodes with multiple assignments found: {duplicated_barcodes:?}");
-        }
+        ensure!(
+            duplicated_barcodes.is_empty(),
+            "Barcodes with multiple assignments found: {duplicated_barcodes:?}"
+        );
 
         Ok(SampleAssignmentCsv {
             rows,
@@ -389,6 +391,20 @@ jurkat,CMO302,jurkat
 ";
 
     #[test]
+    fn reads_a_sample_assignment_csv_from_a_url() -> Result<()> {
+        let xtra = XtraData::new("tests::reads_a_sample_assignment_csv_from_a_url");
+        let cfg = MultiConfigCsv::from_reader(BASE_CONFIG.as_bytes(), xtra)?;
+        let csv = tempfile::NamedTempFile::new()?;
+        std::fs::write(
+            csv.path(),
+            "Barcode,Sample_ID\nAAAGGTAGTGTTAGCT-1,jurkat\nAAGATAGCAGAGATGC-1,raji\n",
+        )?;
+        let url = format!("file://{}", csv.path().display());
+        SampleAssignmentCsv::from_file(&url.into(), &cfg)?;
+        Ok(())
+    }
+
+    #[test]
     fn incorrect_sample_id() -> Result<()> {
         let xtra = XtraData::new("tests::incorrect_sample_id");
         let exp = MultiConfigCsv::from_reader(BASE_CONFIG.as_bytes(), xtra)?;
@@ -404,7 +420,7 @@ AAGATAGCAGAGATGC-1,raji raji
         assert!(exp.is_err());
         let err_msg = exp.unwrap_err().to_string();
         assert!(err_msg.contains("tests::incorrect_sample_id row 4 has invalid sample_id 'raji raji' at line: 4, col: 20: invalid character(s): ' '"),
-        "{}", err_msg);
+        "{err_msg}");
 
         Ok(())
     }
@@ -426,8 +442,7 @@ AAGATAGCAGAGATGC-1,raji
         let err_msg = exp.unwrap_err().to_string();
         assert!(
             err_msg.contains(r#"Barcodes with multiple assignments found: ["AAAGGTAGTGTTAGCT-1"]"#),
-            "{}",
-            err_msg
+            "{err_msg}"
         );
 
         Ok(())
@@ -449,8 +464,7 @@ AAGATAGCAGAGATGC-2,raji
         let err_msg = exp.unwrap_err().to_string();
         assert!(
             err_msg.contains(r"invalid gem group 2, must be 1"),
-            "{}",
-            err_msg
+            "{err_msg}"
         );
 
         Ok(())

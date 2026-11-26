@@ -13,6 +13,7 @@
 //!
 //! The above copyright notice and this permission notice shall be included in all
 //! copies or substantial portions of the Software.
+
 use crate::{ProbMatrix, SouporcellChunkResult};
 use anyhow::Result;
 use itertools::izip;
@@ -20,7 +21,6 @@ use metric::{TxHashMap, TxHashSet};
 use rand::rngs::SmallRng;
 use rand::RngExt;
 use rust_htslib::bcf::{Read, Reader as VCFReader};
-use std::f32;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 
@@ -469,7 +469,7 @@ impl Default for Params {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub(super) enum ClusterInit {
     RandomUniform,
     RandomAssignment,

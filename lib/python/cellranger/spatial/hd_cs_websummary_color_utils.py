@@ -320,7 +320,7 @@ def _color_map_rgb(norm_value: float) -> list[int]:
     return [int(r * 255), int(g * 255), int(b * 255)]
 
 
-def calculate_cluster_position_in_colormap(cluster_num, num_clusters) -> int:
+def calculate_cluster_position_in_colormap(cluster_num, num_clusters) -> int:  # noqa: ANN001
     """Sample odd clusters from the left side of the color map and even clusters from the right side.
 
     Arguments:

@@ -1,9 +1,7 @@
-#![deny(missing_docs)]
-
 use crate::align_metrics::{AlignAndCountVisitor, BarcodeMetrics, LibFeatThenBarcodeOrder};
 use crate::aligner::BarcodeSummary;
 use anyhow::Result;
-use cr_types::types::LibraryType;
+use cr_types::LibraryType;
 use itertools::Itertools;
 use martian_filetypes::LazyWrite;
 use metric::TxHashMap;
@@ -15,8 +13,7 @@ use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::fs::File;
 use std::io::BufWriter;
 use transcriptome::Gene;
-use tx_annotation::read::ReadAnnotations;
-use tx_annotation::visitor::AnnotatedReadVisitor;
+use tx_annotation::{AnnotatedReadVisitor, ReadAnnotations};
 
 pub(super) struct StageVisitor<W>
 where

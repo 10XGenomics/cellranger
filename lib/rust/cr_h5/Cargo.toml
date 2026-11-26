@@ -11,6 +11,9 @@ path = '../cr_types'
 [dependencies.fastq_set]
 path = '../fastq_set'
 
+[dependencies.flate2]
+workspace = true
+
 [dependencies.hdf5]
 workspace = true
 
@@ -53,7 +56,6 @@ path = '../umi'
 [features]
 default = []
 rayon = []
-slow_tests = []
 
 [lib]
 test = false

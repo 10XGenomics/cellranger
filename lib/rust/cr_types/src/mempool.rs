@@ -4,7 +4,7 @@
 //!
 //! The pool will never allocate more than the specified number of members,
 //! and requesting a member from the pool will block until one is available.
-#![expect(missing_docs)]
+#![expect(dead_code)]
 
 use std::ops::{Deref, DerefMut};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};

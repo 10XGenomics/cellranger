@@ -1,7 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2016 10X Genomics, Inc. All rights reserved.
 #
+
+"""Preflight checks for MAKE_FASTQS run on a local (non-cluster) machine."""
 
 from __future__ import annotations
 
@@ -17,29 +17,29 @@ import tenkit.samplesheet as tk_sheet
 
 __MRO__ = """
 stage MAKE_FASTQS_PREFLIGHT_LOCAL(
-    in path     run_path,
-    in bool     check_executables,
-    in int[]    lanes,
-    in map[]    specs,
-    in string   bcl2fastq2_args,
-    in string   bc_read_type,
-    in int      bc_start_index,
-    in int      bc_length,
-    in string   si_read_type,
-    in string   umi_read_type,
-    in int      umi_start_index,
-    in int      umi_length,
-    in string   project_name,
-    in string   bases_mask,
-    in string   all_mkfastq_args,
-    src py      "stages/make_fastqs/make_fastqs_preflight_local",
+    in  path   run_path,
+    in  bool   check_executables,
+    in  int[]  lanes,
+    in  map[]  specs,
+    in  string bcl2fastq2_args,
+    in  string bc_read_type,
+    in  int    bc_start_index,
+    in  int    bc_length,
+    in  string si_read_type,
+    in  string umi_read_type,
+    in  int    umi_start_index,
+    in  int    umi_length,
+    in  string bases_mask,
+    in  string all_mkfastq_args,
+    src py     "stages/make_fastqs/make_fastqs_preflight_local",
 )
 """
 
 
-def check_spec(spec):
+def check_spec(spec):  # noqa: ANN001, ANN201
+    """Exit via martian if a CSV-less spec is missing its sample or indices keys."""
     # rule: if spec doesn't contain csv, it must contain lane/sample/index, with optional project.
-    if not spec.get("csv"):
+    if not spec.get("csv"):  # noqa: SIM102
         # allow None for lanes, downstream will default to all
         if not spec.get("sample") or not spec.get("indices"):
             martian.exit(
@@ -47,7 +47,8 @@ def check_spec(spec):
             )
 
 
-def check_specs(args):
+def check_specs(args):  # noqa: ANN001, ANN201
+    """Validate the sample sheet specs and, if a CSV is given, that it is a recognized format."""
     hostname = socket.gethostname()
     specs = args.specs
 
@@ -71,7 +72,8 @@ def check_specs(args):
             martian.exit(f"Formatting error in sample sheet: {csv_path}")
 
 
-def check_read_params(args, runinfo):
+def check_read_params(args, runinfo):  # noqa: ANN001, ANN201
+    """Validate the barcode, sample index, and UMI read type and offset/length arguments."""
     read_info = tk_bcl.load_run_info(runinfo)[0]
     read_info_by_read_type = {r["read_name"]: r for r in read_info}
 
@@ -81,7 +83,7 @@ def check_read_params(args, runinfo):
     if args.bc_read_type not in read_info_by_read_type:
         martian.exit(f"Barcode read not found in run folder: {args.bc_read_type}")
 
-    if args.bc_start_index is not None and args.bc_length is not None:
+    if args.bc_start_index is not None and args.bc_length is not None:  # noqa: SIM102
         if (
             args.bc_start_index + args.bc_length
             > read_info_by_read_type[args.bc_read_type]["read_length"]
@@ -91,14 +93,14 @@ def check_read_params(args, runinfo):
             )
 
     # if sample index reads not generated, must specify lanes to demux
-    if args.si_read_type not in read_info_by_read_type:
+    if args.si_read_type not in read_info_by_read_type:  # noqa: SIM102
         if not args.lanes or len(args.lanes) == 0:
             martian.exit("Lanes must be specified if no sample index reads were generated")
 
     # if UMI present, do bounds check
     if args.umi_read_type is not None and args.umi_read_type not in read_info_by_read_type:
         martian.exit(f"UMI read type not found in run folder: {args.umi_read_type}")
-    if args.umi_start_index is not None and args.umi_length is not None:
+    if args.umi_start_index is not None and args.umi_length is not None:  # noqa: SIM102
         if (
             args.umi_start_index + args.umi_length
             > read_info_by_read_type[args.umi_read_type]["read_length"]
@@ -108,7 +110,8 @@ def check_read_params(args, runinfo):
             )
 
 
-def emit_info(args):
+def emit_info(args):  # noqa: ANN001, ANN201
+    """Log the mkfastq args, run parameters, and sample sheet or spec contents."""
     martian.log_info("args:")
     martian.log_info(args.all_mkfastq_args)
     martian.log_info("runParameters.xml parameters:")
@@ -132,7 +135,7 @@ def emit_info(args):
         martian.log_info(args.specs)
 
 
-def main(args, outs):
+def main(args, _outs):  # noqa: ANN001, ANN201
     hostname = socket.gethostname()
 
     print("Checking run folder...")
@@ -150,7 +153,7 @@ def main(args, outs):
         print("Checking bcl2fastq...")
         rta_info = tk_bcl.RTAVersionInformation(args.run_path)
         rta_info.log_version_info()
-        (major_ver, full_ver) = rta_info.check_bcl2fastq(hostname)
+        major_ver, full_ver = rta_info.check_bcl2fastq(hostname)
         martian.log_info(f"Running bcl2fastq mode: {major_ver}.  Version: {ensure_str(full_ver)}")
 
     if "--no-lane-splitting" in args.bcl2fastq2_args:

@@ -1,26 +1,22 @@
-#![expect(missing_docs)]
 use crate::mark_dups::DupInfo;
 use crate::transcript::{
     AnnotationData, AnnotationParams, AnnotationRegion, PairAnnotationData, TranscriptAnnotator,
 };
 use anyhow::Result;
-use barcode::BcSeq;
-use barcode::whitelist::ReqStrand;
+use barcode::{BcSeq, ReqStrand};
 use cr_bam::bam_tags::{
-    ANTISENSE_TAG, EXTRA_FLAGS_TAG, ExtraFlags, FEATURE_IDS_TAG, FEATURE_QUAL_TAG, FEATURE_RAW_TAG,
-    FEATURE_SEQ_TAG, GAP_COORDINATES_TAG, GENE_ID_TAG, GENE_NAME_TAG, MULTIMAPPER_TAG, PROBE_TAG,
-    PROC_BC_SEQ_TAG, PROC_UMI_SEQ_TAG, RAW_BARCODE_QUAL_TAG, RAW_BARCODE_SEQ_TAG,
-    RAW_GEL_BEAD_BARCODE_QUAL_TAG, RAW_GEL_BEAD_BARCODE_SEQ_TAG, RAW_UMI_QUAL_TAG, RAW_UMI_SEQ_TAG,
-    READ_GROUP_TAG, REGION_TAG, REST_R1_QUAL_TAG, REST_R1_SEQ_TAG, REST_R2_QUAL_TAG,
-    REST_R2_SEQ_TAG, SPATIAL_BC_TAG, TRANSCRIPT_TAG, UNPAIRED_GENE_ID_TAG, UNPAIRED_GENE_NAME_TAG,
+    ALIGNMENT_SCORE_TAG, ANTISENSE_TAG, EDIT_DISTANCE_TAG, EXTRA_FLAGS_TAG, ExtraFlags,
+    FEATURE_IDS_TAG, FEATURE_QUAL_TAG, FEATURE_RAW_TAG, FEATURE_SEQ_TAG, GAP_COORDINATES_TAG,
+    GENE_ID_TAG, GENE_NAME_TAG, MULTIMAPPER_TAG, PROBE_TAG, PROC_BC_SEQ_TAG, PROC_UMI_SEQ_TAG,
+    RAW_BARCODE_QUAL_TAG, RAW_BARCODE_SEQ_TAG, RAW_GEL_BEAD_BARCODE_QUAL_TAG,
+    RAW_GEL_BEAD_BARCODE_SEQ_TAG, RAW_UMI_QUAL_TAG, RAW_UMI_SEQ_TAG, READ_GROUP_TAG, REGION_TAG,
+    REST_R1_QUAL_TAG, REST_R1_SEQ_TAG, REST_R2_QUAL_TAG, REST_R2_SEQ_TAG, SPATIAL_BC_TAG,
+    TRANSCRIPT_TAG, UNPAIRED_GENE_ID_TAG, UNPAIRED_GENE_NAME_TAG,
 };
-use cr_types::chemistry::ChemistryDef;
-use cr_types::probe_set::{GapInfo, MappedProbe};
-use cr_types::reference::feature_extraction::FeatureData;
-use cr_types::reference::feature_reference::FeatureReference;
-use cr_types::rna_read::{RnaChunk, RnaRead, UmiPart};
-use cr_types::utils::calculate_median_of_sorted;
-use cr_types::{AlignerParam, GenomeName, UmiCount};
+use cr_types::{
+    AlignerParam, ChemistryDef, FeatureData, FeatureReference, GapInfo, GenomeName, MappedProbe,
+    RnaRead, UmiCount, UmiPart,
+};
 use fastq_set::WhichEnd;
 use itertools::Itertools;
 use martian_derive::{MartianStruct, martian_filetype};
@@ -28,6 +24,7 @@ use martian_filetypes::bin_file::BinaryFormat;
 use martian_filetypes::lz4_file::Lz4;
 use rust_htslib::bam::record::{Aux, AuxArray, Record};
 use serde::{Deserialize, Serialize};
+use stats::calculate_median_of_unsorted;
 use std::cmp::min;
 use std::collections::HashSet;
 use std::iter::zip;
@@ -47,6 +44,33 @@ fn attach_umi_tags(umi: &UmiInfo, record: &mut Record) {
         .unwrap();
 }
 
+/// Split the alignments of a read into its single primary alignment and its supplementary
+/// alignments, preserving order. Secondary alignments are dropped, as are supplementary
+/// alignments from any aligner other than minimap2. Panics unless exactly one primary exists.
+fn split_primary_and_supplementary(
+    recs: Vec<RecordAnnotation>,
+) -> (RecordAnnotation, Vec<RecordAnnotation>) {
+    let (primary, mut supplementary): (Vec<_>, Vec<_>) = recs
+        .into_iter()
+        .filter(|x| !x.as_record().is_secondary())
+        .partition(|x| !x.as_record().is_supplementary());
+    supplementary.retain(|x| x.aligner() == Some(&AlignerParam::Minimap2));
+    (primary.into_iter().exactly_one().unwrap(), supplementary)
+}
+
+/// Apply `f` to every BAM record of a read: those of the primary alignment, then those of
+/// each supplementary alignment.
+fn for_each_output_rec<F: Fn(&mut Record)>(
+    primary: &mut RecordAnnotation,
+    supplementary: &mut [RecordAnnotation],
+    f: F,
+) {
+    primary.for_each_rec(&f);
+    for supp in supplementary {
+        supp.for_each_rec(&f);
+    }
+}
+
 /// TranscriptAnnotator handles annotating individual alignment records.  ReadAnnotator handle additional details
 /// relating to paired-end reads and reads that generate multiple alignment records.
 pub struct ReadAnnotator {
@@ -54,6 +78,7 @@ pub struct ReadAnnotator {
 }
 
 impl ReadAnnotator {
+    /// Create a new read annotator.
     pub fn new(
         reference_path: &Path,
         chemistry_def: &ChemistryDef,
@@ -76,6 +101,7 @@ impl ReadAnnotator {
         Ok(ReadAnnotator { annotator })
     }
 
+    /// Annotate a single-end read.
     pub fn annotate_read_se(
         &self,
         read: RnaRead,
@@ -83,12 +109,12 @@ impl ReadAnnotator {
         umi_info: UmiInfo,
         index: usize,
     ) -> ReadAnnotations {
-        let mut data = alignments
+        let mut data: Vec<_> = alignments
             .into_iter()
             .map(|aln| {
                 RecordAnnotation::new_se(&self.annotator, aln, self.annotator.params.aligner)
             })
-            .collect::<Vec<_>>();
+            .collect();
         // Minimap2 does not include query sequence and quals for secondary alignments
         if self.annotator.params.aligner != AlignerParam::Minimap2 {
             rescue_alignments_se(&mut data);
@@ -96,6 +122,7 @@ impl ReadAnnotator {
         ReadAnnotations::from_records(read, data, umi_info, false, index)
     }
 
+    /// Annotate a paired-end read.
     pub fn annotate_read_pe(
         &self,
         read: RnaRead,
@@ -128,7 +155,7 @@ pub fn rescue_alignments_se(recs: &mut [RecordAnnotation]) -> bool {
 
     for (i, r1) in recs.iter().enumerate() {
         // Abort if any of the records mapped uniquely to the genome
-        if is_conf_mapped(r1.rec().0, r1.aligner().unwrap()) {
+        if is_conf_mapped(r1.as_record(), r1.aligner().unwrap()) {
             return false;
         }
 
@@ -162,7 +189,7 @@ pub fn rescue_alignments_se(recs: &mut [RecordAnnotation]) -> bool {
             let aligner = *r1.aligner().unwrap();
             let (rec, _) = r1.mut_rec();
             rec.set_mapq(aligner.high_conf_mapq());
-            cr_bam::bam::set_primary(rec);
+            rec.unset_secondary();
         } else {
             let (rec, _) = r1.mut_rec();
             // Demote the rest
@@ -207,7 +234,13 @@ fn rescue_alignments_pe(pairs: &mut [RecordAnnotation]) -> bool {
                 // Track number of distinct genes we're aligned to
                 seen_genes.extend(genes);
             }
-            RecordAnnotation::Unmapped(_, _, _) => {}
+            // A primary pair with a single mapped mate is classified as unmapped and has no
+            // gene annotation, so rescue cannot establish a unique gene for the read.
+            RecordAnnotation::Unmapped(rec1, _, _) => {
+                if !rec1.is_secondary() && !rec1.is_supplementary() {
+                    return false;
+                }
+            }
             _ => unimplemented!(),
         }
     }
@@ -224,10 +257,10 @@ fn rescue_alignments_pe(pairs: &mut [RecordAnnotation]) -> bool {
                 if promote_index.unwrap() == i {
                     anno1.rescued = true;
                     rec1.set_mapq(aligner.high_conf_mapq());
-                    cr_bam::bam::set_primary(rec1);
+                    rec1.unset_secondary();
                     anno2.rescued = true;
                     rec2.set_mapq(aligner.high_conf_mapq());
-                    cr_bam::bam::set_primary(rec2);
+                    rec2.unset_secondary();
                 } else {
                     rec1.set_mapq(0);
                     rec1.set_secondary();
@@ -247,42 +280,43 @@ fn rescue_alignments_pe(pairs: &mut [RecordAnnotation]) -> bool {
     true
 }
 
+/// Trait for annotation information.
 pub trait AnnotationInfo {
-    // Return whether the read is mapped.
+    /// Return whether the read is mapped.
     fn is_mapped(&self) -> bool;
 
-    // Return whether the read is confidently mapped.
+    /// Return whether the read is confidently mapped.
     fn is_conf_mapped(&self) -> bool;
 
     /// Return the mapping quality.
     fn mapq(&self) -> u8;
 
-    // Return whether the read is mapped antisense.
+    /// Return whether the read is mapped antisense.
     fn is_mapped_antisense(&self) -> bool;
 
-    // Return whether the read is confidently mapped antisense.
+    /// Return whether the read is confidently mapped antisense.
     fn is_conf_mapped_antisense(&self) -> bool;
 
-    /// Did we get a concordant mapping
+    /// Return whether the read pair has discordant gene mappings.
     fn is_gene_discordant(&self) -> bool;
 
     /// Is a read pair "improper", AKA an imbalanced number of R1/R2 pairs from STAR
-    /// this should not happen
+    /// this should not happen.
     fn is_pair_improper(&self) -> bool;
 
     /// Is the alignment mapped uniquely to the
-    /// genome and compatible with a single gene
+    /// genome and compatible with a single gene.
     fn is_conf_mapped_to_transcriptome(&self) -> bool;
 
-    // In intron mode on/off is the alignment high mapq, uniquely mapped to one
-    // gene and has a TX tag associated with a transcript, i.e.,
-    // TX:i:<transcipt id>,<strand><pos>,<cigar>
+    /// In intron mode on/off is the alignment high mapq, uniquely mapped to one
+    /// gene and has a TX tag associated with a transcript, i.e.,
+    /// TX:i:<transcript id>,<strand><pos>,<cigar>
     fn is_conf_mapped_unique_txomic(&self) -> bool;
 
-    /// Does the read correspond uniquely to a single gene or feature
+    /// Does the read correspond uniquely to a single gene or feature.
     fn is_conf_mapped_to_feature(&self) -> bool;
 
-    /// The unique genome this annotation confidently maps to if any
+    /// The unique genome this annotation confidently maps to if any.
     fn conf_mapped_genome(&self) -> Option<&GenomeName>;
 
     /// If we confidently mapped to a unique gene, which is it.
@@ -291,9 +325,10 @@ pub trait AnnotationInfo {
     /// If we confidently mapped to a unique feature, which is it.
     fn conf_mapped_feature(&self, _: &FeatureReference) -> Option<usize>;
 
-    /// The unique region in a genome this annotation confidently maps to if any
+    /// The unique region in a genome this annotation confidently maps to if any.
     fn conf_mapped_region(&self) -> Option<(&GenomeName, AnnotationRegion)>;
 
+    /// Return the alignment records.
     fn records(self) -> Vec<Record>;
 
     /// The set of genomes this annotation maps to. The set will
@@ -309,22 +344,25 @@ pub trait AnnotationInfo {
     /// one element for a mapped alignment.
     fn mapped_regions(&self) -> HashSet<(&GenomeName, AnnotationRegion)>;
 
-    /// If the read was a feature-barcode read
+    /// If the read was a feature-barcode read.
     fn is_feature_read(&self) -> bool;
 
-    /// If the feature data was extracted
+    /// If the feature data was extracted.
     fn is_feature_extracted(&self) -> bool;
 
-    /// If the feature data was corrected
+    /// If the feature data was corrected.
     fn is_feature_corrected(&self) -> bool;
 
-    /// If extracted features weren't found
+    /// If extracted features weren't found.
     fn is_feature_invalid(&self) -> bool;
 }
 
 martian_filetype! { ReadAnnotationsFile, "ann" }
+/// Format for read annotations.
 pub type ReadAnnotationsFormat = Lz4<BinaryFormat<ReadAnnotationsFile, Vec<ReadAnnotations>>>;
 
+/// Annotation files with read count and file paths.
+#[expect(missing_docs)]
 #[derive(Clone, Debug, Serialize, Deserialize, MartianStruct)]
 pub struct AnnotationFiles {
     pub num_reads: usize,
@@ -332,19 +370,21 @@ pub struct AnnotationFiles {
 }
 
 impl AnnotationFiles {
+    /// Split files into chunks.
     pub fn make_chunks(&self, max_chunks: usize) -> Chunks<'_, ReadAnnotationsFormat> {
         let files_per_chunk = self.files.len().div_ceil(max_chunks).max(1);
         self.files.chunks(files_per_chunk)
     }
 }
 
+/// Read annotations with alignment and UMI info.
 /// All data associated with a qname (single-end read or read pair)
 /// The desired order of SAM tags is
 /// NH:i HI:i AS:i nM:i TX:Z GX:Z GN:Z fr:Z fq:Z fb:Z fx:Z
 /// RE:A MM:i xf:i ts:i li:i CR:Z CY:Z CB:Z UR:Z UY:Z UB:Z RG:Z
 #[derive(Serialize, Deserialize)]
 pub struct ReadAnnotations {
-    /// Original read data
+    /// Original read data.
     pub read: RnaRead,
 
     /// Locally-unique numeric index for this read.
@@ -353,39 +393,69 @@ pub struct ReadAnnotations {
     /// Matched TSO sequence.
     pub matched_tso: bool,
 
-    /// when paired-end, if there were imbalanced number of R1/R2 alignments
+    /// When paired-end, if there were imbalanced number of R1/R2 alignments.
     pub pair_improper: bool,
 
-    /// Primary alignment
+    /// Primary alignment.
     pub primary: RecordAnnotation,
 
+    /// Supplementary alignments of the read, written to the BAM after the primary record. Only
+    /// minimap2 produces them; they never contribute to metrics, UMI counting or duplicate marking.
+    pub supplementary: Vec<RecordAnnotation>,
+
+    /// UMI information.
     pub umi_info: UmiInfo,
 
-    // filled in by mark_dups
+    /// Filled in by mark_dups.
     pub dup_info: Option<DupInfo>,
 
-    /// alignment for PD purposes, generally for aligning FB reads to the reference
+    /// Alignment for PD purposes, generally for aligning FB reads to the reference.
     pub pd_alignment: Option<RecordAnnotation>,
 }
 
 impl ReadAnnotations {
-    pub fn from_records(
+    /// Create a `ReadAnnotations` from a `RecordAnnotation`.
+    pub fn from_record(
         read: RnaRead,
-        mut recs: Vec<RecordAnnotation>,
+        primary: RecordAnnotation,
         umi_info: UmiInfo,
         pair_improper: bool,
         read_index: usize,
     ) -> ReadAnnotations {
-        // there must be a primary alignment or we panic
-        let primary = recs.iter().position(|x| !x.rec().0.is_secondary()).unwrap();
-        let primary = recs.remove(primary);
-
         ReadAnnotations {
             read,
             index: read_index,
             matched_tso: false,
             pair_improper,
             primary,
+            supplementary: Vec::new(),
+            umi_info,
+            dup_info: None,
+            pd_alignment: None,
+        }
+    }
+
+    /// Create annotations from records.
+    ///
+    /// A primary record is neither secondary nor supplementary, and exactly one must exist.
+    /// Minimap2 marks chimeric/split alignments as supplementary rather than secondary;
+    /// those are kept, in order, as `supplementary`. Secondary records, and supplementary
+    /// records from any other aligner, are dropped.
+    pub fn from_records(
+        read: RnaRead,
+        recs: Vec<RecordAnnotation>,
+        umi_info: UmiInfo,
+        pair_improper: bool,
+        read_index: usize,
+    ) -> ReadAnnotations {
+        let (primary, supplementary) = split_primary_and_supplementary(recs);
+        ReadAnnotations {
+            read,
+            index: read_index,
+            matched_tso: false,
+            pair_improper,
+            primary,
+            supplementary,
             umi_info,
             dup_info: None,
             pd_alignment: None,
@@ -393,15 +463,13 @@ impl ReadAnnotations {
     }
 
     /// Construct a new ReadAnnotations from a MappedProbe and SAM Record.
-    pub fn from_mapped_probe(
+    pub fn from_mapped_probe_with_record(
         read: RnaRead,
-        recs: Vec<Record>,
+        mut rec: Record,
         mut mapped_probe: MappedProbe,
         umi_info: UmiInfo,
         read_index: usize,
     ) -> ReadAnnotations {
-        // There ought to be precisely one primary (non-secondary) alignment record.
-        let mut rec = recs.into_iter().find(|x| !x.is_secondary()).unwrap();
         let star_multimapped =
             !rec.is_unmapped() && rec.mapq() < AlignerParam::Hurtle.high_conf_mapq();
 
@@ -422,10 +490,40 @@ impl ReadAnnotations {
             matched_tso: false,
             pair_improper: false,
             primary: RecordAnnotation::new_probe(rec, mapped_probe),
+            supplementary: Vec::new(),
             umi_info,
             dup_info: None,
             pd_alignment: None,
         }
+    }
+
+    /// Construct a new ReadAnnotations from a MappedProbe, without a STAR record.
+    /// A mapped read is given the alignment score `AS:i` and edit distance `NM:i`
+    /// of its probe alignment.
+    pub fn from_mapped_probe(
+        read: RnaRead,
+        mapped_probe: MappedProbe,
+        umi_info: UmiInfo,
+        read_index: usize,
+    ) -> ReadAnnotations {
+        let mut record = read.to_bam_record();
+        // Push the aligner tags first, so that they precede the tags added by
+        // `attach_tags`, matching the tag order of a STAR record.
+        if let Some(alignment_score) = mapped_probe.alignment_score() {
+            record
+                .push_aux_unchecked(
+                    ALIGNMENT_SCORE_TAG,
+                    Aux::I32(alignment_score.alignment_score),
+                )
+                .unwrap();
+            record
+                .push_aux_unchecked(
+                    EDIT_DISTANCE_TAG,
+                    Aux::I32(alignment_score.edit_distance as i32),
+                )
+                .unwrap();
+        }
+        Self::from_mapped_probe_with_record(read, record, mapped_probe, umi_info, read_index)
     }
 
     fn for_each_rec<F: Fn(&mut RecordAnnotation)>(&mut self, f: F) {
@@ -530,13 +628,13 @@ impl ReadAnnotations {
     /// Attach the barcode tags to the SAM records.
     fn attach_barcode_tags(&mut self) {
         let bc_seq = self.read.raw_bc_seq();
-        self.primary.for_each_rec(|rec| {
+        for_each_output_rec(&mut self.primary, &mut self.supplementary, |rec| {
             rec.push_aux_unchecked(RAW_BARCODE_SEQ_TAG, Aux::String(bc_seq.as_str()))
                 .unwrap();
         });
 
         let bc_qual = self.read.raw_bc_qual();
-        self.primary.for_each_rec(|rec| {
+        for_each_output_rec(&mut self.primary, &mut self.supplementary, |rec| {
             rec.push_aux_unchecked(RAW_BARCODE_QUAL_TAG, Aux::String(bc_qual.as_str()))
                 .unwrap();
         });
@@ -552,7 +650,7 @@ impl ReadAnnotations {
             } else {
                 self.read.barcode().to_string()
             };
-            self.primary.for_each_rec(|rec| {
+            for_each_output_rec(&mut self.primary, &mut self.supplementary, |rec| {
                 rec.push_aux_unchecked(PROC_BC_SEQ_TAG, Aux::String(&bc_vec))
                     .unwrap();
             });
@@ -561,13 +659,16 @@ impl ReadAnnotations {
         if self.read.has_probe_barcode() {
             self.attach_rtl_tags();
         }
-        if self.read.has_two_part_barcode() {
+
+        if self.read.is_spatial_segmented() {
             self.attach_hd_tags().unwrap();
         }
     }
 
     /// Attach the UMI tags to the SAM records.
-    fn attach_umi_tags(&mut self) {
+    ///
+    /// The corrected UMI tag `UB` is attached only when `include_corrected_umi` is true.
+    fn attach_umi_tags(&mut self, include_corrected_umi: bool) {
         // Attach the raw UMI tags to the SAM records.
         // have to do this the hard way b/c borrowck
         let (rec1, rec2) = self.primary.mut_rec();
@@ -575,22 +676,38 @@ impl ReadAnnotations {
         if let Some(rec2) = rec2 {
             attach_umi_tags(&self.umi_info, rec2);
         }
+        for supp in &mut self.supplementary {
+            supp.for_each_rec(|rec| attach_umi_tags(&self.umi_info, rec));
+        }
 
         // Attach the corrected UMI tag to the SAM records.
-        if self.umi_info.is_valid {
+        if include_corrected_umi && self.umi_info.is_valid {
             let umi = if let Some(dup_info) = &self.dup_info {
                 dup_info.processed_umi.as_str()
             } else {
                 self.umi_info.seq.as_str()
             };
-            self.primary.for_each_rec(|rec| {
+            for_each_output_rec(&mut self.primary, &mut self.supplementary, |rec| {
                 rec.push_aux_unchecked(PROC_UMI_SEQ_TAG, Aux::String(umi))
                     .unwrap();
             });
         }
     }
 
-    pub fn attach_tags(&mut self, read_chunks: &[RnaChunk]) {
+    /// Attach tags to the records of a read with a corrected UMI.
+    pub fn attach_tags_with_corrected_umi(&mut self, read_group: &str) {
+        self.attach_tags(read_group, true);
+    }
+
+    /// Attach tags to the records of a read without a corrected UMI.
+    /// Omits the corrected UMI tag `UB` and the extra flags tag `xf`,
+    /// because UMI correction and duplicate marking have not been performed.
+    pub fn attach_tags_without_corrected_umi(&mut self, read_group: &str) {
+        self.attach_tags(read_group, false);
+    }
+
+    /// Attach tags to the records, including `UB` and `xf` only if `include_corrected_umi_tag`.
+    fn attach_tags(&mut self, read_group: &str, include_corrected_umi_tag: bool) {
         if let Some(dup_info) = self.dup_info.as_ref() {
             // Set dup
             if !dup_info.is_umi_count() && !dup_info.is_low_support_umi {
@@ -606,60 +723,72 @@ impl ReadAnnotations {
 
         let is_valid_umi = self.umi_info.is_valid;
         let is_valid_bc = self.read.barcode_is_valid();
-        let read_group = &self.read.read_chunk(read_chunks).read_group;
         self.for_each_rec(|ann| {
-            ann.attach_tags(is_valid_umi, is_low_support_umi, is_valid_bc, read_group);
+            ann.attach_tags(
+                is_valid_umi,
+                is_low_support_umi,
+                is_valid_bc,
+                read_group,
+                include_corrected_umi_tag,
+            );
         });
+        // Supplementary records get their own per-alignment annotation tags but carry no
+        // counting semantics: their `xf` flags are all clear and they are never marked duplicate.
+        for supp in &mut self.supplementary {
+            supp.attach_tags(
+                is_valid_umi,
+                is_low_support_umi,
+                is_valid_bc,
+                read_group,
+                false,
+            );
+            if include_corrected_umi_tag {
+                supp.for_each_rec(|rec| {
+                    attach_extra_flags(rec, false, false, false, false, false, false);
+                });
+            }
+        }
         self.attach_barcode_tags();
-        self.attach_umi_tags();
+        self.attach_umi_tags(include_corrected_umi_tag);
     }
 
+    /// Return the insert size if available.
     pub fn insert_size(&self) -> Option<i64> {
         match &self.primary {
-            RecordAnnotation::SeMapped(_, anno, _) => calculate_median_of_sorted(
-                &anno
-                    .transcripts
-                    .iter()
-                    .filter_map(|tx| {
-                        tx.tx_align.as_ref().and_then(|aln| {
-                            let insert_size = aln.se_insert_size as i64;
-                            if insert_size <= MAX_INSERT_SIZE && tx.strand == ReqStrand::Forward {
-                                Some(insert_size)
-                            } else {
-                                None
-                            }
-                        })
-                    })
-                    .sorted()
-                    .collect_vec(),
-            ),
-            RecordAnnotation::PeMapped(_, anno1, _, anno2, annop, _) => calculate_median_of_sorted(
-                &annop
-                    .genes
-                    .iter()
-                    .filter_map(|gene| {
-                        let tx1 = anno1.transcripts.iter().find(|x| &x.gene == gene);
-                        let tx2 = anno2.transcripts.iter().find(|x| &x.gene == gene);
-                        match (tx1, tx2) {
-                            (Some(tx1), Some(tx2)) => {
-                                if let Some(aln1) = tx1.tx_align.as_ref()
-                                    && let Some(aln2) = tx2.tx_align.as_ref()
-                                {
-                                    let start = aln1.pos.min(aln2.pos);
-                                    let end = (aln1.pos + aln1.alen).max(aln2.pos + aln2.alen);
-                                    let insert_size = end - start;
-                                    if insert_size <= MAX_INSERT_SIZE {
-                                        return Some(insert_size);
-                                    }
-                                }
-                                None
-                            }
-                            _ => None,
+            RecordAnnotation::SeMapped(_, anno, _) => {
+                calculate_median_of_unsorted(anno.transcripts.iter().filter_map(|tx| {
+                    tx.tx_align.as_ref().and_then(|aln| {
+                        let insert_size = aln.se_insert_size as i64;
+                        if insert_size <= MAX_INSERT_SIZE && tx.strand == ReqStrand::Forward {
+                            Some(insert_size)
+                        } else {
+                            None
                         }
                     })
-                    .sorted()
-                    .collect_vec(),
-            ),
+                }))
+            }
+            RecordAnnotation::PeMapped(_, anno1, _, anno2, annop, _) => {
+                calculate_median_of_unsorted(annop.genes.iter().filter_map(|gene| {
+                    let tx1 = anno1.transcripts.iter().find(|x| &x.gene == gene);
+                    let tx2 = anno2.transcripts.iter().find(|x| &x.gene == gene);
+                    match (tx1, tx2) {
+                        (Some(tx1), Some(tx2)) => {
+                            if let Some(aln1) = tx1.tx_align.as_ref()
+                                && let Some(aln2) = tx2.tx_align.as_ref()
+                            {
+                                let start = aln1.pos.min(aln2.pos);
+                                let end = (aln1.pos + aln1.alen).max(aln2.pos + aln2.alen);
+                                let insert_size = end - start;
+                                if insert_size <= MAX_INSERT_SIZE {
+                                    return Some(insert_size);
+                                }
+                            }
+                            None
+                        }
+                        _ => None,
+                    }
+                }))
+            }
             _ => None,
         }
     }
@@ -669,8 +798,19 @@ impl ReadAnnotations {
     fn iter_ann_info(&self) -> impl Iterator<Item = &RecordAnnotation> {
         std::iter::once(&self.primary)
     }
+
+    /// Return the UMI count if available.
     pub fn umi_count(&self) -> Option<UmiCount> {
         self.dup_info.and_then(|info| info.umi_count())
+    }
+
+    /// Return whether this probe-read primary alignment was rescued by the
+    /// Smith-Waterman fallback path. False for non-probe alignments.
+    pub fn is_fallback_rescue(&self) -> bool {
+        match &self.primary {
+            RecordAnnotation::Probe(_, data) => data.is_fallback_rescue(),
+            _ => false,
+        }
     }
 }
 
@@ -736,7 +876,13 @@ impl AnnotationInfo for ReadAnnotations {
     }
 
     fn records(self) -> Vec<Record> {
-        self.primary.records()
+        let mut records = self.primary.records();
+        records.extend(
+            self.supplementary
+                .into_iter()
+                .flat_map(AnnotationInfo::records),
+        );
+        records
     }
 
     /// Returns a set of genomes that the read's primary mapping maps to.
@@ -774,11 +920,14 @@ impl AnnotationInfo for ReadAnnotations {
     }
 }
 
-/// All data associated with a single BAM record
-#[derive(Serialize, Deserialize)]
+/// All data associated with a single BAM record.
+#[derive(Debug, Serialize, Deserialize)]
 pub enum RecordAnnotation {
+    /// Unmapped record.
     Unmapped(Record, Option<Record>, AlignerParam),
+    /// Single-end mapped record.
     SeMapped(Record, AnnotationData, AlignerParam),
+    /// Paired-end mapped record.
     PeMapped(
         Record,
         AnnotationData,
@@ -787,7 +936,9 @@ pub enum RecordAnnotation {
         PairAnnotationData,
         AlignerParam,
     ),
+    /// Probe record.
     Probe(Record, MappedProbe),
+    /// Feature extracted record.
     FeatureExtracted(Record, FeatureData, Option<Record>),
 }
 
@@ -1181,6 +1332,7 @@ impl AnnotationInfo for RecordAnnotation {
 }
 
 impl RecordAnnotation {
+    /// Create a new single-end record annotation.
     pub fn new_se(annotator: &TranscriptAnnotator, rec: Record, aligner: AlignerParam) -> Self {
         if rec.is_unmapped() {
             RecordAnnotation::Unmapped(rec, None, aligner)
@@ -1219,13 +1371,25 @@ impl RecordAnnotation {
         }
     }
 
-    pub fn rec(&self) -> (&Record, Option<&Record>) {
+    /// Return the BAM record of R1.
+    pub fn as_record(&self) -> &Record {
         match self {
-            RecordAnnotation::Unmapped(rec, rec2, _) => (rec, rec2.as_ref()),
-            RecordAnnotation::SeMapped(rec, _, _) => (rec, None),
-            RecordAnnotation::PeMapped(rec1, _, rec2, _, _, _) => (rec1, Some(rec2)),
-            RecordAnnotation::FeatureExtracted(rec1, _, rec2) => (rec1, rec2.as_ref()),
-            RecordAnnotation::Probe(rec, _) => (rec, None),
+            RecordAnnotation::Unmapped(rec, _rec2, _) => rec,
+            RecordAnnotation::SeMapped(rec, _, _) => rec,
+            RecordAnnotation::PeMapped(rec1, _, _rec2, _, _, _) => rec1,
+            RecordAnnotation::FeatureExtracted(rec1, _, _rec2) => rec1,
+            RecordAnnotation::Probe(rec, _) => rec,
+        }
+    }
+
+    /// Return the BAM record of R1.
+    pub fn into_record(self) -> Record {
+        match self {
+            RecordAnnotation::Unmapped(rec, _rec2, _) => rec,
+            RecordAnnotation::SeMapped(rec, _, _) => rec,
+            RecordAnnotation::PeMapped(rec1, _, _rec2, _, _, _) => rec1,
+            RecordAnnotation::FeatureExtracted(rec1, _, _rec2) => rec1,
+            RecordAnnotation::Probe(rec, _) => rec,
         }
     }
 
@@ -1366,6 +1530,7 @@ impl RecordAnnotation {
         is_low_support_umi: bool,
         is_valid_bc: bool,
         read_group: &str,
+        include_extra_flags: bool,
     ) {
         self.for_each_rec(|rec| {
             rec.push_aux_unchecked(READ_GROUP_TAG, Aux::String(read_group))
@@ -1458,7 +1623,7 @@ impl RecordAnnotation {
                         .unwrap();
                     }
                     if !data.ids.is_empty() {
-                        let mut ids = data.ids.iter().map(|x| x.1.as_bytes()).collect::<Vec<_>>();
+                        let mut ids: Vec<_> = data.ids.iter().map(|x| x.1.as_bytes()).collect();
                         ids.sort();
                         let ids = ids.join(&b';');
                         rec.push_aux_unchecked(
@@ -1473,11 +1638,13 @@ impl RecordAnnotation {
         }
 
         self.attach_basic_tags();
-        self.attach_primary_tags(is_valid_umi, is_low_support_umi, is_valid_bc);
+        if include_extra_flags {
+            self.attach_extra_flags(is_valid_umi, is_low_support_umi, is_valid_bc);
+        }
     }
 
-    /// Add SAM tags to the primary alignment.
-    fn attach_primary_tags(
+    /// Add the extra flags `xf:i` SAM tag.
+    fn attach_extra_flags(
         &mut self,
         is_valid_umi: bool,
         is_low_support_umi: bool,
@@ -1487,7 +1654,7 @@ impl RecordAnnotation {
         let is_conf_feat = self.is_conf_mapped_to_feature();
         let is_discordant = self.is_gene_discordant();
         self.for_each_rec(|rec| {
-            attach_primary_tags(
+            attach_extra_flags(
                 rec,
                 is_conf_tx,
                 is_conf_feat,
@@ -1500,8 +1667,7 @@ impl RecordAnnotation {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn attach_primary_tags(
+fn attach_extra_flags(
     rec: &mut Record,
     is_conf_mapped_to_transcriptome: bool,
     is_conf_mapped_to_feature: bool,
@@ -1546,15 +1712,26 @@ fn attach_primary_tags(
 
 #[cfg(test)]
 mod tests {
-    use super::RecordAnnotation;
-    use crate::read::rescue_alignments_se;
-    use crate::transcript::{
-        AnnotationData, AnnotationRegion, TranscriptAlignment, TxAlignProperties,
+    use super::{
+        AnnotationInfo, ReadAnnotations, RecordAnnotation, for_each_output_rec,
+        split_primary_and_supplementary,
     };
-    use barcode::whitelist::ReqStrand;
-    use cr_types::{AlignerParam, GenomeName};
+    use crate::mark_dups::DupInfo;
+    use crate::read::{rescue_alignments_pe, rescue_alignments_se};
+    use crate::transcript::{
+        AnnotationData, AnnotationRegion, PairAnnotationData, TranscriptAlignment,
+        TxAlignProperties,
+    };
+    use barcode::ReqStrand;
+    use cr_bam::bam_tags::{
+        EXTRA_FLAGS_TAG, ExtraFlags, PROC_BC_SEQ_TAG, PROC_UMI_SEQ_TAG, RAW_BARCODE_QUAL_TAG,
+        RAW_BARCODE_SEQ_TAG, RAW_UMI_QUAL_TAG, RAW_UMI_SEQ_TAG, READ_GROUP_TAG,
+    };
+    use cr_types::{AlignerParam, GenomeName, RnaRead};
     use rust_htslib::bam::Record;
+    use rust_htslib::bam::record::Aux;
     use transcriptome::Gene;
+    use umi::UmiInfo;
 
     fn make_intergenic_ann() -> AnnotationData {
         AnnotationData {
@@ -1615,6 +1792,149 @@ mod tests {
         assert!(rescue_alignments_se(&mut rec_data));
     }
 
+    const SECONDARY: u16 = 256;
+    const DUPLICATE: u16 = 1024;
+    const SUPPLEMENTARY: u16 = 2048;
+
+    fn se_mapped(name: &str, flags: u16, aligner: AlignerParam) -> RecordAnnotation {
+        RecordAnnotation::SeMapped(
+            make_record(name.as_bytes(), flags),
+            make_intergenic_ann(),
+            aligner,
+        )
+    }
+
+    fn names(recs: &[RecordAnnotation]) -> Vec<String> {
+        recs.iter()
+            .map(|x| String::from_utf8(x.as_record().qname().to_vec()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn test_split_keeps_minimap2_supplementary_in_order() {
+        let recs = vec![
+            se_mapped("supp0", SUPPLEMENTARY, AlignerParam::Minimap2),
+            se_mapped("primary", 0, AlignerParam::Minimap2),
+            se_mapped("secondary", SECONDARY, AlignerParam::Minimap2),
+            se_mapped("supp1", SUPPLEMENTARY, AlignerParam::Minimap2),
+        ];
+        let (primary, supplementary) = split_primary_and_supplementary(recs);
+        assert_eq!(primary.as_record().qname(), b"primary");
+        assert_eq!(names(&supplementary), ["supp0", "supp1"]);
+    }
+
+    #[test]
+    fn test_split_drops_supplementary_from_other_aligners() {
+        let recs = vec![
+            se_mapped("primary", 0, AlignerParam::Star),
+            se_mapped("supp", SUPPLEMENTARY, AlignerParam::Star),
+        ];
+        let (primary, supplementary) = split_primary_and_supplementary(recs);
+        assert_eq!(primary.as_record().qname(), b"primary");
+        assert!(supplementary.is_empty());
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_split_requires_one_primary() {
+        let recs = vec![
+            se_mapped("supp", SUPPLEMENTARY, AlignerParam::Minimap2),
+            se_mapped("secondary", SECONDARY, AlignerParam::Minimap2),
+        ];
+        split_primary_and_supplementary(recs);
+    }
+
+    #[test]
+    fn test_for_each_output_rec_visits_primary_and_supplementary() {
+        let mut primary = se_mapped("primary", 0, AlignerParam::Minimap2);
+        let mut supplementary = vec![
+            se_mapped("supp0", SUPPLEMENTARY, AlignerParam::Minimap2),
+            se_mapped("supp1", SUPPLEMENTARY, AlignerParam::Minimap2),
+        ];
+        for_each_output_rec(&mut primary, &mut supplementary, |rec| rec.set_mapq(7));
+        assert_eq!(primary.as_record().mapq(), 7);
+        assert!(supplementary.iter().all(|x| x.as_record().mapq() == 7));
+    }
+
+    fn aux_string(rec: &Record, tag: &[u8]) -> Option<String> {
+        match rec.aux(tag) {
+            Ok(Aux::String(s)) => Some(s.to_string()),
+            _ => None,
+        }
+    }
+
+    fn aux_int(rec: &Record, tag: &[u8]) -> Option<i32> {
+        match rec.aux(tag) {
+            Ok(Aux::I32(x)) => Some(x),
+            _ => None,
+        }
+    }
+
+    /// A duplicate primary and a supplementary alignment of the same read: the supplementary
+    /// record gets the same read-level tags as the primary, but no counting semantics (it is
+    /// not marked duplicate and has no `xf` flags), and is written after the primary.
+    #[test]
+    fn test_supplementary_records_carry_no_counting_semantics() {
+        let read = RnaRead::for_testing(b"ACGTACGT", b"IIIIIIII");
+        let umi_seq = read.raw_umi_seq();
+        let umi_info = UmiInfo::new(umi_seq, read.raw_umi_qual());
+        let mut primary = make_record(b"read", 0);
+        primary.set_mapq(AlignerParam::Minimap2.high_conf_mapq());
+        let mut supplementary = make_record(b"read", SUPPLEMENTARY);
+        supplementary.set_mapq(AlignerParam::Minimap2.high_conf_mapq());
+        let recs = vec![
+            RecordAnnotation::SeMapped(supplementary, make_exonic_ann(), AlignerParam::Minimap2),
+            RecordAnnotation::SeMapped(primary, make_exonic_ann(), AlignerParam::Minimap2),
+        ];
+        let mut ann = ReadAnnotations::from_records(read, recs, umi_info, false, 0);
+        // The primary is a duplicate: it is not the read representing its UMI.
+        ann.dup_info = Some(DupInfo {
+            processed_umi: umi_seq,
+            is_corrected: false,
+            umi_count: None,
+            is_umi_count: false,
+            is_low_support_umi: false,
+        });
+        ann.attach_tags_with_corrected_umi("rg0");
+
+        // The primary is output first.
+        let recs = ann.records();
+        assert_eq!(recs.len(), 2);
+        let (primary, supplementary) = (&recs[0], &recs[1]);
+
+        // Only the primary is marked duplicate.
+        assert_eq!(primary.flags(), DUPLICATE);
+        assert_eq!(supplementary.flags(), SUPPLEMENTARY);
+
+        // The read-level tags are present and identical on both records.
+        for tag in [
+            READ_GROUP_TAG,
+            RAW_BARCODE_SEQ_TAG,
+            RAW_BARCODE_QUAL_TAG,
+            PROC_BC_SEQ_TAG,
+            RAW_UMI_SEQ_TAG,
+            RAW_UMI_QUAL_TAG,
+            PROC_UMI_SEQ_TAG,
+        ] {
+            let tag_name = String::from_utf8_lossy(tag);
+            assert!(aux_string(primary, tag).is_some(), "tag {tag_name}");
+            assert_eq!(
+                aux_string(primary, tag),
+                aux_string(supplementary, tag),
+                "tag {tag_name}"
+            );
+        }
+
+        // Only the primary has counting flags. It is confidently mapped, but it is not
+        // flagged UMI_COUNT because it is a duplicate. The supplementary record has none.
+        let primary_flags = ExtraFlags::CONF_MAPPED | ExtraFlags::CONF_FEATURE;
+        assert_eq!(
+            aux_int(primary, EXTRA_FLAGS_TAG),
+            Some(primary_flags.bits() as i32)
+        );
+        assert_eq!(aux_int(supplementary, EXTRA_FLAGS_TAG), Some(0));
+    }
+
     #[test]
     fn test_rescue_alignments_se_secondary_exonic() {
         let primary = make_record("rec0".as_bytes(), 0);
@@ -1627,5 +1947,61 @@ mod tests {
         ];
 
         assert!(rescue_alignments_se(&mut rec_data));
+    }
+
+    const FLAG_UNMAPPED: u16 = 0x4;
+    const FLAG_SECONDARY: u16 = 0x100;
+
+    fn make_pe_mapped(flags: u16, mapq: u8, make_ann: fn() -> AnnotationData) -> RecordAnnotation {
+        let mut rec1 = make_record(b"pair", flags);
+        rec1.set_mapq(mapq);
+        let mut rec2 = make_record(b"pair", flags);
+        rec2.set_mapq(mapq);
+        let (anno1, anno2) = (make_ann(), make_ann());
+        let annop = PairAnnotationData::from_pair(&anno1, &anno2);
+        RecordAnnotation::PeMapped(rec1, anno1, rec2, anno2, annop, AlignerParam::Star)
+    }
+
+    /// Return the number of records that are neither secondary nor supplementary.
+    fn count_primary(recs: &[RecordAnnotation]) -> usize {
+        recs.iter()
+            .filter(|x| !x.as_record().is_secondary() && !x.as_record().is_supplementary())
+            .count()
+    }
+
+    #[test]
+    fn test_rescue_alignments_pe_multimapped() {
+        let mut pairs = vec![
+            make_pe_mapped(0, 3, make_intergenic_ann),
+            make_pe_mapped(FLAG_SECONDARY, 3, make_exonic_ann),
+        ];
+        assert!(rescue_alignments_pe(&mut pairs));
+        assert_eq!(count_primary(&pairs), 1);
+        assert!(pairs[0].as_record().is_secondary());
+        assert_eq!(pairs[0].as_record().mapq(), 0);
+        assert!(!pairs[1].as_record().is_secondary());
+        assert_eq!(
+            pairs[1].as_record().mapq(),
+            AlignerParam::Star.high_conf_mapq()
+        );
+    }
+
+    /// A primary pair with only one mate mapped is not rescued.
+    #[test]
+    fn test_rescue_alignments_pe_half_mapped_primary() {
+        for unmapped_mate in [1, 2] {
+            let mut rec1 = make_record(b"pair", if unmapped_mate == 1 { FLAG_UNMAPPED } else { 0 });
+            rec1.set_mapq(3);
+            let mut rec2 = make_record(b"pair", if unmapped_mate == 2 { FLAG_UNMAPPED } else { 0 });
+            rec2.set_mapq(3);
+            let mut pairs = vec![
+                RecordAnnotation::Unmapped(rec1, Some(rec2), AlignerParam::Star),
+                make_pe_mapped(FLAG_SECONDARY, 3, make_exonic_ann),
+            ];
+            assert!(!rescue_alignments_pe(&mut pairs));
+            assert_eq!(count_primary(&pairs), 1);
+            assert!(matches!(pairs[0], RecordAnnotation::Unmapped(..)));
+            assert!(pairs[1].as_record().is_secondary());
+        }
     }
 }

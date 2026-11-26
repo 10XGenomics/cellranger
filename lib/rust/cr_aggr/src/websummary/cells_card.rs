@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use crate::websummary::{CardWithTable, GenericTable, PrettyMetric, TableRow, TitleWithHelp};
 use serde::Serialize;
 use std::convert::Into;
@@ -54,9 +52,9 @@ impl From<VdjAggrCellsRow> for TableRow {
             src.sample_id,
             src.donor,
             src.origin,
-            PrettyMetric::integer(src.cells as i64).0,
-            PrettyMetric::integer(src.clonotypes as i64).0,
-            PrettyMetric::decimal(src.diversity).0,
+            PrettyMetric::integer(src.cells as i64).into_string(),
+            PrettyMetric::integer(src.clonotypes as i64).into_string(),
+            PrettyMetric::decimal(src.diversity).into_string(),
         ])
     }
 }

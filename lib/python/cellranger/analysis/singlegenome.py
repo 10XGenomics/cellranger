@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
+"""Single-genome secondary analysis: dimensionality reduction, clustering, and projections."""
 
 from __future__ import annotations
 
@@ -43,8 +42,10 @@ PROJECTION_TITLE = {TSNE_NAME: "t-SNE", UMAP_NAME: "UMAP"}
 type Projection = str
 
 
-class SingleGenomeAnalysis:
-    def __init__(
+class SingleGenomeAnalysis:  # pylint: disable=too-many-instance-attributes
+    """Secondary analysis results (dimensionality reduction, clustering, projections) for a single genome."""
+
+    def __init__(  # noqa: ANN204
         self,
         barcodes: list[bytes],
         feature_ref: FeatureReference,
@@ -103,13 +104,13 @@ class SingleGenomeAnalysis:
         # Fix random seed
         np.random.seed(0)
 
-    def is_zero_matrix(self):
+    def is_zero_matrix(self):  # noqa: ANN201
         return len(self.barcodes) == 0
 
-    def get_cluster_sizes(self):
+    def get_cluster_sizes(self):  # noqa: ANN201
         return {k: cr_clustering.get_cluster_sizes(v) for k, v in self.clusterings.items()}
 
-    def subsample_bcs(self, num_barcodes: int):
+    def subsample_bcs(self, num_barcodes: int):  # noqa: ANN201
         """Subsample barcodes across entire analysis (matrix, DR, etc)."""
         if num_barcodes >= len(self.barcodes):
             return
@@ -166,10 +167,11 @@ class SingleGenomeAnalysis:
                 umap.transformed_umap_matrix[cell_bc_indices, :], name=umap.name, key=umap.key
             )
 
-    def get_dimensionality_reduced_matrix(self, n_components=None):
+    def get_dimensionality_reduced_matrix(self, n_components=None):  # noqa: ANN001, ANN201
+        """Return the dimensionality-reduced matrix for `n_components`, or the default/only one."""
         if not n_components:
             if self.method not in COMPONENTS:
-                raise ValueError(f"method {self.method} not found")
+                raise ValueError(f"method {self.method} not found")  # noqa: TRY003
             default_n_components = COMPONENTS[self.method]
             # if there is a reduced matrix matching the default n_components, choose that
             if default_n_components in self.n_dimensionality_reduction_components:
@@ -178,17 +180,17 @@ class SingleGenomeAnalysis:
             elif len(self.n_dimensionality_reduction_components) == 1:
                 n_components = self.n_dimensionality_reduction_components[0]
             else:
-                raise ValueError(
+                raise ValueError(  # noqa: TRY003
                     f"Analysis has multiple reduced matrices of type {self.method}, but the default"
                     f"n_components {default_n_components} is not available: "
                     f"{self.n_dimensionality_reduction_components}. Please specify n_components"
                 )
         return self.dimensionality_reduced_matrix[n_components]
 
-    def get_clustering(self, cluster_key):
+    def get_clustering(self, cluster_key):  # noqa: ANN001, ANN201
         return self.clusterings[cluster_key]
 
-    def get_tsne(self, key=analysis_constants.TSNE_DEFAULT_KEY):
+    def get_tsne(self, key=analysis_constants.TSNE_DEFAULT_KEY):  # noqa: ANN001, ANN201
         """Given analysis object, return the tsne with a given key while being compatible with older cellranger versions.
 
         Starting from CR7.0 and SR2.0, all libraries have their feature type prefixed on the tSNE output.
@@ -208,11 +210,11 @@ class SingleGenomeAnalysis:
             key = None
             tsne = self.tsne[key]
         else:
-            raise KeyError(f"{key} not found in tsne analysis")
+            raise KeyError(f"{key} not found in tsne analysis")  # noqa: TRY003
 
         return tsne
 
-    def get_umap(self, key=analysis_constants.TSNE_DEFAULT_KEY):
+    def get_umap(self, key=analysis_constants.TSNE_DEFAULT_KEY):  # noqa: ANN001, ANN201
         """Given analysis object, return the tsne with a given key while being compatible with older cellranger versions.
 
         Starting from CR7.0 and SR2.0, all libraries have their feature type prefixed on the tSNE output.
@@ -232,7 +234,7 @@ class SingleGenomeAnalysis:
             key = None
             umap = self.umap[key]
         else:
-            raise KeyError(f"{key} not found in umap analysis")
+            raise KeyError(f"{key} not found in umap analysis")  # noqa: TRY003
 
         return umap
 
@@ -263,23 +265,33 @@ class SingleGenomeAnalysis:
             elif method == "plsa":
                 grp = analysis_constants.ANALYSIS_H5_PLSA_GROUP
             else:
-                raise ValueError("method invalid")
-            group = f.root._v_groups[grp]
-            analysis._load_dimensionality_reduced_matrix_h5(group)
+                raise ValueError("method invalid")  # noqa: TRY003
+            # `_v_groups` is PyTables' own public naming convention (leading
+            # underscore denotes "system", not private).
+            group = f.root._v_groups[grp]  # noqa: SLF001, pylint: disable=protected-access
+            analysis.load_dimensionality_reduced_matrix_h5(group)
 
-            group = f.root._v_groups[analysis_constants.ANALYSIS_H5_CLUSTERING_GROUP]
-            analysis._load_clustering_h5(group)
+            group = f.root._v_groups[  # noqa: SLF001, pylint: disable=protected-access
+                analysis_constants.ANALYSIS_H5_CLUSTERING_GROUP
+            ]
+            analysis.load_clustering_h5(group)
 
-            group = f.root._v_groups[analysis_constants.ANALYSIS_H5_DIFFERENTIAL_EXPRESSION_GROUP]
-            analysis._load_differential_expression_h5(group)
+            group = f.root._v_groups[  # noqa: SLF001, pylint: disable=protected-access
+                analysis_constants.ANALYSIS_H5_DIFFERENTIAL_EXPRESSION_GROUP
+            ]
+            analysis.load_differential_expression_h5(group)
 
             if TSNE_NAME in projections:
-                group = f.root._v_groups[analysis_constants.ANALYSIS_H5_TSNE_GROUP]
-                analysis._load_tsne_h5(group)
+                group = f.root._v_groups[  # noqa: SLF001, pylint: disable=protected-access
+                    analysis_constants.ANALYSIS_H5_TSNE_GROUP
+                ]
+                analysis.load_tsne_h5(group)
 
             if UMAP_NAME in projections:
-                group = f.root._v_groups[analysis_constants.ANALYSIS_H5_UMAP_GROUP]
-                analysis._load_umap_h5(group)
+                group = f.root._v_groups[  # noqa: SLF001, pylint: disable=protected-access
+                    analysis_constants.ANALYSIS_H5_UMAP_GROUP
+                ]
+                analysis.load_umap_h5(group)
 
         return analysis
 
@@ -293,7 +305,8 @@ class SingleGenomeAnalysis:
             analysis.matrix = CountMatrix.load(f[analysis_constants.ANALYSIS_H5_MATRIX_GROUP])
         return analysis
 
-    def _load_dimensionality_reduced_matrix_h5(self, group):
+    def load_dimensionality_reduced_matrix_h5(self, group):  # noqa: ANN001, ANN201
+        """Load per-component-count dimensionality-reduction results from an HDF5 group."""
         regex = re.compile(r"^([^\d]*?)_?(\d+)$")
         method_to_class = {"pca": PCA, "lsa": LSA, "plsa": PLSA}
         if self.method in method_to_class:
@@ -308,45 +321,60 @@ class SingleGenomeAnalysis:
                 self.n_dimensionality_reduction_components.append(n_components)
                 self.dimensionality_reduced_matrix[n_components] = dim_red
             return
-        raise ValueError(f"method {self.method} not allowed")
+        raise ValueError(f"method {self.method} not allowed")  # noqa: TRY003
 
-    def _load_clustering_h5(self, group):
+    def load_clustering_h5(self, group):  # noqa: ANN001, ANN201
         for clustering_key, clustering in analysis_io.load_h5_iter(group, cr_clustering.CLUSTERING):
             self.clusterings[clustering_key] = clustering
 
-    def _load_differential_expression_h5(self, group):
+    def load_differential_expression_h5(self, group):  # noqa: ANN001, ANN201
         for clustering_key, de in analysis_io.load_h5_iter(group, DifferentialExpression):
             self.differential_expression[clustering_key] = de
 
-    def _load_tsne_h5(self, group):
+    def load_tsne_h5(self, group):  # noqa: ANN001, ANN201
         for _, tsne in analysis_io.load_h5_iter(group, TSNE):
             self.tsne[tsne.key] = tsne
 
-    def _load_umap_h5(self, group):
+    def load_umap_h5(self, group):  # noqa: ANN001, ANN201
         for _, umap in analysis_io.load_h5_iter(group, UMAP):
             self.umap[umap.key] = umap
 
     @staticmethod
-    def load_clustering_keys_from_h5(filename):
+    def load_clustering_keys_from_h5(filename):  # noqa: ANN001, ANN205
         """Load just the clustering keys from an analysis h5."""
         with tables.open_file(filename, "r") as f:
             group = getattr(f.root, analysis_constants.ANALYSIS_H5_CLUSTERING_GROUP)
-            return [node._v_name[1:] for node in group]
+            # `_v_name` is PyTables' own public naming convention (leading
+            # underscore denotes "system", not private).
+            return [
+                node._v_name[1:]  # noqa: SLF001  # pylint: disable=protected-access
+                for node in group
+            ]
 
     @staticmethod
-    def load_clustering_from_h5(filename, clustering_key):
+    def load_clustering_from_h5(filename, clustering_key):  # noqa: ANN001, ANN205
         """Load a single clustering from an analysis h5."""
         with tables.open_file(filename, "r") as f:
             group = getattr(f.root, analysis_constants.ANALYSIS_H5_CLUSTERING_GROUP)
             for subgroup in group:
-                if subgroup._v_name == "_" + clustering_key:
+                # `_v_name` is PyTables' own public naming convention (leading
+                # underscore denotes "system", not private).
+                if (
+                    subgroup._v_name  # noqa: SLF001, pylint: disable=protected-access
+                    == "_" + clustering_key
+                ):
                     return analysis_io.load_h5_namedtuple(subgroup, cr_clustering.CLUSTERING)
-            raise ValueError(
+            raise ValueError(  # noqa: TRY003
                 f"Could not find clustering key: {clustering_key} in HDF5 file {filename}"
             )
 
     @staticmethod
-    def load_default_format(base_dir, *, method, projections: Sequence[Projection]):
+    def load_default_format(  # noqa: ANN205
+        base_dir,  # noqa: ANN001
+        *,
+        method,  # noqa: ANN001
+        projections: Sequence[Projection],
+    ):
         """Load the filtered matrix and secondary analyses from an analysis HDF5 file."""
         h5_file_path = analysis_io.h5_path(base_dir)
         if os.path.exists(h5_file_path):

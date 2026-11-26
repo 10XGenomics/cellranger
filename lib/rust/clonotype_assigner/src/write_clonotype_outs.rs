@@ -1,12 +1,10 @@
-//! WriteClonotypeOuts stage code
-#![expect(missing_docs)]
+//! Martian stage WRITE_CLONOTYPE_OUTS
 
 use crate::assigner::ProtoBinFile;
 use amino::nucleotide_to_aminoacid_sequence;
 use anyhow::Result;
-use cr_types::clonotype::ClonotypeId;
-use enclone_proto::proto_io::read_proto;
-use enclone_proto::types::InvariantTCellAnnotation;
+use cr_types::ClonotypeId;
+use enclone_proto::{InvariantTCellAnnotation, read_proto};
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::tabular_file::CsvFile;
@@ -15,20 +13,29 @@ use serde::{Deserialize, Serialize};
 use std::str;
 use vdj_reference::VdjReceptor;
 
+/// A row of `clonotypes.csv`
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct ClonotypesCsvRow {
+    /// The clonotype ID
     pub clonotype_id: String,
+    /// The number of cells in the clonotype
     pub frequency: usize,
+    /// The proportion of cells in the clonotype
     pub proportion: f64,
+    /// The amino acid CDR3 sequences of the clonotype's chains
     pub cdr3s_aa: String,
+    /// The nucleotide CDR3 sequences of the clonotype's chains
     pub cdr3s_nt: String,
+    // Will be None for B cells
     #[serde(skip_serializing_if = "Option::is_none")]
-    inkt_evidence: Option<String>, // Will be None for B cells
+    inkt_evidence: Option<String>,
+    // Will be None for B cells
     #[serde(skip_serializing_if = "Option::is_none")]
-    mait_evidence: Option<String>, // Will be None for B cells
+    mait_evidence: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+#[expect(missing_docs)]
 pub struct WriteClonotypeOutsStageInputs {
     pub sample_id: Option<String>,
     pub receptor: VdjReceptor,
@@ -40,7 +47,7 @@ pub struct WriteClonotypeOutsStageOutputs {
     pub clonotypes_csv: CsvFile<ClonotypesCsvRow>,
 }
 
-// This is our stage struct
+/// Martian stage WRITE_CLONOTYPE_OUTS
 pub struct WriteClonotypeOuts;
 
 fn invariant_evidence_display(evidences: &[InvariantTCellAnnotation]) -> String {
@@ -70,7 +77,7 @@ fn invariant_evidence_display(evidences: &[InvariantTCellAnnotation]) -> String 
     result.join(";")
 }
 
-#[make_mro(mem_gb = 8)]
+#[make_mro(mem_gb = 3, volatile = strict)]
 impl MartianMain for WriteClonotypeOuts {
     type StageInputs = WriteClonotypeOutsStageInputs;
     type StageOutputs = WriteClonotypeOutsStageOutputs;

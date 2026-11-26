@@ -14,7 +14,6 @@ filetype fa;
 filetype fasta;
 filetype fasta.fai;
 filetype fastq;
-filetype fprint.json;
 filetype h5;
 filetype html;
 filetype json;
@@ -100,6 +99,8 @@ stage COPY_VDJ_REFERENCE(
     in  path         vdj_reference_path,
     out VdjRefFolder vdj_reference,
     src comp         "cr_vdj martian copy_vdj_reference",
+) using (
+    volatile = strict,
 )
 
 stage SUMMARIZE_VDJ_FILTERS(
@@ -114,7 +115,17 @@ stage SUMMARIZE_VDJ_FILTERS(
     out parquet  per_bc_filters,
     src comp     "cr_vdj martian summarize_vdj_filters",
 ) using (
-    mem_gb = 5,
+    mem_gb   = 5,
+    volatile = strict,
+)
+
+stage SUMMARIZE_INSERT_PRIMING(
+    in  json insert_priming_diagnostics,
+    in  json all_contig_annotations,
+    out json metrics_summary,
+    src comp "cr_vdj martian summarize_insert_priming",
+) using (
+    volatile = strict,
 )
 
 stage CREATE_BARCODE_CSV(
@@ -123,6 +134,8 @@ stage CREATE_BARCODE_CSV(
     in  map count_gem_well_map,
     out csv per_barcode_csv,
     src comp "cr_vdj martian create_barcode_csv",
+) using (
+    volatile = strict,
 )
 
 stage MAKE_VDJ_PLOTS(
@@ -137,7 +150,8 @@ stage MAKE_VDJ_PLOTS(
     out json   clonotype_info_json,
     src comp   "cr_vdj martian make_vdj_plots",
 ) using (
-    mem_gb = 1,
+    mem_gb   = 1,
+    volatile = strict,
 )
 
 stage RUN_ENCLONE(
@@ -152,9 +166,10 @@ stage RUN_ENCLONE(
     out bool         disable_vloupe,
     src comp         "cr_vdj martian assigner",
 ) using (
-    mem_gb  = 5,
-    threads = -4,
-    vmem_gb = 12,
+    mem_gb   = 3,
+    threads  = -4,
+    vmem_gb  = 12,
+    volatile = strict,
 )
 
 stage WRITE_CLONOTYPE_OUTS(
@@ -164,7 +179,8 @@ stage WRITE_CLONOTYPE_OUTS(
     out csv    clonotypes_csv,
     src comp   "cr_vdj martian write_clonotype_outs",
 ) using (
-    mem_gb = 8,
+    mem_gb   = 3,
+    volatile = strict,
 )
 
 stage FILL_CLONOTYPE_INFO(
@@ -174,14 +190,18 @@ stage FILL_CLONOTYPE_INFO(
     out json   all_contig_annotations_json,
     src comp   "cr_vdj martian fill_clonotype_info",
 ) using (
-    mem_gb = 2,
+    mem_gb   = 2,
+    volatile = strict,
 )
 
 stage HANDLE_NO_CLONOTYPING(
     in  ContigAnnotationSource contigs,
     in  bool                   disable_clonotyping,
+    in  bool                   restrict_to_gex_cells,
     out json                   final_contig_annotations,
     src comp                   "cr_vdj martian handle_no_clonotyping",
+) using (
+    volatile = strict,
 )
 
 stage WRITE_CONCAT_REF_OUTS(
@@ -194,8 +214,9 @@ stage WRITE_CONCAT_REF_OUTS(
     out fasta.fai concat_ref_fasta_fai,
     src comp      "cr_vdj martian write_concat_ref_outs",
 ) using (
-    mem_gb  = 12,
-    threads = 4,
+    mem_gb   = 8,
+    threads  = 4,
+    volatile = strict,
 )
 
 stage WRITE_CONSENSUS_BAM(
@@ -206,8 +227,9 @@ stage WRITE_CONSENSUS_BAM(
     out bam.bai consensus_bam_bai,
     src comp    "cr_vdj martian write_consensus_bam",
 ) using (
-    mem_gb  = 4,
-    threads = 4,
+    mem_gb   = 2,
+    threads  = 4,
+    volatile = strict,
 )
 
 stage WRITE_CONSENSUS_TXT(
@@ -218,8 +240,9 @@ stage WRITE_CONSENSUS_TXT(
     out csv       consensus_annotations_csv,
     src comp      "cr_vdj martian write_consensus_txt",
 ) using (
-    mem_gb  = 4,
-    threads = 1,
+    mem_gb   = 3,
+    threads  = 1,
+    volatile = strict,
 )
 
 stage ASSEMBLE_VDJ(
@@ -231,20 +254,25 @@ stage ASSEMBLE_VDJ(
     in  int               n50_n50_rpu,
     in  int               npairs,
     in  bool              denovo,
+    in  bool              allow_partial_v,
     in  path              inner_enrichment_primers,
     in  int               total_read_pairs,
     in  json              corrected_bc_counts,
     in  int               min_contig_length,
     in  int               max_reads_per_barcode,
-    out bam               contig_bam,
-    out bam.bai           contig_bam_bai,
+    in  bool              is_pd,
+    out bam               merged_contig_bam,
+    out json              contig_rename_map,
+    out json              insert_priming_diagnostics,
     out tsv               summary_tsv,
     out tsv               umi_summary_tsv,
+    out tsv               umi_assignment_summary_tsv,
     out uinfo.bincode     umi_info,
     out json              contig_annotations,
     out bdf.bincode       barcode_brief,
     out bd.bincode        barcode_full,
     out json[]            barcodes_in_chunks,
+    out json              summary,
     out txt               align_info,
     out fastq             unmapped_sample_fastq,
     src comp              "cr_vdj martian assembly",
@@ -252,13 +280,37 @@ stage ASSEMBLE_VDJ(
     in  bincode.lz4       chunk_rna_reads,
     in  int               chunk_id,
     in  VdjPrimers        primers,
+    out bam               contig_bam,
     out json              barcodes_in_chunk,
     out bd.bincode        barcode_data,
+) using (
+    volatile = strict,
+) retain (
+    insert_priming_diagnostics,
+)
+
+stage SPLIT_CONTIG_BAM(
+    in  bam     merged_contig_bam,
+    in  json    contig_rename_map,
+    out bam     contig_bam,
+    out bam.bai contig_bam_bai,
+    out bam     chimeric_contig_bam,
+    out bam.bai chimeric_contig_bam_bai,
+    src comp    "cr_vdj martian split_contig_bam",
+) using (
+    mem_gb   = 4,
+    threads  = 4,
+    volatile = strict,
+) retain (
+    chimeric_contig_bam,
+    chimeric_contig_bam_bai,
 )
 
 stage ASM_CALL_CELLS(
     in  string       receptor,
     in  bool         denovo,
+    in  int          min_junction_umis,
+    in  int          min_assembled_umis,
     in  path         vdj_reference_path,
     in  json         contig_annotations,
     in  bdf.bincode  barcode_brief,
@@ -266,9 +318,11 @@ stage ASM_CALL_CELLS(
     in  FilterSwitch filter_switch,
     out json         contig_annotations,
     out json.lz4     filter_diagnostics,
+    out json         summary,
     src comp         "cr_vdj martian asm_call_cells",
+) split (
 ) using (
-    mem_gb = 4,
+    volatile = strict,
 ) retain (
     filter_diagnostics,
 )
@@ -278,7 +332,7 @@ stage MAKE_EXACT_CLONOTYPES(
     out json exact_clonotypes,
     src comp "cr_vdj martian make_exact_clonotypes",
 ) using (
-    mem_gb = 4,
+    volatile = strict,
 )
 
 stage FILTER_EXACT_CLONOTYPES(
@@ -289,7 +343,8 @@ stage FILTER_EXACT_CLONOTYPES(
     out json.lz4 filter_diagnostics,
     src comp     "cr_vdj martian filter_exact_clonotypes",
 ) using (
-    mem_gb = 4,
+    mem_gb   = 3,
+    volatile = strict,
 ) retain (
     filter_diagnostics,
 )
@@ -300,6 +355,8 @@ stage CREATE_AIRR_TSV(
     in  map   gem_well_map,
     out tsv   airr_annotations,
     src comp  "cr_vdj martian airr_filter",
+) using (
+    volatile = strict,
 )
 
 stage WRITE_CONTIG_OUTS(
@@ -322,32 +379,35 @@ stage WRITE_CONTIG_OUTS(
     out json        all_contig_barcodes,
     out json        summary,
     src comp        "cr_vdj martian write_contig_outs",
+) using (
+    volatile = strict,
 )
 
 stage FILTER_SAMPLE_SPECIFIC(
-    in  json              contig_annotations,
-    in  map<ChemistryDef> vdj_chemistry_def,
-    in  fprint.json       sample_fingerprint,
-    in  csv               filtered_barcodes,
-    in  bool              is_antibody_only,
-    in  bool              is_non_targeted_gex,
-    in  json.lz4          filter_diagnostics,
-    out json              contig_annotations,
-    out json.lz4          filter_diagnostics,
-    src comp              "cr_vdj martian filter_sample_specific",
+    in  json         contig_annotations,
+    in  ChemistryDef vdj_chemistry_def,
+    in  string[]     sample_barcode_ids,
+    in  csv          filtered_barcodes,
+    in  bool         is_antibody_only,
+    in  json.lz4     filter_diagnostics,
+    out json         contig_annotations,
+    out json.lz4     filter_diagnostics,
+    src comp         "cr_vdj martian filter_sample_specific",
 ) using (
-    mem_gb = 4,
+    mem_gb   = 2,
+    volatile = strict,
 )
 
 stage MAKE_FILTER_SWITCH(
     in  bool         disable_count,
     in  bool         is_antibody_only,
-    in  bool         is_non_targeted_gex,
     in  bool         multiplet_filter,
     in  bool         shared_contig_filter,
     in  bool         umi_baseline_filter,
     out FilterSwitch filter_switch,
     src comp         "cr_vdj martian make_filter_switch",
+) using (
+    volatile = strict,
 )
 
 stage MERGE_PER_SAMPLE_ANNOTATIONS(
@@ -359,6 +419,8 @@ stage MERGE_PER_SAMPLE_ANNOTATIONS(
     out json         contig_annotations,
     out json         vdj_cells_per_tag_json,
     src comp         "cr_vdj martian merge_per_sample_annotations",
+) using (
+    volatile = strict,
 )
 
 stage WRITE_ANN_CSV(
@@ -366,27 +428,31 @@ stage WRITE_ANN_CSV(
     out csv  all_contig_annotations_csv,
     out csv  filtered_contig_annotations_csv,
     src comp "cr_vdj martian write_ann_csv",
+) using (
+    volatile = strict,
 )
 
 stage SUBSET_ASSEMBLY_OUTS(
-    in  bool              per_sample,
-    in  string            multiplexing_method,
-    in  map<ChemistryDef> vdj_chemistry_def,
-    in  fprint.json       sample_fingerprint,
-    in  json              contig_annotations,
-    in  json              merged_annotations,
-    in  int               total_read_pairs,
-    in  json              corrected_barcode_counts,
-    in  tsv               umi_summary,
-    in  bdf.bincode       barcode_brief,
-    in  bd.bincode        barcode_full,
-    out json              contig_annotations,
-    out int               total_read_pairs,
-    out json              corrected_barcode_counts,
-    out tsv               umi_summary,
-    out bdf.bincode       barcode_brief,
-    out bd.bincode        barcode_full,
-    src comp              "cr_vdj martian subset_assembly_outs",
+    in  bool         per_sample,
+    in  string       multiplexing_method,
+    in  ChemistryDef vdj_chemistry_def,
+    in  string[]     sample_barcode_ids,
+    in  json         contig_annotations,
+    in  json         merged_annotations,
+    in  int          total_read_pairs,
+    in  json         corrected_barcode_counts,
+    in  tsv          umi_summary,
+    in  bdf.bincode  barcode_brief,
+    in  bd.bincode   barcode_full,
+    out json         contig_annotations,
+    out int          total_read_pairs,
+    out json         corrected_barcode_counts,
+    out tsv          umi_summary,
+    out bdf.bincode  barcode_brief,
+    out bd.bincode   barcode_full,
+    src comp         "cr_vdj martian subset_assembly_outs",
+) using (
+    volatile = strict,
 )
 
 stage ASM_METRICS(
@@ -396,9 +462,11 @@ stage ASM_METRICS(
     in  path         inner_enrichment_primers,
     in  int          total_read_pairs,
     in  bd.bincode   barcode_full,
+    in  string       config_declared_platform,
     out json         metrics_summary_json,
     out txt          report,
     src comp         "cr_vdj martian asm_metrics",
 ) using (
-    mem_gb = 8,
+    mem_gb   = 8,
+    volatile = strict,
 )

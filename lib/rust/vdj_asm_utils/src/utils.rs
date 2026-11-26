@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 #[cfg(test)]
 use std::hash::{Hash, Hasher};
 #[cfg(test)]
@@ -122,7 +120,7 @@ pub mod tests {
     // using the lnaddexp_approx_arr() fn
     fn logaddexp_approx_arr(vals: &[f64], base: f64) -> f64 {
         let lnbase = base.ln();
-        let new_vals = vals.iter().map(|&x| x * lnbase).collect::<Vec<_>>();
+        let new_vals: Vec<_> = vals.iter().map(|&x| x * lnbase).collect();
         lnaddexp_approx_arr(&new_vals) / lnbase
     }
 
@@ -186,7 +184,6 @@ pub mod tests {
     }
 
     #[test]
-    #[allow(clippy::float_cmp)]
     fn test_argmax() {
         let vec: Vec<usize> = vec![0, 1, 5, 3, 2];
         let (i, m) = argmax(&vec).unwrap();
@@ -204,7 +201,6 @@ pub mod tests {
     }
 
     #[test]
-    #[allow(clippy::float_cmp)]
     fn test_logaddexp() {
         let lse_err = 0.01;
         // Test against values computed using Python's numpy

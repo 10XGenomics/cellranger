@@ -4,18 +4,18 @@
 //! In this case, we extract metrics from the pipestance scope, transform their
 //! data types and process possible alerts, then load them into output data
 //! structures.
-#![deny(missing_docs)]
 
 use super::websummary::{JsonMetricSummary, Section};
 use crate::alert::{AlertContext, AlertSpec};
 use crate::value::TryFromValue;
 use crate::{CountAndPercent, FloatAsInt, MakePretty, Percent};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use cr_types::websummary::{AlertConfig, ExtractMode, MetricEtlConfig};
+use cr_types::{AlertConfig, ExtractMode, MetricEtlConfig};
 use itertools::Itertools;
 use metric::{JsonReport, PercentMetric, TxHashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::assert_matches;
 use std::collections::{BTreeMap, HashMap};
 use std::marker::PhantomData;
 use toml;
@@ -105,8 +105,7 @@ impl MetricsProcessor {
                     metrics,
                     &self.transformers,
                 )
-                .with_context(|| key.clone())?
-                .into_iter(),
+                .with_context(|| key.clone())?,
             );
         }
         Ok(out)
@@ -156,10 +155,10 @@ impl MetricsProcessor {
         tier: MetricTier,
         section: Section,
     ) -> Result<JsonMetricSummary> {
-        assert!(matches!(
+        assert_matches!(
             config.extract,
             ExtractMode::Required | ExtractMode::Placeholder
-        ));
+        );
         Ok(extract_and_transform(
             config.json_key.as_ref().unwrap(),
             tier,
@@ -205,8 +204,6 @@ pub struct MetricConditions {
     pub has_gdna: Option<bool>,
     /// Include introns mode is/isn't set.
     pub include_introns: Option<bool>,
-    /// Has/doesn't have Q30 scores.
-    pub has_q30_scores: Option<bool>,
 }
 
 fn matches_option<T: PartialEq>(opt: Option<T>, val: T) -> bool {
@@ -226,7 +223,6 @@ impl MetricConditions {
             && matches_option(self.is_read_multiplexed, cond.is_read_multiplexed)
             && matches_option(self.is_rtl, cond.is_rtl)
             && matches_option(self.has_gdna, cond.has_gdna)
-            && matches_option(self.has_q30_scores, cond.has_q30_scores)
     }
 
     fn matches_section(&self, this_section: Section) -> bool {
@@ -258,8 +254,6 @@ pub struct ActiveConditions {
     pub has_gdna: bool,
     /// The parameter include-introns is enabled.
     pub include_introns: bool,
-    /// Has Q30 scores.
-    pub has_q30_scores: bool,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -577,6 +571,25 @@ mod test {
         load_metrics_etl()?;
         load_metrics_etl_vdj()?;
         load_metrics_etl_special()?;
+        Ok(())
+    }
+
+    /// The valid barcode metrics are optional, so a json_key that does not match the
+    /// key written to the VDJ metrics summary drops the row without any error.
+    /// Barcode correction writes VDJ metrics under the lowercase `vdj` prefix.
+    #[test]
+    fn test_vdj_valid_barcode_metrics_use_pipeline_keys() -> Result<()> {
+        let (lib_metrics_proc, _) = load_metrics_etl_vdj()?;
+        let group = &lib_metrics_proc.groups["vdj_physical_library_metrics"];
+        let json_key = |entry: &str| group.entry_info[entry].json_key.as_deref();
+        assert_eq!(
+            json_key("valid_gem_barcodes"),
+            Some("vdj_good_bc_in_gel_bead_frac")
+        );
+        assert_eq!(
+            json_key("valid_sample_barcodes"),
+            Some("vdj_good_bc_in_probe_frac")
+        );
         Ok(())
     }
 

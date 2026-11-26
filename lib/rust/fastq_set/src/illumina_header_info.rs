@@ -1,4 +1,6 @@
-#![expect(missing_docs)]
+//! Parse Illumina FASTQ header information
+
+use crate::bam_read_iter::BamReadMetrics;
 use crate::read_pair::ReadHeader;
 use crate::read_pair_iter::FastqSet;
 use anyhow::{Result, anyhow};
@@ -24,8 +26,12 @@ impl Default for IlluminaHeaderInfo {
 }
 
 impl FastqSet {
+    /// Parse the Illumina FASTQ header information from the first read in the FASTQ set.
     pub fn get_header_info(&self) -> Result<Option<IlluminaHeaderInfo>> {
-        let mut iter = self.clone().read_iter(ReadHeader::KeepId, None)?;
+        let mut bam_metrics = self.is_bam_path().then(BamReadMetrics::default);
+        let mut iter =
+            self.clone()
+                .read_iter(ReadHeader::KeepId, None, None, bam_metrics.as_mut())?;
 
         let read1 = iter
             .next()
@@ -72,13 +78,17 @@ mod test {
     use super::*;
     use crate::filenames::{LaneSpec, bcl2fastq};
     use crate::read_pair_iter::FastqSet;
-    use std::path::Path;
+    use universal_io::UniversalPath;
 
     #[test]
     fn test_parse_fastq_info() -> Result<()> {
         let path = "tests/filenames/bcl2fastq";
 
-        let fqs = bcl2fastq::find_fastqs(Path::new(path), &"Infected".into(), &LaneSpec::Any)?;
+        let fqs = bcl2fastq::find_fastqs(
+            &UniversalPath::from(path),
+            &"Infected".into(),
+            &LaneSpec::Any,
+        )?;
 
         let info = fqs[0].get_header_info()?;
 
@@ -97,8 +107,8 @@ mod test {
     #[test]
     fn weird_header_info() -> Result<()> {
         let fq = FastqSet {
-            r1: "tests/read_pair_iter/weird-header-R1.fastq".to_string(),
-            r2: Some("tests/read_pair_iter/weird-header-R2.fastq".to_string()),
+            r1: "tests/read_pair_iter/weird-header-R1.fastq".into(),
+            r2: Some("tests/read_pair_iter/weird-header-R2.fastq".into()),
             i1: None,
             i2: None,
             r1_interleaved: false,
@@ -119,8 +129,8 @@ mod test {
     #[test]
     fn weird_header2_info() -> Result<()> {
         let fq = FastqSet {
-            r1: "tests/read_pair_iter/weird-header2-R1.fastq".to_string(),
-            r2: Some("tests/read_pair_iter/weird-header2-R2.fastq".to_string()),
+            r1: "tests/read_pair_iter/weird-header2-R1.fastq".into(),
+            r2: Some("tests/read_pair_iter/weird-header2-R2.fastq".into()),
             i1: None,
             i2: None,
             r1_interleaved: false,
@@ -136,8 +146,8 @@ mod test {
     #[test]
     fn weird_header_csi_1376() -> Result<()> {
         let fq = FastqSet {
-            r1: "tests/read_pair_iter/csi-1376-R1.fastq".to_string(),
-            r2: Some("tests/read_pair_iter/csi-1376-R2.fastq".to_string()),
+            r1: "tests/read_pair_iter/csi-1376-R1.fastq".into(),
+            r2: Some("tests/read_pair_iter/csi-1376-R2.fastq".into()),
             i1: None,
             i2: None,
             r1_interleaved: false,

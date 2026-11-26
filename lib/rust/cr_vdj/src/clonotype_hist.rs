@@ -1,12 +1,14 @@
-#![expect(missing_docs)]
 use cr_websummary::{ChartWithHelp, PlotlyChart, TitleWithHelp};
 use plotly::layout::{Axis, AxisType, BarMode, HoverMode, Margin};
 use plotly::{Bar, Layout};
 use serde::Serialize;
 
+/// Proportions of clonotypes
 #[derive(Debug, Serialize, PartialEq, Clone)]
 pub enum ProportionsType {
+    /// A single sample
     SingleSample(Vec<f64>),
+    /// Multiple samples
     Aggr(Vec<(String, Vec<f64>)>),
 }
 
@@ -16,11 +18,14 @@ impl Default for ProportionsType {
     }
 }
 
+/// A clonotype histogram for the web summary
 #[derive(Debug, Serialize, PartialEq, Default, Clone)]
 #[serde(into = "ChartWithHelp")]
 pub struct ClonotypeHist {
+    /// IDs of the clonotypes
     pub ids: Vec<usize>,
-    pub proportions: ProportionsType, // One per origin
+    /// One per origin
+    pub proportions: ProportionsType,
 }
 
 const TITLE: &str = "Top 10 Clonotypes";

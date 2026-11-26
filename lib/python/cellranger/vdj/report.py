@@ -1,11 +1,13 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2017 10X Genomics, Inc. All rights reserved.
 #
+"""VDJ-specific metrics reporter and callbacks."""
 
+# pylint: disable=too-many-locals
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Collection, Iterable
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -13,7 +15,7 @@ from six import ensure_str
 
 import cellranger.constants as cr_constants
 import cellranger.library_constants as lib_constants
-import cellranger.report as cr_report  # pylint: disable=no-name-in-module
+import cellranger.report as cr_report
 import cellranger.segment as cr_segment
 import cellranger.utils as cr_utils
 import cellranger.vdj.annotations as vdj_annot
@@ -26,11 +28,8 @@ VDJ_DEPTH_BREAKS = list(range(0, 20, 1))
 VDJ_SOFTCLIP_BREAKS = list(range(0, 52, 2))
 VDJ_CONTIG_LENGTH_PERCENTILES = np.arange(0, 1.1, 0.05)
 
-from collections.abc import Collection, Iterable
-from typing import Any
 
-
-def vdj_metrics_dict(prefix=""):
+def vdj_metrics_dict(prefix=""):  # noqa: ANN001, ANN201
     """Construct the metrics dictionary for VDJ metrics."""
     # This is a method, rather than a global, so that it doesn't have to
     # construct the giant dictionary whenever the module is imported.
@@ -248,6 +247,7 @@ def vdj_metrics_dict(prefix=""):
 
 
 def is_barcode_corrected(raw_bc_seq: bytes, processed_bc_seq: bytes | None) -> bool:
+    """Return whether the processed barcode sequence differs from the raw one."""
     if processed_bc_seq is None:
         return False
 
@@ -256,18 +256,22 @@ def is_barcode_corrected(raw_bc_seq: bytes, processed_bc_seq: bytes | None) -> b
 
 
 class VdjReporter(cr_report.Reporter):
-    def __init__(self, prefix="", **kwargs):
+    """Reporter subclass that adds VDJ-specific metric callbacks."""
+
+    def __init__(self, prefix="", **kwargs):  # noqa: ANN001, ANN003, ANN204
         kwargs.update({"metrics_dict": vdj_metrics_dict(prefix)})
 
-        self.vdj_genes = [lib_constants.MULTI_REFS_PREFIX] + vdj_constants.VDJ_GENES
+        self.vdj_genes = [lib_constants.MULTI_REFS_PREFIX, *vdj_constants.VDJ_GENES]
         self.canonical_vdj_genes = [
-            lib_constants.MULTI_REFS_PREFIX
-        ] + vdj_constants.CANONICAL_VDJ_GENES
+            lib_constants.MULTI_REFS_PREFIX,
+            *vdj_constants.CANONICAL_VDJ_GENES,
+        ]
         self.canonical_vdj_genes_nomulti = vdj_constants.CANONICAL_VDJ_GENES
-        self.vdj_gene_pairs = [lib_constants.MULTI_REFS_PREFIX] + vdj_constants.VDJ_GENE_PAIRS
+        self.vdj_gene_pairs = [lib_constants.MULTI_REFS_PREFIX, *vdj_constants.VDJ_GENE_PAIRS]
         self.canonical_vdj_gene_pairs = [
-            lib_constants.MULTI_REFS_PREFIX
-        ] + vdj_constants.CANONICAL_VDJ_GENE_PAIRS
+            lib_constants.MULTI_REFS_PREFIX,
+            *vdj_constants.CANONICAL_VDJ_GENE_PAIRS,
+        ]
         self.canonical_vdj_gene_pairs_nomulti = vdj_constants.CANONICAL_VDJ_GENE_PAIRS
         self.vdj_clonotype_types = vdj_constants.VDJ_CLONOTYPE_TYPES
 
@@ -284,38 +288,46 @@ class VdjReporter(cr_report.Reporter):
 
         cr_report.Reporter.__init__(self, **kwargs)
 
-    def vdj_filter_barcodes_cb(
-        self, cell_barcodes, barcodes, counts, total_read_pairs, recovered_cells
+    def vdj_filter_barcodes_cb(  # noqa: ANN201
+        self,
+        cell_barcodes,  # noqa: ANN001
+        barcodes,  # noqa: ANN001
+        counts,  # noqa: ANN001
+        total_read_pairs,  # noqa: ANN001
+        recovered_cells,  # noqa: ANN001
     ):
-        self._get_metric_attr("vdj_filtered_bcs").set_value(len(cell_barcodes))
+        """Update filtered-barcode count and read-pair-fraction metrics for VDJ cell calling."""
+        self.get_metric_attr("vdj_filtered_bcs").set_value(len(cell_barcodes))
         cell_barcodes = set(cell_barcodes)
         cell_read_pairs = 0
         barcoded_read_pairs = 0
-        for bc, count in zip(barcodes, counts):
+        for bc, count in zip(barcodes, counts, strict=False):
             if bc in cell_barcodes:
                 cell_read_pairs += count
             barcoded_read_pairs += count
 
-        self._get_metric_attr("vdj_filtered_bcs_cum_frac").set_value(
+        self.get_metric_attr("vdj_filtered_bcs_cum_frac").set_value(
             cell_read_pairs, barcoded_read_pairs
         )
-        self._get_metric_attr("vdj_total_raw_read_pairs_per_filtered_bc").set_value(
+        self.get_metric_attr("vdj_total_raw_read_pairs_per_filtered_bc").set_value(
             total_read_pairs, len(cell_barcodes)
         )
 
-        self._get_metric_attr(
-            "vdj_filtered_bcs_relative_difference_from_recovered_cells"
-        ).set_value(len(cell_barcodes) - recovered_cells, recovered_cells)
+        self.get_metric_attr("vdj_filtered_bcs_relative_difference_from_recovered_cells").set_value(
+            len(cell_barcodes) - recovered_cells, recovered_cells
+        )
 
-    def vdj_assembly_cb(
+    def vdj_assembly_cb(  # noqa: ANN201
         self,
         umi_summary_df: pd.DataFrame | None,
         annotation_dicts: Iterable[vdj_annot.AnnotationDict],
         reference: vdj_reference.VdjReference,
-        prefix="",
+        prefix="",  # noqa: ANN001
+        umi_assignment_counts: tuple[int, int] | None = None,
     ):
+        """Update per-chain assembly UMI-count metrics from a barcode's contig annotations."""
         # build the chain:num_umis dict using contig_annotations_json
-        numis_by_chain: dict[str, int] = {key: 0 for key in self.vdj_genes}
+        numis_by_chain: dict[str, int] = dict.fromkeys(self.vdj_genes, 0)
         for annotation_dict in annotation_dicts:
             annot = vdj_annot.AnnotatedContig.from_dict(annotation_dict, reference)
             if prefix == "":
@@ -328,7 +340,7 @@ class VdjReporter(cr_report.Reporter):
                 numis_by_chain[ensure_str(chain)] += annot.umi_count
                 numis_by_chain[lib_constants.MULTI_REFS_PREFIX] += annot.umi_count
 
-        def exclusive_count_mismatch(chain):
+        def exclusive_count_mismatch(chain):  # noqa: ANN001, ANN202
             assert isinstance(chain, str)
             for chains in vdj_constants.EXCLUSIVE_VDJ_GENES:  # type: list[str]
                 if chain in chains:
@@ -343,36 +355,42 @@ class VdjReporter(cr_report.Reporter):
             if exclusive_count_mismatch(chain):
                 continue
 
-            self._get_metric_attr(prefix + "vdj_assembly_umis_per_cell_median", chain).add(
+            self.get_metric_attr(prefix + "vdj_assembly_umis_per_cell_median", chain).add(
                 numis_by_chain[chain]
             )
-            self._get_metric_attr(prefix + "vdj_assembly_umis_per_cell_distribution", chain).add(
+            self.get_metric_attr(prefix + "vdj_assembly_umis_per_cell_distribution", chain).add(
                 numis_by_chain[chain]
             )
 
-        if umi_summary_df is None:
+        if umi_assignment_counts is not None:
+            good_umi_count, unassigned_good_umi_count = umi_assignment_counts
+            frac_unassigned = (
+                float("nan") if good_umi_count == 0 else unassigned_good_umi_count / good_umi_count
+            )
+        elif umi_summary_df is None:
             frac_unassigned = 0.0
         else:
             good_umi_df = umi_summary_df[umi_summary_df["good_umi"] & (umi_summary_df["reads"] > 2)]
-            frac_unassigned = np.mean(pd.isnull(good_umi_df.contigs))
+            frac_unassigned = np.mean(pd.isnull(good_umi_df.contigs))  # noqa: PD003
 
-        self._get_metric_attr(prefix + "vdj_assembly_mean_unassembled_umis_frac").add(
+        self.get_metric_attr(prefix + "vdj_assembly_mean_unassembled_umis_frac").add(
             frac_unassigned
         )
 
-    def vdj_barcode_contig_cb(
+    def vdj_barcode_contig_cb(  # noqa: ANN201, PLR0912, PLR0915
         self,
-        barcode,
+        barcode,  # noqa: ANN001
         contigs: Collection[tuple[Any, bytes]],
         annotation_dicts: Collection[vdj_annot.AnnotationDict],
         reference: vdj_reference.VdjReference,
-        prefix="",
+        prefix="",  # noqa: ANN001
     ):
+        """Update per-barcode VDJ contig assembly metrics from a barcode's contigs and annotations."""
         bc_fields = {"barcode": barcode}
         assert len(contigs) == len(annotation_dicts)
 
         # Count whether the assembly was succesfully generated
-        self._get_metric_attr(prefix + "vdj_assembly_assembled_bcs_frac").add(
+        self.get_metric_attr(prefix + "vdj_assembly_assembled_bcs_frac").add(
             1, filter=len(contigs) > 0
         )
 
@@ -390,7 +408,7 @@ class VdjReporter(cr_report.Reporter):
         for gene in self.vdj_genes:
             assert isinstance(gene, str)
 
-        for (_, contig_seq), annotation_dict in zip(contigs, annotation_dicts):
+        for (_, contig_seq), annotation_dict in zip(contigs, annotation_dicts, strict=False):
             annotation = vdj_annot.AnnotatedContig.from_dict(annotation_dict, reference)
             assert isinstance(contig_seq, bytes)
             if not annotation.high_confidence:
@@ -404,18 +422,18 @@ class VdjReporter(cr_report.Reporter):
             # First count unannotated vs annotated
             if contig_gene is None:
                 # Unannotated
-                self._get_metric_attr(prefix + "vdj_assembly_unannotated_contig_frac").add(
+                self.get_metric_attr(prefix + "vdj_assembly_unannotated_contig_frac").add(
                     1, filter=True
                 )
             else:
                 contig_gene = ensure_str(contig_gene)
                 assert isinstance(contig_gene, str)
-                self._get_metric_attr(prefix + "vdj_assembly_unannotated_contig_frac").add(
+                self.get_metric_attr(prefix + "vdj_assembly_unannotated_contig_frac").add(
                     1, filter=False
                 )
 
             # Next count chimeras - overwrites contig_gene for use below
-            chimeric_contig_frac = self._get_metric_attr(
+            chimeric_contig_frac = self.get_metric_attr(
                 prefix + "vdj_assembly_chimeric_contig_frac"
             )
             if contig_gene == "Multi":
@@ -433,22 +451,22 @@ class VdjReporter(cr_report.Reporter):
 
                 # Contig length
                 if is_gene:
-                    self._get_metric_attr(prefix + "vdj_assembly_median_contig_length", gene).add(
+                    self.get_metric_attr(prefix + "vdj_assembly_median_contig_length", gene).add(
                         len(contig_seq)
                     )
 
                 # Contig VDJ detection
-                self._get_metric_attr(prefix + "vdj_assembly_v_detected_contig_frac", gene).add(
+                self.get_metric_attr(prefix + "vdj_assembly_v_detected_contig_frac", gene).add(
                     1, filter=is_gene and len(v_hits) > 0
                 )
 
-                self._get_metric_attr(prefix + "vdj_assembly_vj_detected_contig_frac", gene).add(
+                self.get_metric_attr(prefix + "vdj_assembly_vj_detected_contig_frac", gene).add(
                     1, filter=is_gene and len(v_hits) > 0 and len(j_hits) > 0
                 )
 
                 is_full_len_contig = annotation.has_full_length_vj_hit()
 
-                self._get_metric_attr(prefix + "vdj_assembly_full_len_contig_frac", gene).add(
+                self.get_metric_attr(prefix + "vdj_assembly_full_len_contig_frac", gene).add(
                     1, filter=is_gene and is_full_len_contig
                 )
 
@@ -463,43 +481,43 @@ class VdjReporter(cr_report.Reporter):
                         if annotation.productive:
                             gene_prod_cdrs[gene].add(annotation.get_cdr_seq())
                     quals = annotation.get_vj_quals()
-                    if not quals is None and len(quals) > 0 and np.all(quals > 40):
+                    if quals is not None and len(quals) > 0 and np.all(quals > 40):
                         q40_genes.add(gene)
 
         for gene in self.vdj_genes:
             if gene == lib_constants.MULTI_REFS_PREFIX:
                 bc_gene_count = sum(contig_type_counts.get(g, 0) for g in self.vdj_genes)
                 gene_is_full_len = len(full_len_genes) > 0
-                gene_is_highQ = len(q40_genes) > 0
+                gene_is_highQ = len(q40_genes) > 0  # noqa: N806
             else:
                 bc_gene_count = contig_type_counts.get(gene, 0)
                 gene_is_full_len = gene in full_len_genes
-                gene_is_highQ = gene in q40_genes
+                gene_is_highQ = gene in q40_genes  # noqa: N806
 
             bc_fields[gene + "_count"] = bc_gene_count
             bc_fields[gene + "_full_len_count"] = sum(1 for g in full_len_genes if g == gene)
             bc_fields[gene + "_q40_count"] = sum(1 for g in full_len_genes if g == gene)
 
-            self._get_metric_attr(prefix + "vdj_assembly_contigs_per_bc", gene).add(bc_gene_count)
+            self.get_metric_attr(prefix + "vdj_assembly_contigs_per_bc", gene).add(bc_gene_count)
 
-            self._get_metric_attr(prefix + "vdj_assembly_contig_bc_frac", gene).add(
+            self.get_metric_attr(prefix + "vdj_assembly_contig_bc_frac", gene).add(
                 1, filter=bc_gene_count > 0
             )
 
-            self._get_metric_attr(prefix + "vdj_assembly_contig_full_len_bc_frac", gene).add(
+            self.get_metric_attr(prefix + "vdj_assembly_contig_full_len_bc_frac", gene).add(
                 1, filter=gene_is_full_len
             )
 
-            self._get_metric_attr(prefix + "vdj_assembly_contig_full_len_q40_bc_frac", gene).add(
+            self.get_metric_attr(prefix + "vdj_assembly_contig_full_len_q40_bc_frac", gene).add(
                 1, filter=gene_is_highQ
             )
 
             if gene != lib_constants.MULTI_REFS_PREFIX:
-                self._get_metric_attr(prefix + "vdj_assembly_cdr_detected_bc_frac", gene).add(
+                self.get_metric_attr(prefix + "vdj_assembly_cdr_detected_bc_frac", gene).add(
                     1, filter=len(gene_cdrs[gene]) > 0
                 )
 
-                self._get_metric_attr(prefix + "vdj_assembly_prod_cdr_bc_frac", gene).add(
+                self.get_metric_attr(prefix + "vdj_assembly_prod_cdr_bc_frac", gene).add(
                     1, filter=len(gene_prod_cdrs[gene]) > 0
                 )
 
@@ -507,19 +525,19 @@ class VdjReporter(cr_report.Reporter):
                 bc_fields[gene + "_prod_cdr_count"] = len(gene_prod_cdrs[gene])
 
                 if len(gene_cdrs[gene]) > 0:
-                    self._get_metric_attr(prefix + "vdj_assembly_gt1cdr_cdrPosBc_frac", gene).add(
+                    self.get_metric_attr(prefix + "vdj_assembly_gt1cdr_cdrPosBc_frac", gene).add(
                         1, filter=len(gene_cdrs[gene]) > 1
                     )
 
-                    self._get_metric_attr(
+                    self.get_metric_attr(
                         prefix + "vdj_assembly_gt1prodCdr_cdrPosBc_frac", gene
                     ).add(1, filter=len(gene_prod_cdrs[gene]) > 1)
 
                     # Chech for multiple occurrences of the same CDR
                     mult_cdrs = np.any(np.array([cdr_counts[gene][g] for g in gene_cdrs[gene]]) > 1)
-                    self._get_metric_attr(
-                        prefix + "vdj_assembly_mult_cdrs_cdrPosBc_frac", gene
-                    ).add(1, filter=mult_cdrs)
+                    self.get_metric_attr(prefix + "vdj_assembly_mult_cdrs_cdrPosBc_frac", gene).add(
+                        1, filter=mult_cdrs
+                    )
 
         pairs_detected = set()
         full_len_pairs = set()
@@ -545,7 +563,7 @@ class VdjReporter(cr_report.Reporter):
                 q40_pairs.add(gene_pair)
 
         for gene_pair in self.vdj_gene_pairs:
-            self._get_metric_attr(
+            self.get_metric_attr(
                 prefix + "vdj_assembly_contig_pair_detected_bc_frac", gene_pair
             ).add(
                 1,
@@ -553,7 +571,7 @@ class VdjReporter(cr_report.Reporter):
                 or (gene_pair == lib_constants.MULTI_REFS_PREFIX and len(pairs_detected) > 0),
             )
 
-            self._get_metric_attr(
+            self.get_metric_attr(
                 prefix + "vdj_assembly_contig_pair_full_len_bc_frac", gene_pair
             ).add(
                 1,
@@ -566,11 +584,11 @@ class VdjReporter(cr_report.Reporter):
                     gene in full_len_genes for gene in vdj_utils.get_genes_in_pair(gene_pair)
                 )
                 # Fraction of cells with pair over cells with any gene of the pair
-                self._get_metric_attr(prefix + "vdj_assembly_pairing_efficiency", gene_pair).add(
+                self.get_metric_attr(prefix + "vdj_assembly_pairing_efficiency", gene_pair).add(
                     int(any_detected), filter=gene_pair in full_len_pairs
                 )
 
-            self._get_metric_attr(
+            self.get_metric_attr(
                 prefix + "vdj_assembly_contig_pair_full_len_q40_bc_frac", gene_pair
             ).add(
                 1,
@@ -582,123 +600,129 @@ class VdjReporter(cr_report.Reporter):
                 gene_pair == lib_constants.MULTI_REFS_PREFIX and len(productive_pairs) > 0
             )
             if prod_pair:
-                self._get_metric_attr(
+                self.get_metric_attr(
                     prefix + "vdj_assembly_contig_pair_productive_full_len_bc_count", gene_pair
                 ).add(1)
 
-            self._get_metric_attr(
+            self.get_metric_attr(
                 prefix + "vdj_assembly_contig_pair_productive_full_len_bc_frac", gene_pair
             ).add(1, filter=prod_pair)
 
             # Frac cells paired, conditional on the presence of a single productive contig
             if len(productive_contigs) > 0:
-                self._get_metric_attr(
+                self.get_metric_attr(
                     prefix + "vdj_assembly_gt0prodcdr_contig_pair_productive_full_len_bc_frac",
                     gene_pair,
                 ).add(1, filter=prod_pair)
 
         return bc_fields
 
-    def contig_mapping_frac_statistics_cb(self, contig_read_iter, contig_length, strand):
+    def contig_mapping_frac_statistics_cb(  # noqa: ANN201, PLR0915
+        self,
+        contig_read_iter,  # noqa: ANN001
+        contig_length,  # noqa: ANN001
+        strand,  # noqa: ANN001
+    ):
         """Calculate basic mapping statistics on how well VDJ reads map back to contigs.
 
         Used in ALIGN_READS_TO_CONTIGS_PD
 
         Args:
             contig_read_iter: iterator of reads in aligned to a single contig
+            contig_length: length in bases of the contig the reads were aligned to
             strand (string): + or - to indicate library orientation (MRO argument strand, for example)
         """
         # Get all the metrics from reporter
-        mapping_frac: cr_report.PercentMetric = self._get_metric_attr("vdj_contig_mapping_frac")
-        chimera_frac: cr_report.PercentMetric = self._get_metric_attr("vdj_contig_chimera_frac")
-        read_pair_improper_pair_frac: cr_report.PercentMetric = self._get_metric_attr(
+        mapping_frac: cr_report.PercentMetric = self.get_metric_attr("vdj_contig_mapping_frac")
+        chimera_frac: cr_report.PercentMetric = self.get_metric_attr("vdj_contig_chimera_frac")
+        read_pair_improper_pair_frac: cr_report.PercentMetric = self.get_metric_attr(
             "vdj_contig_improper_pair_frac"
         )
-        antisense_pair_frac: cr_report.PercentMetric = self._get_metric_attr(
+        antisense_pair_frac: cr_report.PercentMetric = self.get_metric_attr(
             "vdj_contig_antisense_pair_frac"
         )
-        single_read_mapped_frac: cr_report.PercentMetric = self._get_metric_attr(
+        single_read_mapped_frac: cr_report.PercentMetric = self.get_metric_attr(
             "vdj_contig_single_read_mapping_frac"
         )
 
-        mismatch_histogram: cr_report.HistogramMetric = self._get_metric_attr(
+        mismatch_histogram: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_mismatch_histogram"
         )
-        insertion_histogram: cr_report.HistogramMetric = self._get_metric_attr(
+        insertion_histogram: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_insertion_histogram"
         )
-        deletion_histogram: cr_report.HistogramMetric = self._get_metric_attr(
+        deletion_histogram: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_deletion_histogram"
         )
-        mismatch_frac: cr_report.PercentMetric = self._get_metric_attr("vdj_contig_mismatch_frac")
-        insertion_frac: cr_report.PercentMetric = self._get_metric_attr("vdj_contig_insertion_frac")
-        deletion_frac: cr_report.PercentMetric = self._get_metric_attr("vdj_contig_deletion_frac")
+        mismatch_frac: cr_report.PercentMetric = self.get_metric_attr("vdj_contig_mismatch_frac")
+        insertion_frac: cr_report.PercentMetric = self.get_metric_attr("vdj_contig_insertion_frac")
+        deletion_frac: cr_report.PercentMetric = self.get_metric_attr("vdj_contig_deletion_frac")
 
-        min_depth_histogram: cr_report.HistogramMetric = self._get_metric_attr(
+        min_depth_histogram: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_min_depth_histogram"
         )
-        min_q40_depth_histogram: cr_report.HistogramMetric = self._get_metric_attr(
+        min_q40_depth_histogram: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_min_q40_depth_histogram"
         )
-        mean_depth: cr_report.MeanMetric = self._get_metric_attr("vdj_contig_mean_depth")
-        mean_q40_depth: cr_report.MeanMetric = self._get_metric_attr("vdj_contig_mean_q40_depth")
-        mean_depth_histogram: cr_report.HistogramMetric = self._get_metric_attr(
+        mean_depth: cr_report.MeanMetric = self.get_metric_attr("vdj_contig_mean_depth")
+        mean_q40_depth: cr_report.MeanMetric = self.get_metric_attr("vdj_contig_mean_q40_depth")
+        mean_depth_histogram: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_mean_depth_histogram"
         )
-        mean_q40_depth_histogram: cr_report.HistogramMetric = self._get_metric_attr(
+        mean_q40_depth_histogram: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_mean_q40_depth_histogram"
         )
 
-        depth_at_contig_percentiles: cr_report.HistogramMetric = self._get_metric_attr(
+        depth_at_contig_percentiles: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_depth_at_contig_percentiles"
         )
-        q40_depth_at_contig_percentiles: cr_report.HistogramMetric = self._get_metric_attr(
+        q40_depth_at_contig_percentiles: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_q40_depth_at_contig_percentiles"
         )
 
-        soft_clipped_r1_three_prime_histogram: cr_report.HistogramMetric = self._get_metric_attr(
+        soft_clipped_r1_three_prime_histogram: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_soft_clipped_bases_r1_three_prime_histogram"
         )
-        soft_clipped_r1_five_prime_histogram: cr_report.HistogramMetric = self._get_metric_attr(
+        soft_clipped_r1_five_prime_histogram: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_soft_clipped_bases_r1_five_prime_histogram"
         )
-        soft_clipped_r1_three_prime_mean: cr_report.MeanMetric = self._get_metric_attr(
+        soft_clipped_r1_three_prime_mean: cr_report.MeanMetric = self.get_metric_attr(
             "vdj_contig_soft_clipped_bases_r1_three_prime_mean"
         )
-        soft_clipped_r1_five_prime_mean: cr_report.MeanMetric = self._get_metric_attr(
+        soft_clipped_r1_five_prime_mean: cr_report.MeanMetric = self.get_metric_attr(
             "vdj_contig_soft_clipped_bases_r1_five_prime_mean"
         )
-        soft_clipped_r1_three_prime_frac: cr_report.PercentMetric = self._get_metric_attr(
+        soft_clipped_r1_three_prime_frac: cr_report.PercentMetric = self.get_metric_attr(
             "vdj_contig_soft_clipped_bases_r1_three_prime_frac"
         )
-        soft_clipped_r1_five_prime_frac: cr_report.PercentMetric = self._get_metric_attr(
+        soft_clipped_r1_five_prime_frac: cr_report.PercentMetric = self.get_metric_attr(
             "vdj_contig_soft_clipped_bases_r1_five_prime_frac"
         )
-        soft_clipped_r2_three_prime_histogram: cr_report.HistogramMetric = self._get_metric_attr(
+        soft_clipped_r2_three_prime_histogram: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_soft_clipped_bases_r2_three_prime_histogram"
         )
-        soft_clipped_r2_five_prime_histogram: cr_report.HistogramMetric = self._get_metric_attr(
+        soft_clipped_r2_five_prime_histogram: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_soft_clipped_bases_r2_five_prime_histogram"
         )
-        soft_clipped_r2_three_prime_mean: cr_report.MeanMetric = self._get_metric_attr(
+        soft_clipped_r2_three_prime_mean: cr_report.MeanMetric = self.get_metric_attr(
             "vdj_contig_soft_clipped_bases_r2_three_prime_mean"
         )
-        soft_clipped_r2_five_prime_mean: cr_report.MeanMetric = self._get_metric_attr(
+        soft_clipped_r2_five_prime_mean: cr_report.MeanMetric = self.get_metric_attr(
             "vdj_contig_soft_clipped_bases_r2_five_prime_mean"
         )
-        soft_clipped_r2_three_prime_frac: cr_report.PercentMetric = self._get_metric_attr(
+        soft_clipped_r2_three_prime_frac: cr_report.PercentMetric = self.get_metric_attr(
             "vdj_contig_soft_clipped_bases_r2_three_prime_frac"
         )
-        soft_clipped_r2_five_prime_frac: cr_report.PercentMetric = self._get_metric_attr(
+        soft_clipped_r2_five_prime_frac: cr_report.PercentMetric = self.get_metric_attr(
             "vdj_contig_soft_clipped_bases_r2_five_prime_frac"
         )
-        median_insert_size: cr_report.MedianMetric = self._get_metric_attr(
+        median_insert_size: cr_report.MedianMetric = self.get_metric_attr(
             "vdj_contig_median_insert_size"
         )
-        insert_size_histogram: cr_report.HistogramMetric = self._get_metric_attr(
+        insert_size_histogram: cr_report.HistogramMetric = self.get_metric_attr(
             "vdj_contig_insert_size_histogram"
         )
-        iqr_insert_size: cr_report.IQRMetric = self._get_metric_attr("vdj_contig_iqr_insert_size")
+        iqr_insert_size: cr_report.IQRMetric = self.get_metric_attr("vdj_contig_iqr_insert_size")
 
         # Calculate metrics over all reads
         contig_coverage = None
@@ -817,15 +841,17 @@ class VdjReporter(cr_report.Reporter):
             np.array_split(contig_coverage, len(VDJ_CONTIG_LENGTH_PERCENTILES)),
             np.array_split(contig_q40_coverage, len(VDJ_CONTIG_LENGTH_PERCENTILES)),
             VDJ_CONTIG_LENGTH_PERCENTILES,
+            strict=False,
         ):
             depth_at_contig_percentiles.add(percentile, int(depth.mean()))
             q40_depth_at_contig_percentiles.add(percentile, int(q40_depth.mean()))
 
-    def vdj_barcode_cb(self, raw_bc, processed_bc):
-        self._get_metric_attr("vdj_corrected_bc_frac").add(
+    def vdj_barcode_cb(self, raw_bc, processed_bc):  # noqa: ANN001, ANN201
+        """Update barcode correction and validity metrics for a single VDJ read."""
+        self.get_metric_attr("vdj_corrected_bc_frac").add(
             1, filter=is_barcode_corrected(raw_bc, processed_bc)
         )
-        self._get_metric_attr("vdj_good_bc_frac").add(1, filter=processed_bc)
+        self.get_metric_attr("vdj_good_bc_frac").add(1, filter=processed_bc)
 
         if processed_bc:
-            self._get_metric_attr("barcode_reads").add(processed_bc)
+            self.get_metric_attr("barcode_reads").add(processed_bc)

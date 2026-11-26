@@ -1,39 +1,33 @@
 //! Martian stage ALIGN_AND_COUNT
-#![deny(missing_docs)]
 
 use super::write_minimap_index::MinimapIndex;
 use crate::BcUmiInfoShardFile;
 use crate::align_and_count_metrics::StageVisitor;
 use crate::align_metrics::{BarcodeMetrics, LibFeatThenBarcodeOrder};
-use crate::aligner::{Align, Aligner, AlignmentOptions, BarcodeSummary, MAX_ANNOTATIONS_IN_MEM};
+use crate::aligner::{
+    Align, Aligner, AlignmentOptions, BarcodeSummary, MAX_ANNOTATIONS_IN_MEM, PosReadsSenders,
+};
 use crate::barcode_sort::BarcodeOrder;
-use crate::minimap2::MinimapReference;
+use crate::minimap2::{MinimapReference, Preset};
 use crate::parquet_file::{ParquetFile, ParquetWriter, PerReadGapAlignRow};
 #[cfg(feature = "tenx_internal")]
 use crate::stages::internal::V1PatternFixParams;
 #[cfg(feature = "tenx_source_available")]
 use crate::stages::stubs::V1PatternFixParams;
 use crate::types::{BarcodeMetricsShardFile, ReadShardFile, ReadSpillFormat};
-use anyhow::{Error, Result, anyhow, bail, ensure};
+use anyhow::{Context, Error, Result, anyhow, ensure};
 use barcode::Barcode;
-use cr_bam::bam::{BamPosSort, is_unmapped_to_any};
-use cr_bam::constants::{
-    ALN_BC_DISK_CHUNK_SZ, ALN_BC_GIB, ALN_BC_ITEM_BUFFER_SZ, ALN_BC_SEND_BUFFER_SZ,
+use cr_bam::{
+    ALN_BAM_BUFFER_SZ, ALN_BC_DISK_CHUNK_SZ, ALN_BC_GIB, ALN_BC_ITEM_BUFFER_SZ,
+    ALN_BC_SEND_BUFFER_SZ, BamPosSort,
 };
-use cr_types::chemistry::{ChemistryDefs, ChemistryDefsExt};
-use cr_types::in_flight::{Reservation, TryIntoIterator};
-use cr_types::probe_set::{
-    MappedGap, MappedGapAlignmentInfo, ProbeSetReference, ProbeSetReferenceMetadata,
-};
-use cr_types::reference::feature_checker::compute_feature_dist;
-use cr_types::reference::probe_set_reference::TargetSetFile;
-use cr_types::rna_read::{RnaChunk, RnaRead};
-use cr_types::spill_vec::SpillVec;
-use cr_types::types::{BarcodeSetFormat, BcUmiInfo, FeatureBarcodeCount, ProbeBarcodeCount};
 use cr_types::{
-    AlignShardFile, AlignerParam, BarcodeThenFeatureOrder, CountShardFile, FeatureCountFormat,
-    FeatureReferenceFormat, MinimapPreset, PerLibrarySortedBarcodeCounts, SamHeaderFile,
-    SortedBarcodeCountFile,
+    AlignShardFile, AlignerParam, AlignerSettings, BarcodeSetFormat, BarcodeThenFeatureOrder,
+    BcUmiInfo, ChemistryDefs, ChemistryDefsExt, CountShardFile, FeatureBarcodeCount,
+    FeatureCountFormat, FeatureReferenceFormat, LibraryType, MappedGap, MappedGapAlignmentInfo,
+    MinimapPreset, PerLibrarySortedBarcodeCounts, ProbeBarcodeCount, ProbeSetReference,
+    Reservation, RnaChunk, RnaRead, SamHeaderFile, SequencingPlatform, SortedBarcodeCountFile,
+    SpillVec, TargetSetPath, TryIntoIterator, UmiCount, compute_feature_dist,
 };
 use fastq_set::WhichEnd;
 use itertools::{Itertools, zip_eq};
@@ -44,36 +38,34 @@ use martian_filetypes::bin_file::BinaryFormat;
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::tabular_file::CsvFile;
 use martian_filetypes::{FileTypeRead, FileTypeWrite, LazyFileTypeIO, LazyWrite};
-use metric::TxHashSet;
-use minimap2::Preset;
+use metric::{TxHashMap, TxHashSet};
 use orbit::{StarReference, StarSettings};
 use par_proc::{MAX_ITEMS_IN_MEM, Proc, group_by_processor};
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
-use rust_htslib::bam::header::{Header, HeaderRecord};
 use rust_htslib::bam::{HeaderView, Record};
 use serde::{Deserialize, Serialize};
 use shardio::{Range, ShardReader, ShardSender, ShardWriter};
-use std::borrow::Borrow;
 use std::cmp::{Reverse, max};
-use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use transcriptome::Bed12Format;
-use tx_annotation::read::{
-    AnnotationFiles, AnnotationInfo, ReadAnnotations, ReadAnnotationsFormat, ReadAnnotator,
-    RecordAnnotation,
+use tx_annotation::{
+    AnnotatedReadVisitor, AnnotationFiles, AnnotationInfo, ReadAnnotations, ReadAnnotationsFormat,
+    ReadAnnotator, RecordAnnotation,
 };
-use tx_annotation::visitor::AnnotatedReadVisitor;
 
 /// Default value for the stage parameter transcriptome_min_score, STAR parameter --outFilterScoreMin.
 pub const DEFAULT_TRANSCRIPTOME_MIN_SCORE: usize = 30;
 
 const RNA_READ_SZ: usize = 1024;
-const RNA_READ_LONG_SZ: usize = 1024 * 32;
+/// Estimated memory per in-flight read for minimap2 (long reads). Measured at about 2-4 KiB per
+/// read for reads averaging ~750 bases, and about 3.5 KiB per annotation (`ANN_LONG_SZ`).
+const RNA_READ_LONG_SZ: usize = 1024 * 2;
 const ANN_SZ: usize = RNA_READ_SZ * 3; // RnaRead + BamRecords
 const ANN_LONG_SZ: usize = RNA_READ_LONG_SZ * 3; // RnaRead + BamRecords
-const BAM_BUFFER_SZ: usize = 500_000;
+/// Flat memory in GiB added to the minimap2 estimate for process overhead that the other terms
+/// do not model, such as per-worker aligner scratch space and allocator slack.
+const MINIMAP2_MEM_HEADROOM_GB: f64 = 4.0;
 
 /// maximum numbers of reads to sample for VISIT_ANNOTATED_READS_PD
 /// we don't need to look at all reads for those metrics.
@@ -101,7 +93,7 @@ pub struct StageInputs {
     pub feature_reference_binary: FeatureReferenceFormat,
 
     /// The target panel CSV file.
-    pub target_set: Option<TargetSetFile>,
+    pub target_set: Option<TargetSetPath>,
 
     /// The minimap genome index.
     pub minimap_index: Option<MinimapIndex>,
@@ -109,8 +101,11 @@ pub struct StageInputs {
 
     pub chemistry_defs: ChemistryDefs,
 
-    pub aligner: Option<AlignerParam>,
-    pub minimap_preset: Option<MinimapPreset>,
+    /// The sequencing platform of each library (declared, else implied by the
+    /// FASTQ mode). If absent, all libraries are treated as Illumina.
+    pub config_inferred_platforms: Option<TxHashMap<LibraryType, SequencingPlatform>>,
+
+    pub aligner_settings: AlignerSettings,
     pub include_exons: bool,
     pub include_introns: bool,
     pub is_pd: bool,
@@ -150,6 +145,9 @@ pub struct StageInputs {
     pub barcode_subset: Option<BarcodeSetFormat>,
 
     pub v1_pattern_fix_params: Option<V1PatternFixParams>,
+
+    /// Minimum number of CRISPR reads required for a UMI to be counted.
+    pub min_crispr_reads_per_umi: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize, MartianStruct)]
@@ -222,8 +220,9 @@ const READS_PER_CHUNK_LONG: usize = 3_750_000;
 /// Run this many heavyweight alignment workers. This number will essentially
 /// determine how many CPUs the chunk uses, since I/O is small compared to
 /// alignment.
-const STAR_WORKERS: usize = 4;
-const NUM_MARTIAN_THREADS: usize = STAR_WORKERS;
+const STAR_WORKERS: usize = 8;
+const STAR_NUM_MARTIAN_THREADS: usize = STAR_WORKERS;
+const DEFAULT_NUM_MARTIAN_THREADS: usize = 4;
 /// Run this many lightweight workers that are only doing probe alignment.
 /// In this configuration, total core usage is essentially determined by how
 /// fast the reader can go plus the amount of work we need to do for each
@@ -232,6 +231,36 @@ const NUM_MARTIAN_THREADS: usize = STAR_WORKERS;
 /// Empircally-speaking, amortized CPU usage was still about 4 cores in this
 /// configuration on fast storage, so we still only reserve 4 martian threads.
 const HURTLE_ONLY_WORKERS: usize = 8;
+
+/// Number of reads of one barcode kept in memory before the rest spills to disk.
+///
+/// Minimap2 reads cost milliseconds each, so a barcode with hundreds of thousands of reads
+/// occupies one worker for many minutes. Keeping such a barcode entirely in memory fills the
+/// shared in-flight limit and starves the other workers; spilling past this threshold keeps the
+/// producer ahead of the workers. Other aligners keep the in-flight limit as their threshold.
+const MINIMAP2_SPILL_THRESHOLD: usize = 1 << 16;
+
+/// Per-barcode spill threshold for `aligner`.
+fn spill_threshold(aligner: AlignerParam) -> usize {
+    match aligner {
+        AlignerParam::Minimap2 => MINIMAP2_SPILL_THRESHOLD,
+        AlignerParam::Star | AlignerParam::Hurtle => MAX_ITEMS_IN_MEM,
+    }
+}
+
+/// Per-chunk memory floor in GiB, covering the process baseline and small references.
+const BASE_MEM_GB: f64 = 4.0;
+/// Memory in GiB beyond the probe set reference estimate when the probe set reference
+/// dominates: the process baseline, the dummy BAM header with one reference sequence per
+/// probe, and allocator slack.
+const PROBE_REF_OVERHEAD_GB: f64 = 1.0;
+
+/// Return the memory in GiB that a chunk needs before processing any reads:
+/// the larger of `BASE_MEM_GB` and the probe set reference plus its overhead,
+/// plus `aligner_ref_gb` for the transcriptome aligner reference.
+fn chunk_fixed_mem_gb(probe_ref_gb: f64, aligner_ref_gb: f64) -> f64 {
+    BASE_MEM_GB.max(probe_ref_gb + PROBE_REF_OVERHEAD_GB) + aligner_ref_gb
+}
 
 /// Martian stage ALIGN_AND_COUNT
 /// Align the reads to the transcriptome and count reads and molecules per feature and barcode.
@@ -323,32 +352,12 @@ where
     per_read_gap_align_writer: Option<ParquetWriter<PerReadGapAlignRow>>,
     pos_reads_senders: Option<PosReadsSenders>,
     visitor: V,
+    /// Minimum number of CRISPR reads required for a UMI to be counted.
+    min_crispr_reads_per_umi: usize,
     // set of barcodes to align/annotate
     barcode_set: BarcodeSet,
     barcodes_to_subsample: TxHashSet<Barcode>,
     barcode_subsample_rate: Option<f64>,
-}
-
-struct PosReadsSenders {
-    mapped: ShardSender<Record, BamPosSort>,
-    unmapped: ShardSender<Record, BamPosSort>,
-}
-
-impl PosReadsSenders {
-    fn send(&mut self, r: Record) -> Result<()> {
-        if is_unmapped_to_any(&r) {
-            self.unmapped.send(r)?;
-        } else {
-            self.mapped.send(r)?;
-        }
-        Ok(())
-    }
-
-    fn finished(&mut self) -> Result<()> {
-        self.mapped.finished()?;
-        self.unmapped.finished()?;
-        Ok(())
-    }
 }
 
 impl<V> AlignThreadProcessor<V>
@@ -371,7 +380,7 @@ where
             let read_gap_sequence =
                 String::from_utf8(gap_info.gap_seq(read.r1_seq()).to_vec()).unwrap();
             let gap = mapped_probe.gap();
-            let mgi = gap.as_ref().and_then(|x| {
+            let mgi = gap.and_then(|x| {
                 if x.gap_within_max_error() {
                     Some(MappedGapAlignmentInfo {
                         gap_seq: x.gap_seq.clone(),
@@ -392,9 +401,9 @@ where
                 right_probe_id: mapped_probe.rhs_probe().unwrap().probe_id.clone(),
                 read_gap_sequence: read_gap_sequence.clone(),
                 read_gap_len: read_gap_sequence.len(),
-                expected_gap_sequence: gap.as_ref().map(MappedGap::get_expected_gap_seq),
-                gap_levenshtein_distance: gap.as_ref().map(MappedGap::get_gap_levenshtein_distance),
-                gap_within_max_error: gap.as_ref().map(MappedGap::gap_within_max_error),
+                expected_gap_sequence: gap.map(MappedGap::get_expected_gap_seq),
+                gap_levenshtein_distance: gap.map(MappedGap::get_gap_levenshtein_distance),
+                gap_within_max_error: gap.map(MappedGap::gap_within_max_error),
                 gap_exactly_matches_expected: gap.map(|x| read_gap_sequence == x.expected_gap_seq),
                 num_matches: mgi.as_ref().map(MappedGapAlignmentInfo::get_num_matches),
                 num_mismatches: mgi.as_ref().map(MappedGapAlignmentInfo::get_num_mismatches),
@@ -441,6 +450,7 @@ where
             trim_tso_min_score: self.args.trim_tso_min_score,
             is_pd: self.args.is_pd,
         };
+
         let annotations_iter = self.aligner.process_barcode_se(
             chemistry_name,
             &alignment_options,
@@ -449,22 +459,29 @@ where
             read_vec.try_into_iter()?,
             barcode_subsample_rate,
         )?;
-        let mut umi_counts = Vec::new();
+        let mut umi_counts: Vec<UmiCount> = annotations_iter
+            .map(|ann| {
+                let ann = ann?;
+                let min_reads_per_umi = if ann.read.library_type == LibraryType::Crispr {
+                    self.min_crispr_reads_per_umi
+                } else {
+                    0
+                };
+                let umi_count = ann
+                    .umi_count()
+                    .filter(|count| count.has_enough_reads(min_reads_per_umi));
 
-        for ann in annotations_iter {
-            let ann = ann?;
-            if let Some(count) = ann.umi_count() {
-                umi_counts.push(count);
-            }
-
-            self.visitor.visit_read_annotation(&ann);
-            Self::handle_gap_align_annotation(&mut self.per_read_gap_align_writer, &ann)?;
-            if let Some(senders) = self.pos_reads_senders.as_mut() {
-                for r in ann.records() {
-                    senders.send(r)?;
+                self.visitor.visit_read_annotation(&ann);
+                Self::handle_gap_align_annotation(&mut self.per_read_gap_align_writer, &ann)?;
+                if let Some(senders) = self.pos_reads_senders.as_mut() {
+                    for r in ann.records() {
+                        senders.send(r)?;
+                    }
                 }
-            }
-        }
+                anyhow::Ok(umi_count)
+            })
+            .filter_map_ok(|umi_count| umi_count)
+            .try_collect()?;
 
         if bc.is_valid() {
             // Required for ordering in molecule info
@@ -514,72 +531,6 @@ fn star_settings(
     settings
 }
 
-/// Choose an aligner based on chemistry and input aligner argument.
-/// If target_set=null or target set CSV is not a probe set return STAR as the default aligner.
-/// If inferred chemistry is RTL return Hurtle as the default aligner.
-fn choose_aligner(
-    arg_aligner: Option<AlignerParam>,
-    is_rtl: Option<bool>,
-    target_set: Option<&TargetSetFile>,
-) -> Result<AlignerParam> {
-    use AlignerParam::{Hurtle, Minimap2, Star};
-    match target_set {
-        None => match arg_aligner {
-            None => Ok(Star),
-            Some(Hurtle) => bail!("aligner=hurtle is incompatible with target_set=null"),
-            Some(aligner) => Ok(aligner),
-        },
-        Some(target_set) => {
-            let is_probe_set =
-                ProbeSetReferenceMetadata::load_from(target_set)?.is_probe_set_metadata();
-
-            match (is_rtl.unwrap_or(is_probe_set), arg_aligner) {
-                (false, None) => Ok(Star),
-                (false, Some(Hurtle)) => bail!(
-                    "aligner=hurtle is incompatible with target_set={}",
-                    target_set.display(),
-                ),
-                (false, Some(aligner)) => Ok(aligner),
-                (true, None) => Ok(Hurtle),
-                (true, Some(Minimap2)) => bail!("aligner=minimap2 is incompatible with rtl"),
-                (true, Some(aligner)) => Ok(aligner),
-            }
-        }
-    }
-}
-
-/// Choose an aligner based on the chemistry and target_set CSV file.
-fn choose_aligner_from_args(args: &StageInputs) -> Result<AlignerParam> {
-    choose_aligner(
-        args.aligner,
-        args.chemistry_defs.is_rtl(),
-        args.target_set.as_ref(),
-    )
-}
-
-/// When not aligning the reads with STAR, we assign the tid as the lhs probe index and the
-/// pos is equal to the rhs index, this gives us a dummy "reference" to use with this.
-fn make_dummy_header_for_probes(n_probes: usize) -> HeaderView {
-    let mut header = Header::new();
-    for i in 0..n_probes {
-        let mut header_rec = HeaderRecord::new(b"SQ");
-        header_rec.push_tag(b"SN", format!("PROBE{i}"));
-        header_rec.push_tag(b"LN", n_probes + 1);
-        header.push_record(&header_rec);
-    }
-    HeaderView::from_header(&header)
-}
-
-fn write_output_bam_header<T: Borrow<HeaderView>>(
-    bam_header_data: T,
-    rover: &MartianRover,
-) -> Result<Option<SamHeaderFile>> {
-    let bam_header: SamHeaderFile = rover.make_path("bam_header");
-    let mut f = File::create(&bam_header)?;
-    f.write_all(bam_header_data.borrow().as_bytes())?;
-    Ok(Some(bam_header))
-}
-
 #[make_mro(mem_gb = 9, volatile = strict)]
 impl MartianStage for AlignAndCount {
     type StageInputs = StageInputs;
@@ -594,11 +545,10 @@ impl MartianStage for AlignAndCount {
         args: Self::StageInputs,
         _rover: MartianRover,
     ) -> Result<StageDef<Self::ChunkInputs>> {
-        let aligner = choose_aligner_from_args(&args)?;
+        let aligner = args.aligner_settings.aligner;
         let (ref_gb, n_workers) = if args.no_bam && aligner == AlignerParam::Hurtle {
             // For probe assays, STAR is needed only to produce alignments for the BAM file.
-            // The memory used by the Hurtle reference is non-zero, but it's less than the
-            // wiggle room added to mem_gb below.
+            // The probe set reference is accounted for by `chunk_fixed_mem_gb`.
             (0.0, HURTLE_ONLY_WORKERS)
         } else if let Some(reference_path) = &args.reference_path {
             let settings = star_settings(
@@ -611,11 +561,25 @@ impl MartianStage for AlignAndCount {
             (0.0, STAR_WORKERS)
         };
 
+        // Every Hurtle chunk loads the probe set reference, with or without STAR.
+        let probe_ref_gb = match (aligner, &args.target_set) {
+            (AlignerParam::Hurtle, Some(target_set)) => {
+                ProbeSetReference::estimate_mem_bytes(target_set)? as f64 / ALN_BC_GIB
+            }
+            _ => 0.0,
+        };
+        let fixed_gb = chunk_fixed_mem_gb(probe_ref_gb, ref_gb);
+        println!("probe_ref_gb={probe_ref_gb:.2},ref_gb={ref_gb:.2},fixed_gb={fixed_gb:.2}");
+
         let make_resource =
             |range: &Range<Barcode>,
              top_n_counts: &TopCounts,
              reader: &ShardReader<RnaRead, BarcodeOrder>| {
-                let max_reads = top_n_counts.sum_with_limit(MAX_ITEMS_IN_MEM);
+                // A barcode keeps at most `spill_threshold` reads in memory; the rest spill to disk.
+                // The in-flight limit also bounds the reads held by all the workers together.
+                let max_reads = top_n_counts
+                    .sum_with_limit(spill_threshold(aligner))
+                    .min(MAX_ITEMS_IN_MEM);
                 let max_anns = top_n_counts.sum_with_limit(MAX_ANNOTATIONS_IN_MEM);
                 // if we presume ~1KB per RnaRead for short-reads
                 let rna_read_size = match aligner {
@@ -628,15 +592,24 @@ impl MartianStage for AlignAndCount {
                     AlignerParam::Minimap2 => ANN_LONG_SZ,
                     _ => ANN_SZ,
                 };
-                let anns_gb = ((max_anns + BAM_BUFFER_SZ) * ann_size) as f64 / ALN_BC_GIB;
+                let anns_gb = ((max_anns + ALN_BAM_BUFFER_SZ) * ann_size) as f64 / ALN_BC_GIB;
                 // account for maximum overhead of shardio reading (ShardIter and a Record)
                 let shardio_gb = ((reader.shard_iter_size() + ann_size)
                     * reader.est_len_range(range)
                     / ALN_BC_DISK_CHUNK_SZ) as f64
                     / ALN_BC_GIB;
-                let mem_gb = (4.0 + ref_gb + reads_gb + anns_gb + shardio_gb).ceil() as isize;
+                let headroom_gb = match aligner {
+                    AlignerParam::Minimap2 => MINIMAP2_MEM_HEADROOM_GB,
+                    _ => 0.0,
+                };
+                let mem_gb =
+                    (fixed_gb + reads_gb + anns_gb + shardio_gb + headroom_gb).ceil() as isize;
+                let thread_count = match aligner {
+                    AlignerParam::Star | AlignerParam::Minimap2 => STAR_NUM_MARTIAN_THREADS,
+                    AlignerParam::Hurtle => DEFAULT_NUM_MARTIAN_THREADS,
+                };
                 Resource::new()
-                    .threads(NUM_MARTIAN_THREADS as isize)
+                    .threads(thread_count as isize)
                     .mem_gb(mem_gb)
                     .vmem_gb(mem_gb + 6)
             };
@@ -712,7 +685,7 @@ impl MartianStage for AlignAndCount {
             args
         };
 
-        let aligner_param = choose_aligner_from_args(&args)?;
+        let aligner_param = args.aligner_settings.aligner;
 
         let probe_set_reference = if aligner_param == AlignerParam::Hurtle {
             Some(ProbeSetReference::from_path(
@@ -744,7 +717,7 @@ impl MartianStage for AlignAndCount {
                 }
             }
             (AlignerParam::Minimap2, _) => {
-                let preset = match args.minimap_preset.ok_or_else(|| {
+                let preset = match args.aligner_settings.minimap_preset.ok_or_else(|| {
                     anyhow!("minimap_preset is expected if using Minimap2 aligner")
                 })? {
                     MinimapPreset::Splice => Preset::Splice,
@@ -813,7 +786,7 @@ impl MartianStage for AlignAndCount {
                 &pos_sorted_mapped_shard,
                 ALN_BC_SEND_BUFFER_SZ,
                 ALN_BC_DISK_CHUNK_SZ,
-                BAM_BUFFER_SZ,
+                ALN_BAM_BUFFER_SZ,
                 shardio::Compressor::Lz4,
             )?;
 
@@ -825,7 +798,7 @@ impl MartianStage for AlignAndCount {
                 &pos_sorted_unmapped_shard,
                 ALN_BC_SEND_BUFFER_SZ,
                 ALN_BC_DISK_CHUNK_SZ,
-                BAM_BUFFER_SZ,
+                ALN_BAM_BUFFER_SZ,
                 shardio::Compressor::Lz4,
             )?;
             Some((pos_mapped_reads, pos_unmapped_reads))
@@ -843,21 +816,20 @@ impl MartianStage for AlignAndCount {
                 shardio::Compressor::Lz4,
             )?;
 
-        // Get the BAM header & write it out.
-        let bam_header = if let Some(ref tx_reference) = tx_reference {
-            write_output_bam_header(tx_reference.header_view(), &rover)?
-        } else if aligner_param == AlignerParam::Hurtle && (args.no_bam || args.is_pd) {
-            write_output_bam_header(
-                make_dummy_header_for_probes(
-                    probe_set_reference.as_ref().unwrap().number_of_probes(),
-                ),
-                &rover,
-            )?
+        // Create the BAM header.
+        let bam_header = if !args.no_bam
+            && let Some(tx_reference) = &tx_reference
+        {
+            let bam_header: SamHeaderFile = rover.make_path("bam_header");
+            std::fs::write(&bam_header, tx_reference.header_view().as_bytes())
+                .with_context(|| bam_header.display().to_string())?;
+            Some(bam_header)
         } else {
             None
         };
 
         let feature_reference = args.feature_reference_binary.read()?;
+        let min_crispr_reads_per_umi = args.min_crispr_reads_per_umi;
         let feature_dist = compute_feature_dist(args.feature_counts.read()?, &feature_reference)?;
         let target_genes = feature_reference.target_genes();
 
@@ -906,7 +878,8 @@ impl MartianStage for AlignAndCount {
             read_chunks,
             rover.files_path().into(),
             probe_set_reference,
-        )?;
+        )?
+        .with_config_inferred_platforms(args.config_inferred_platforms.clone().unwrap_or_default());
 
         let ann_files: Vec<ReadAnnotationsFormat> = (0..n_workers)
             .map(|i| rover.make_path(format!("read_annotations_{i}")))
@@ -928,6 +901,7 @@ impl MartianStage for AlignAndCount {
                 anyhow::Ok(AlignThreadProcessor {
                     args: args.clone(),
                     aligner: aligner.clone(),
+                    min_crispr_reads_per_umi,
                     bc_umi_info_sender: bc_umi_info.get_sender(),
                     bc_counts_sender: bc_counts.get_sender(),
                     pos_reads_senders: pos_reads.as_ref().map(|(mapped, unmapped)| {
@@ -968,8 +942,13 @@ impl MartianStage for AlignAndCount {
         // Process barcode groups, using one thread for each processor
         // Return the processors when complete.
         // See impl Proc for AlignThreadProcessor above for the per-barcode inner loop.
-        let processors =
-            group_by_processor(read_iter, processors, RnaRead::barcode, rover.files_path())?;
+        let processors = group_by_processor(
+            read_iter,
+            processors,
+            RnaRead::barcode,
+            rover.files_path(),
+            spill_threshold(aligner_param),
+        )?;
 
         // Pull together the lightweight bc summary info if we collected it.
         let barcode_summary_shard = if processors.iter().any(|p| p.visitor.has_barcode_summaries())
@@ -1077,7 +1056,7 @@ impl MartianStage for AlignAndCount {
         };
 
         let summary: JsonFile<AlignAndCountMetrics> = rover.make_path("summary");
-        let aligner = choose_aligner_from_args(&args)?;
+        let aligner = args.aligner_settings.aligner;
         summary.write(&AlignAndCountMetrics {
             alignment_aligner: aligner,
             alignment_high_conf_mapq: aligner.high_conf_mapq() as i64,
@@ -1213,7 +1192,7 @@ struct ChunkData {
 #[cfg(test)]
 mod test {
     use super::*;
-    use cr_bam::bam::BamPosSort;
+    use cr_bam::BamPosSort;
     use rust_htslib::bam::{HeaderView, Record};
     use shardio::SortKey;
 
@@ -1230,50 +1209,6 @@ mod test {
         );
         assert_eq!(top_n.sum_with_limit(4), 12);
         assert_eq!(top_n.sum_with_limit(10), 20);
-    }
-
-    #[test]
-    fn test_choose_aligner() -> Result<()> {
-        use AlignerParam::{Hurtle, Star};
-        use cr_types::chemistry::ChemistryName::{
-            MFRP_RNA, SpatialThreePrimeV1, ThreePrimeV3PolyA,
-        };
-
-        let hybcap_file = "test/target_panels/Immunology_targeting_hybrid.csv".into();
-        let hybcap = Some(&hybcap_file);
-        let rtl_file = "test/target_panels/Immunology_targeting_templated_ligation.csv".into();
-        let rtl = Some(&rtl_file);
-
-        // Test aligner and target_set=null.
-        assert_eq!(choose_aligner(None, None, None)?, Star);
-        assert!(choose_aligner(Some(Hurtle), None, None).is_err());
-        assert_eq!(choose_aligner(Some(Star), None, None)?, Star);
-
-        // Test aligner and target_panel_file_format.
-        assert_eq!(choose_aligner(None, None, hybcap)?, Star);
-        assert!(choose_aligner(Some(Hurtle), None, hybcap).is_err());
-        assert_eq!(choose_aligner(Some(Star), None, hybcap)?, Star);
-
-        // Test aligner and probe_set_file_format.
-        assert_eq!(choose_aligner(None, None, rtl)?, Hurtle);
-        assert_eq!(choose_aligner(Some(Hurtle), None, rtl)?, Hurtle);
-        assert_eq!(choose_aligner(Some(Star), None, rtl)?, Star);
-
-        // Test chemistry and target_panel_file_format.
-        let spatial_is_rtl = SpatialThreePrimeV1.is_rtl();
-        assert_eq!(
-            choose_aligner(None, ThreePrimeV3PolyA.is_rtl(), hybcap)?,
-            Star
-        );
-        assert!(choose_aligner(Some(Hurtle), None, hybcap).is_err());
-        assert_eq!(choose_aligner(None, spatial_is_rtl, hybcap)?, Star);
-
-        // Test chemistry and probe_set_file_format.
-        assert_eq!(choose_aligner(None, ThreePrimeV3PolyA.is_rtl(), rtl)?, Star);
-        assert_eq!(choose_aligner(None, MFRP_RNA.is_rtl(), rtl)?, Hurtle);
-        assert_eq!(choose_aligner(None, spatial_is_rtl, rtl)?, Hurtle);
-
-        Ok(())
     }
 
     #[test]

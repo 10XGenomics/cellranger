@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
 """Code to produce plotly treemap plots."""
@@ -43,7 +41,13 @@ def make_treemap_help(is_antibody: bool, is_spatial: bool) -> dict:
 
 
 # pylint: disable=too-many-locals
-def make_antibody_treemap_plot(ab_matrix, lib_type, subset_features, *, is_spatial=True):
+def make_antibody_treemap_plot(  # noqa: ANN201
+    ab_matrix,  # noqa: ANN001
+    lib_type,  # noqa: ANN001
+    subset_features,  # noqa: ANN001
+    *,
+    is_spatial=True,  # noqa: ANN001
+):
     """Create a "TreeMap" plot from an antibody or antigen filtered matrix.
 
     Args:
@@ -56,7 +60,7 @@ def make_antibody_treemap_plot(ab_matrix, lib_type, subset_features, *, is_spati
     """
     if ab_matrix.get_shape()[0] == 0:
         return None
-    is_antibody = ANTIBODY_LIBRARY_TYPE == lib_type
+    is_antibody = lib_type == ANTIBODY_LIBRARY_TYPE
 
     # Generate the plot text
     ## The Feature Name label in the box will use the feature ref "id"
@@ -81,7 +85,7 @@ def make_antibody_treemap_plot(ab_matrix, lib_type, subset_features, *, is_spati
         secondary_names = None
 
     ## Make the label for the box
-    antibody_label = list(map(" ".join, zip(antibody_label, ab_percent_strings)))
+    antibody_label = list(map(" ".join, zip(antibody_label, ab_percent_strings, strict=False)))
     ## Calculate the number of tissue/cell associated barcodes per feature
     barcodes_per_feature = list(map(str, ab_matrix.get_numbcs_per_feature()))
 
@@ -128,12 +132,19 @@ def make_antibody_treemap_plot(ab_matrix, lib_type, subset_features, *, is_spati
         hover_text = list(
             map(
                 "<br>".join,
-                zip(hover_antibody_labs, hover_barcodes_per_feature_labs, secondary_labs),
+                zip(
+                    hover_antibody_labs,
+                    hover_barcodes_per_feature_labs,
+                    secondary_labs,
+                    strict=False,
+                ),
             )
         )
     else:
         hover_text = list(
-            map("<br>".join, zip(hover_antibody_labs, hover_barcodes_per_feature_labs))
+            map(
+                "<br>".join, zip(hover_antibody_labs, hover_barcodes_per_feature_labs, strict=False)
+            )
         )
 
     ## This adds html to the end of the string to remove the ugly "trace 0" box
@@ -155,6 +166,7 @@ def make_antibody_treemap_plot(ab_matrix, lib_type, subset_features, *, is_spati
                                 for name in barcodes_per_feature
                             ],
                             ["<b>" + name + "</b>" for name in secondary_names],
+                            strict=False,
                         ),
                     )
                 )

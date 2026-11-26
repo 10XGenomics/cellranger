@@ -5,15 +5,13 @@
 //!
 //! This stage can also handle expanding a ChemistrySet into the individual
 //! chemistries required for each library.
-#![deny(missing_docs)]
 
 use anyhow::Result;
-use cr_types::chemistry::{AutoOrRefinedChemistry, ChemistryDef, ChemistryDefs, ChemistrySpecs};
-use cr_types::sample_def::SampleDef;
+use cr_types::{AutoOrRefinedChemistry, ChemistryDef, ChemistryDefs, ChemistrySpecs, SampleDef};
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
-use multi::config::ChemistryParam;
+use multi::ChemistryParam;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Deserialize, MartianStruct)]

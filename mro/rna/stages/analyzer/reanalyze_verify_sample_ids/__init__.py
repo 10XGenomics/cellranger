@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2021 10x Genomics, Inc. All rights reserved.
 #
 
@@ -26,7 +24,7 @@ stage REANALYZE_VERIFY_SAMPLE_IDS(
 AGG_SAMPLE_ID_FIELD = "sample_id"
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     library_map = cr_matrix.get_gem_group_index(args.matrix_h5)
     matrix_library_ids = {library_id for library_id, _ in library_map.values()}
 

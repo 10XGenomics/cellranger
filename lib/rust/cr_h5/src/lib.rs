@@ -4,11 +4,34 @@ use anyhow::{Result, ensure};
 use hdf5::{Dataset, Extents, Group, H5Type};
 
 mod compare;
-pub mod count_matrix;
-pub mod feature_reference_io;
+mod count_matrix;
+mod feature_reference_io;
 mod iter;
-pub mod molecule_info;
-pub mod probe_reference_io;
+mod matrix_subset;
+mod mex;
+mod molecule_info;
+mod probe_columns;
+mod probe_reference_io;
+
+pub use self::count_matrix::{
+    BarcodeCountOffset, BarcodeWithGemGroup, Count, CountMatrix, CountMatrixEager, CountMatrixFile,
+    CountMatrixStreaming, FEATURE_REF_GROUP, FeatureIdx, MAT_H5_BUF_SZ, MATRIX_GROUP,
+    MatrixDimensions, RawCount, write_barcodes_column, write_matrix_h5,
+};
+pub use self::feature_reference_io::{
+    FA_LEN, feature_reference_from_h5, feature_reference_to_h5, make_fixed_ascii,
+    write_target_set_group,
+};
+pub use self::matrix_subset::{SubsetAttributes, write_matrix_subset};
+pub use self::mex::{MexMatrixFile, MexWriter, gzip_member, write_csc_gz};
+pub use self::molecule_info::{
+    BarcodeIdxType, BarcodeInfo, FeatureIdxType, FullUmiCount, GemGroupType, LibraryIdxType,
+    MOL_INFO_BUFFER_SZ, MoleculeInfoIterator, MoleculeInfoReader, MoleculeInfoWriter,
+    PerLibrarySubSampler, RetainedMoleculeInfoWriter, UniformDownSampler, bin_barcodes,
+    open_for_modification, trim_barcodes,
+};
+pub use self::probe_columns::ProbeColumns;
+pub use self::probe_reference_io::PROBE_DATA_LEN;
 
 /// Write a scalar attribute to the given group, with the given attribute name.
 pub fn scalar_attribute<T: H5Type>(group: &Group, name: &str, value: T) -> Result<()> {
@@ -31,14 +54,24 @@ pub fn extend_dataset<T: H5Type>(ds: &Dataset, data: &[T]) -> Result<()> {
     Ok(())
 }
 
-/// Create a HDF5 dataset for one column of the molecule info file, with the appropriate chunking and
-/// compression settings.
+/// Number of items in one HDF5 chunk of a column created by `make_column_ds`.
+pub const COLUMN_CHUNK_SZ: usize = 1 << 16;
+
+/// Create a resizable column dataset with the standard chunking and compression settings.
+///
+/// The column must be filled by forward appends (see `extend_dataset`). Its dataset handle's raw
+/// data chunk cache holds at most one uncompressed chunk, which suits that pattern: an append that
+/// ends mid-chunk leaves that chunk cached for the next append, and a chunk is evicted only once
+/// it is complete. This bounds the uncompressed data each open column keeps in memory, which
+/// matters when many columns are open at once.
 pub fn make_column_ds<T: H5Type>(group: &Group, name: &str) -> Result<Dataset> {
+    let chunk_bytes = COLUMN_CHUNK_SZ * T::type_descriptor().size();
     let ds = group
         .new_dataset::<T>()
+        .chunk_cache(1, chunk_bytes, 1.0)
         .shuffle()
         .deflate(1)
-        .chunk(1 << 16)
+        .chunk(COLUMN_CHUNK_SZ)
         .shape(Extents::resizable((0).into()))
         .create(name)?;
 
@@ -67,8 +100,28 @@ pub enum ColumnAction {
     ReplaceExisting,
 }
 
+/// Check or clear the column name in `group` according to `action`.
+fn prepare_column(group: &Group, name: &str, action: ColumnAction) -> Result<()> {
+    match action {
+        ColumnAction::CreateNew => {
+            ensure!(
+                !group.link_exists(name),
+                "Dataset {} already exists in group {}",
+                name,
+                group.name()
+            );
+        }
+        ColumnAction::ReplaceExisting => {
+            if group.link_exists(name) {
+                group.unlink(name)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Handle buffered writing to a HDF5 dataset.
-pub(crate) struct ChunkedWriter<T: H5Type> {
+struct ChunkedWriter<T: H5Type> {
     dataset: Dataset,
     buf: Vec<T>,
     buf_size: usize,
@@ -103,21 +156,7 @@ impl<T: H5Type> ChunkedWriter<T> {
         buf_size: usize,
         action: ColumnAction,
     ) -> Result<Self> {
-        match action {
-            ColumnAction::CreateNew => {
-                ensure!(
-                    !group.link_exists(name),
-                    "Dataset {} already exists in group {}",
-                    name,
-                    group.name()
-                );
-            }
-            ColumnAction::ReplaceExisting => {
-                if group.link_exists(name) {
-                    group.unlink(name)?;
-                }
-            }
-        }
+        prepare_column(group, name, action)?;
         Ok(Self::new(make_column_ds::<T>(group, name)?, buf_size))
     }
 

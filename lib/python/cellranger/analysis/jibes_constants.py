@@ -2,6 +2,7 @@
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
 """Constant values used by some code (e.g. websummary) that doesn't need the rest of the infrastructure imported."""
+
 import cellranger.analysis.constants as analysis_constants
 
 MULTIPLETS_FACTOR_NAME = analysis_constants.GEM_CLASS_MULTIPLET.decode()

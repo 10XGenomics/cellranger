@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2021 10X Genomics, Inc. All rights reserved.
 #
 """Determine if the cloupe was not generated because this is a single sample run of MULTI.
@@ -31,28 +29,28 @@ stage CHOOSE_CLOUPE(
 """
 
 
-class StageInputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageInputs(martian.Record):
     """CHOOSE_CLOUPE stage inputs."""
 
-    library_cloupe: None | mro_filetypes.cloupe
-    sample_cloupe: None | dict[str, None | mro_filetypes.cloupe]
+    library_cloupe: mro_filetypes.cloupe | None
+    sample_cloupe: dict[str, mro_filetypes.cloupe | None] | None
 
 
-class StageOutputs(martian.Record):  # pylint: disable=too-few-public-methods
+class StageOutputs(martian.Record):
     """CHOOSE_CLOUPE stage outputs."""
 
-    cloupe: None | mro_filetypes.cloupe
+    cloupe: mro_filetypes.cloupe | None
 
 
-class ChunkInputs(StageInputs):  # pylint: disable=too-few-public-methods
+class ChunkInputs(StageInputs):
     """CHOOSE_CLOUPE chunk inputs."""
 
 
-class ChunkOutputs(StageOutputs):  # pylint: disable=too-few-public-methods
+class ChunkOutputs(StageOutputs):
     """CHOOSE_CLOUPE chunk outputs."""
 
 
-def main(args: ChunkInputs, outs: ChunkOutputs):
+def main(args: ChunkInputs, outs: ChunkOutputs):  # noqa: ANN201
     if args.library_cloupe is None:
         if args.sample_cloupe is None:
             outs.cloupe = None

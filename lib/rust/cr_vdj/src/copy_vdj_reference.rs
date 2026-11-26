@@ -1,11 +1,10 @@
-//! CopyVdjReference stage code
+//! Martian stage COPY_VDJ_REFERENCE
 //! ```text
 //! vdj_GRCh38_alts_ensembl-4.0.0/
 //! ├── fasta
 //! │   └── regions.fa
 //! └── reference.json
 //! ```
-#![expect(missing_docs)]
 
 use anyhow::{Context, Result};
 use martian::prelude::*;
@@ -37,12 +36,14 @@ pub struct CopyVdjReferenceStageOutputs {
     vdj_reference: Option<VdjRefFolder>,
 }
 
+/// Martian stage COPY_VDJ_REFERENCE
 pub struct CopyVdjReference;
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for CopyVdjReference {
     type StageInputs = CopyVdjReferenceStageInputs;
     type StageOutputs = CopyVdjReferenceStageOutputs;
+
     fn main(&self, args: Self::StageInputs, rover: MartianRover) -> Result<Self::StageOutputs> {
         let vdj_reference = match args.vdj_reference_path {
             // NOTE: We don't need to worry about creating the folder structure. Martian will take
@@ -56,8 +57,8 @@ impl MartianMain for CopyVdjReference {
                             std::fs::copy(&src, &dest).with_context(|| {
                                 format!(
                                     "Error: unable to copy {} to {}",
-                                    &src.as_ref().display(),
-                                    &dest.as_ref().display()
+                                    src.as_ref().display(),
+                                    dest.as_ref().display()
                                 )
                             })?;
                             dest
@@ -70,8 +71,8 @@ impl MartianMain for CopyVdjReference {
                     std::fs::copy(&src, &dest).with_context(|| {
                         format!(
                             "Error: unable to copy {} to {}",
-                            &src.as_ref().display(),
-                            &dest.as_ref().display()
+                            src.as_ref().display(),
+                            dest.as_ref().display()
                         )
                     })?;
                     dest
@@ -86,7 +87,7 @@ impl MartianMain for CopyVdjReference {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cr_lib::testing::ensure_no_diff;
+    use cr_lib::ensure_no_diff;
     use std::path::Path;
 
     #[test]

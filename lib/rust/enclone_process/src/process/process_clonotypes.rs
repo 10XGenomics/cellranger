@@ -2,7 +2,6 @@
 //! This file provides the function process_clonotypes, which performs some final
 //! filtering and writes out the barcode fate and the loupe clonotype files.
 //! Additional behavior is injected by Enclone through the candidate clonotypeProcessor trait.
-#![deny(missing_docs)]
 
 use crate::core::defs::{CloneInfo, EncloneControl};
 use crate::core::enclone_structs::{BarcodeFates, EncloneExacts};
@@ -11,13 +10,13 @@ use crate::process::define_mat::{Od, define_mat};
 use crate::process::delete_weaks::delete_weaks;
 use crate::process::loupe::{loupe_out, make_loupe_clonotype};
 use anyhow::Result;
-use enclone_proto::types::Clonotype;
+use enclone_proto::Clonotype;
 use itertools::Itertools;
 use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::fs::File;
 use std::io::BufWriter;
-use vdj_ann::refx::RefData;
+use vdj_ann::RefData;
 use vector_utils::{erase_if, next_diff12_3};
 
 /// Process clonotypes.
@@ -196,11 +195,11 @@ fn sort_exact_clonotypes(
         raw_joins,
         refdata,
     );
-    let priority = exacts
+    let priority: Vec<_> = exacts
         .iter()
         .enumerate()
         .map(|(u, &exact)| {
-            let typex = mat.iter().map(|col| col[u].is_some()).collect::<Vec<_>>();
+            let typex: Vec<_> = mat.iter().map(|col| col[u].is_some()).collect();
             let clonotype_id = exact;
             let ex = &exact_clonotypes[clonotype_id];
             let mut utot0 = 0;
@@ -212,7 +211,7 @@ fn sort_exact_clonotypes(
             }
             (typex, ex.ncells(), utot0)
         })
-        .collect::<Vec<_>>();
+        .collect();
     let permutation = permutation::sort(&priority[..]);
     *exacts = permutation.apply_slice(&exacts[..]);
     *mults = permutation.apply_slice(&mults[..]);

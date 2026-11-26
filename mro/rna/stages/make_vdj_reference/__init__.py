@@ -1,8 +1,7 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2020 10X Genomics, Inc. All rights reserved.
 #
 """Run the reference builder to generate a 10X-compatible reference."""
+
 import martian
 
 import cellranger.vdj.reference as cr_vdj_ref
@@ -27,12 +26,12 @@ stage _MAKE_VDJ_REFERENCE(
 """
 
 
-def split(args):
+def split(args):  # noqa: ANN001, ANN201
     """Set memory resources."""
     return {"chunks": [], "join": {"__mem_gb": args.mem_gb}}
 
 
-def join(args, outs, _chunk_defs, _chunk_outs):
+def join(args, outs, _chunk_defs, _chunk_outs):  # noqa: ANN001, ANN201
     assert args.genome_name
     assert "/" not in args.genome_name
 

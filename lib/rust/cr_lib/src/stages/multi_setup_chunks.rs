@@ -1,13 +1,9 @@
 //! Martian stage MULTI_SETUP_CHUNKS
-#![deny(missing_docs)]
 
 use anyhow::{Result, ensure};
 use barcode::WhitelistSpec;
-use cr_types::LibraryType;
-use cr_types::chemistry::ChemistryDefs;
-use cr_types::rna_read::RnaChunk;
-use cr_types::sample_def::SampleDef;
-use fastq_set::long_read_adapter_trimmer::TrimmerConfig;
+use cr_types::{ChemistryDefs, ChemistryName, LibraryType, RnaChunk, SampleDef};
+use fastq_set::TrimmerConfig;
 use itertools::Itertools;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
@@ -36,7 +32,7 @@ pub struct MultiSetupChunksStageOutputs {
 /// Martian stage MULTI_SETUP_CHUNKS
 pub struct MultiSetupChunks;
 
-#[make_mro]
+#[make_mro(volatile = strict)]
 impl MartianMain for MultiSetupChunks {
     type StageInputs = MultiSetupChunksStageInputs;
     type StageOutputs = MultiSetupChunksStageOutputs; // Use `MartianVoid` if empty
@@ -94,13 +90,13 @@ impl MartianMain for MultiSetupChunks {
                     u16::try_from(chunk_id).unwrap(),
                 )
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .try_collect()?;
 
         let barcode_whitelists = args
             .chemistry_defs
             .values()
             .filter_map(|x| {
-                if x.name == cr_types::chemistry::ChemistryName::CombinatorialMultiplexingV1 {
+                if x.name == ChemistryName::CombinatorialMultiplexingV1 {
                     None
                 } else {
                     x.barcode_whitelist_spec()

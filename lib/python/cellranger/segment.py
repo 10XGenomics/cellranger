@@ -22,31 +22,31 @@ def pos_sort_key(read: AlignedSegment) -> tuple:
     return read.tid, read.pos
 
 
-def get_read_barcode(read: AlignedSegment):
+def get_read_barcode(read: AlignedSegment):  # noqa: ANN201
     return _get_read_tag(read, bam_constants.PROCESSED_BARCODE_TAG)
 
 
-def get_read_raw_barcode(read: AlignedSegment):
+def get_read_raw_barcode(read: AlignedSegment):  # noqa: ANN201
     return _get_read_tag(read, bam_constants.RAW_BARCODE_TAG)
 
 
-def get_read_barcode_qual(read: AlignedSegment):
+def get_read_barcode_qual(read: AlignedSegment):  # noqa: ANN201
     return _get_read_tag(read, bam_constants.RAW_BARCODE_QUAL_TAG)
 
 
-def get_read_umi_qual(read: AlignedSegment):
+def get_read_umi_qual(read: AlignedSegment):  # noqa: ANN201
     return _get_read_tag(read, bam_constants.UMI_QUAL_TAG)
 
 
-def get_read_umi(read: AlignedSegment):
+def get_read_umi(read: AlignedSegment):  # noqa: ANN201
     return _get_read_tag(read, bam_constants.PROCESSED_UMI_TAG)
 
 
-def get_read_raw_umi(read: AlignedSegment):
+def get_read_raw_umi(read: AlignedSegment):  # noqa: ANN201
     return _get_read_tag(read, bam_constants.RAW_UMI_TAG)
 
 
-def get_read_gene_ids(read: AlignedSegment):
+def get_read_gene_ids(read: AlignedSegment):  # noqa: ANN201
     """_summary_.
 
     Args:
@@ -62,27 +62,27 @@ def get_read_gene_ids(read: AlignedSegment):
     return tuple(id_str.split(";"))
 
 
-def set_read_tags(read: AlignedSegment, tags) -> None:
+def set_read_tags(read: AlignedSegment, tags) -> None:  # noqa: ANN001
     read_tags = read.tags
     read_tags.extend(tags)
     read.tags = read_tags
 
 
-def _get_read_tag(read: AlignedSegment, tag):
+def _get_read_tag(read: AlignedSegment, tag):  # noqa: ANN001, ANN202
     try:
         r = read.opt(tag)
         if not r:
             r = None
-        return r
+        return r  # noqa: TRY300
     except KeyError:
         return None
 
 
-def get_read_extra_flags(read: AlignedSegment):
+def get_read_extra_flags(read: AlignedSegment):  # noqa: ANN201
     return _get_read_tag(read, bam_constants.EXTRA_FLAGS_TAG) or 0
 
 
-def get_genome_from_read(read: AlignedSegment, chroms, genomes):
+def get_genome_from_read(read: AlignedSegment, chroms, genomes):  # noqa: ANN001, ANN201
     """_summary_.
 
     Args:
@@ -126,7 +126,10 @@ def is_read_conf_mapped_to_feature(read: AlignedSegment) -> bool:
 
 
 def is_read_dupe_candidate(
-    read, high_conf_mapq: int, use_corrected_umi: bool = True, use_umis: bool = True
+    read,  # noqa: ANN001
+    high_conf_mapq: int,
+    use_corrected_umi: bool = True,
+    use_umis: bool = True,
 ) -> bool:
     """_summary_.
 
@@ -139,10 +142,7 @@ def is_read_dupe_candidate(
     Returns:
         bool: _description_
     """
-    if use_corrected_umi:
-        umi = get_read_umi(read)
-    else:
-        umi = get_read_raw_umi(read)
+    umi = get_read_umi(read) if use_corrected_umi else get_read_raw_umi(read)
 
     return (
         not read.is_secondary
@@ -166,11 +166,7 @@ def is_read_conf_mapped(read: AlignedSegment, high_conf_mapq: int) -> bool:
     Returns:
         bool: _description_
     """
-    if read.is_unmapped:
-        return False
-    elif read.mapq < high_conf_mapq:
-        return False
-    return True
+    return not (read.is_unmapped or read.mapq < high_conf_mapq)
 
 
 def is_read_conf_mapped_to_transcriptome(read: AlignedSegment, high_conf_mapq: int) -> bool:
@@ -218,10 +214,10 @@ def get_cigar_summary_stats(read: AlignedSegment, strand: bytes) -> dict[str, in
     statistics: dict[str, int] = {}
     cigar_tuples = read.cigar
 
-    for i, (category, count) in enumerate(cigar_tuples):
+    for i, (category_raw, count_raw) in enumerate(cigar_tuples):
         # Convert numeric code to category
-        category = _cigar_numeric_to_category_map(category)
-        count = int(count)
+        category = _cigar_numeric_to_category_map(category_raw)
+        count = int(count_raw)
 
         # Detect 5 prime soft-clipping
         if i == 0:
@@ -267,22 +263,21 @@ def get_full_alignment_base_quality_scores(
     Returns:
         np.array: numpy array of quality scores
     """
-    # pylint: disable=no-member
     quality_scores = (
         np.frombuffer(ensure_binary(read.qual), dtype=np.byte) - tk_constants.ILLUMINA_QUAL_OFFSET
     )
 
     start_pos = 0
 
-    for operation, length in read.cigar:
-        operation = _cigar_numeric_to_category_map(operation)
+    for operation_raw, length in read.cigar:
+        operation = _cigar_numeric_to_category_map(operation_raw)
 
         if operation == "D":
             quality_scores = np.insert(quality_scores, start_pos, [0] * length)
         elif operation in ("I", "S"):
             quality_scores = np.delete(quality_scores, np.s_[start_pos : start_pos + length])
 
-        if not operation in ("I", "S"):
+        if operation not in ("I", "S"):
             start_pos += length
 
     return start_pos, quality_scores

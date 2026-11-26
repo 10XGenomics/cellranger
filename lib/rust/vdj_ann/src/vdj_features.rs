@@ -1,16 +1,13 @@
-// Copyright (c) 2021 10x Genomics, Inc. All rights reserved.
-#![expect(missing_docs)]
-
-// This file contains functions that take as input an amino acid reference sequence for a V
-// segment, along with its chain type (IGH, IGK, IGL, TRA or TRB), and attempt to find features in
-// the sequence.
+//! Take as input an amino acid reference sequence for a V segment, along with
+//! its chain type (IGH, IGK, IGL, TRA or TRB), and attempt to find features in
+//! the sequence.
+//!
+//! These functions can fail, in particular for reference sequences that are damaged and possibly
+//! for other sequences.
 //
-// These functions can fail, in particular for reference sequences that are damaged and possibly
-// for other sequences.
-//
-// The same functions can also be applied to a protein sequence, however the sequence needs to be
-// modified to add a fake leader sequence on the left (we use MXXXXXXXXXXXXXXXXXXXX), and to
-// truncate on the right to trim a bit beyond the start of the CDR3.
+//! The same functions can also be applied to a protein sequence, however the sequence needs to be
+//! modified to add a fake leader sequence on the left (we use MXXXXXXXXXXXXXXXXXXXX), and to
+//! truncate on the right to trim a bit beyond the start of the CDR3.
 
 use vector_utils::reverse_sort;
 
@@ -204,9 +201,8 @@ pub fn cdr1_start(aa: &[u8], chain_type: &str, _verbose: bool) -> Option<usize> 
 
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
-// Given the amino acid sequence for a V reference sequence, attempt to find the start of the
-// FR2 region.  Chain type is one of IGH, IGK, IGL, TRA or TRB'
-
+/// Given the amino acid sequence for a V reference sequence, attempt to find the start of the
+/// FR2 region.  Chain type is one of IGH, IGK, IGL, TRA or TRB'
 pub fn fr2_start(aa: &[u8], chain_type: &str, _verbose: bool) -> Option<usize> {
     let motif = Motif::from_items([
         (0, "LMVF", 50),
@@ -308,6 +304,7 @@ pub fn cdr3_start(aa: &[u8], _chain_type: &str, _verbose: bool) -> usize {
     scores[0].1
 }
 
+/// Returns the best CDR3-start motif score in the amino acid sequence.
 pub fn cdr3_score(aa: &[u8], _chain_type: &str, _verbose: bool) -> usize {
     let motif = [b"LQPEDSAVYYC", b"VEASQTGTYFC", b"ATSGQASLYLC"];
     let nm = motif[0].len();
@@ -333,9 +330,8 @@ pub fn cdr3_score(aa: &[u8], _chain_type: &str, _verbose: bool) -> usize {
 
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
-// Given the amino acid sequence for a V reference sequence, attempt to find the start of the
-// FR3 region.
-
+/// Given the amino acid sequence for a V reference sequence, attempt to find
+/// the start of the FR3 region.
 pub fn fr3_start(aa: &[u8], chain_type: &str, verbose: bool) -> Option<usize> {
     let cdr3_start = cdr3_start(aa, chain_type, verbose);
 
@@ -423,19 +419,19 @@ pub fn fr3_start(aa: &[u8], chain_type: &str, verbose: bool) -> Option<usize> {
 
 // ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
 
+/// Scores the framework 3 region against position-specific amino-acid frequencies.
 pub fn score_fwr3(aa: &[u8], r: usize, freqs: &[Vec<Vec<(u32, u8)>>]) -> f64 {
-    let chain_type;
-    if r == 0 {
-        chain_type = "IGH";
+    let chain_type = if r == 0 {
+        "IGH"
     } else if r == 1 {
-        chain_type = "IGK";
+        "IGK"
     } else if r == 2 {
-        chain_type = "IGL";
+        "IGL"
     } else if r == 3 {
-        chain_type = "TRA";
+        "TRA"
     } else {
-        chain_type = "TRB";
-    }
+        "TRB"
+    };
     let cdr3 = cdr3_start(aa, chain_type, false);
     let motif = freqs[0].len();
     let mut score = 0.0;
@@ -454,19 +450,19 @@ pub fn score_fwr3(aa: &[u8], r: usize, freqs: &[Vec<Vec<(u32, u8)>>]) -> f64 {
     score
 }
 
+/// Scores the four amino acids immediately preceding the CDR3 start.
 pub fn score4(aa: &[u8], r: usize) -> usize {
-    let chain_type;
-    if r == 0 {
-        chain_type = "IGH";
+    let chain_type = if r == 0 {
+        "IGH"
     } else if r == 1 {
-        chain_type = "IGK";
+        "IGK"
     } else if r == 2 {
-        chain_type = "IGL";
+        "IGL"
     } else if r == 3 {
-        chain_type = "TRA";
+        "TRA"
     } else {
-        chain_type = "TRB";
-    }
+        "TRB"
+    };
     let cdr3 = cdr3_start(aa, chain_type, false);
     let n = aa.len();
     assert!(n >= 22);

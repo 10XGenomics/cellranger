@@ -1,8 +1,5 @@
 //! This file contains code to make contigs.
-#![deny(missing_docs)]
 #![expect(clippy::many_single_char_names)]
-// TODO: fix these.
-#![expect(clippy::needless_range_loop)]
 
 use self::equiv::EquivRel;
 use self::graph_simple::GraphSimple;
@@ -14,25 +11,28 @@ use crate::heuristics::Heuristics;
 use crate::log_opts::LogOpts;
 use crate::ref_free::{alt_strong_paths, uber_strong_paths};
 use crate::sw::pos_base_quals_helper;
+use crate::umi_data::UmiTieCategory;
 use crate::utils;
 use debruijn::dna_string::{DnaString, ndiffs};
 use debruijn::kmer::Kmer20;
 use debruijn::{Mer, Vmer};
+use equiv;
+use graph_simple;
+use hyperbase;
 use io_utils::{fwrite, fwriteln};
-use itertools::Itertools;
+use itertools::{Itertools, zip_eq};
+use kmer_lookup;
 use std::cmp::{max, min};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use vdj_ann::annotate::{Annotation, annotate_seq, get_cdr3};
-use vdj_ann::refx::RefData;
-use vdj_ann::transcript::{
-    JunctionSupportCore, is_productive_contig, junction_seq, junction_supp_core,
+use vdj_ann::{
+    Annotation, JunctionSupportCore, RefData, annotate_seq, get_cdr3, is_productive_contig,
+    junction_seq, junction_supp_core,
 };
 use vector_utils::{
     bin_member, bin_position, contains, erase_if, lower_bound1_3, next_diff, next_diff1_2,
     next_diff1_3, next_diff1_6, reverse_sort, sort_sync2, unique_sort, upper_bound1_3,
 };
-use {equiv, graph_simple, hyperbase, kmer_lookup};
 
 // Make contigs and clean them up using the reference, then determine if there
 // is a pairing.
@@ -49,9 +49,126 @@ pub struct MakeContigsResult {
     pub jsupp: Vec<JunctionSupportCore>,
     /// umis assigned to each contig
     pub cumi: Vec<Vec<i32>>,
+    /// tie category per UMI with embedded resolution data; indexed by UMI index,
+    /// same length as the number of UMIs; None if the UMI had no reads mapping to any contig
+    pub umi_tie_categories: Vec<Option<UmiTieCategory>>,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Kmer match score and read IDs for a single (UMI, contig) pair.
+#[derive(Default)]
+struct UmiContigData {
+    score: i32,
+    reads: HashSet<i32>,
+}
+
+/// Classifies a single UMI based on how its reads align to contigs.
+///
+/// `umi_contig_data` maps contig index to the match score and read IDs for this UMI.
+///
+/// Returns `None` if no reads mapped (max score is 0).
+/// Otherwise returns `(category, top_contigs)` where `top_contigs` holds the contig
+/// indices that tied at the maximum score (length 1 for a unique winner, >1 for a tie).
+fn classify_umi(
+    umi_contig_data: &HashMap<usize, UmiContigData>,
+) -> Option<(UmiTieCategory, Vec<usize>)> {
+    let max_score = umi_contig_data.values().map(|d| d.score).max().unwrap_or(0);
+    if max_score == 0 {
+        return None;
+    }
+    let mut top_contigs: Vec<usize> = umi_contig_data
+        .iter()
+        .filter(|(_, d)| d.score == max_score)
+        .map(|(&t, _)| t)
+        .collect();
+    // Sort so that tied_prior_weights is emitted in a deterministic order.
+    top_contigs.sort_unstable();
+    if top_contigs.len() == 1 {
+        let winner = top_contigs[0];
+        let winner_reads = &umi_contig_data.get(&winner).unwrap().reads;
+        let has_split_evidence =
+            umi_contig_data
+                .iter()
+                .filter(|(c, _)| **c != winner)
+                .any(|(c, _)| {
+                    !umi_contig_data
+                        .get(c)
+                        .unwrap()
+                        .reads
+                        .is_subset(winner_reads)
+                });
+        let category = if has_split_evidence {
+            UmiTieCategory::UniqueMultiContig
+        } else {
+            UmiTieCategory::UniqueSingleContig
+        };
+        Some((category, top_contigs))
+    } else {
+        // Multiple contigs tied at the top score.
+        // Same read IDs across all tied contigs → reads are in a shared region (TiedAmbiguous).
+        //   A TiedAmbiguous UMI may still have distinct reads supporting a lower-scoring contig, meaning
+        //   the UMI could itself be multi-contig. But since the top tied contigs share read
+        //   support, read evidence cannot break the tie; the second pass uses the prior instead.
+        // Different read IDs → distinct reads support different contigs (TiedMultiContig).
+        // Note: this classification misses chimeric reads, i.e. a read that has distinct kmer evidence for multiple contigs.
+        let first_reads = &umi_contig_data.get(&top_contigs[0]).unwrap().reads;
+        let all_same = top_contigs[1..]
+            .iter()
+            .all(|&t| &umi_contig_data.get(&t).unwrap().reads == first_reads);
+        let category = if all_same {
+            UmiTieCategory::TiedAmbiguous {
+                n_tied_contigs: top_contigs.len(),
+                dominant_prior_fraction: -1.0, // filled in second pass
+                tied_prior_weights: vec![],    // filled in second pass
+                tie_resolved: false,           // filled in second pass
+            }
+        } else {
+            UmiTieCategory::TiedMultiContig {
+                n_tied_contigs: top_contigs.len(),
+                dominant_prior_fraction: -1.0, // filled in second pass
+                tied_prior_weights: vec![],    // filled in second pass
+                tie_resolved: false,
+            }
+        };
+        Some((category, top_contigs))
+    }
+}
+
+/// Resolves a tied UMI using Laplace-smoothed prior weights.
+///
+/// `weights[i]` is the prior weight for the i-th tied contig (= 1 + its first-pass UMI count).
+///
+/// Returns `(winner_pos, resolved, dominant_fraction)`:
+/// - `winner_pos`: index into `weights` of the MAP winner, or `None` if unresolvable.
+/// - `resolved`: `true` only when the UMI was assigned to a winner.
+/// - `dominant_fraction`: `max_weight / sum(weights)`.
+fn resolve_tied_umi(category: &UmiTieCategory, weights: &[f64]) -> (Option<usize>, bool, f64) {
+    let total: f64 = weights.iter().sum();
+    let max_weight = weights.iter().copied().reduce(f64::max).unwrap(); // safe: weights is non-empty
+    let dominant_fraction = max_weight / total;
+    match category {
+        UmiTieCategory::TiedAmbiguous { .. } => {
+            let map_positions: Vec<usize> = weights
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| **w == max_weight)
+                .map(|(i, _)| i)
+                .collect();
+            if map_positions.len() == 1 {
+                (Some(map_positions[0]), true, dominant_fraction)
+            } else {
+                // Flat prior: multiple contigs share max weight, UMI dropped.
+                (None, false, dominant_fraction)
+            }
+        }
+        // Split evidence with equal scores: unresolvable, always dropped.
+        UmiTieCategory::TiedMultiContig { .. } => (None, false, dominant_fraction),
+        UmiTieCategory::UniqueSingleContig | UmiTieCategory::UniqueMultiContig => {
+            unreachable!("resolve_tied_umi called on a non-tied UMI")
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
 pub(super) fn make_contigs(
     // INPUTS:
     single_end: bool,
@@ -66,7 +183,7 @@ pub(super) fn make_contigs(
     refdata_full: &RefData,
     rkmers_plus_full_20: &[(Kmer20, i32, i32)],
     heur: &Heuristics,
-    min_contig_length: Option<usize>,
+    min_contig_length: usize,
 
     // OUTPUTS:
     barcode_data: &mut BarcodeData, // data on barcode including pairing
@@ -85,19 +202,17 @@ pub(super) fn make_contigs(
     // Make rc primers.
 
     let mut rc_primers = Vec::<Vec<u8>>::new();
-    for i in 0..primers.len() {
-        let mut p = primers[i].clone();
+    for primer in primers {
+        let mut p = primer.clone();
         p.reverse();
-        for j in 0..p.len() {
-            if p[j] == b'A' {
-                p[j] = b'T';
-            } else if p[j] == b'C' {
-                p[j] = b'G';
-            } else if p[j] == b'G' {
-                p[j] = b'C';
-            } else if p[j] == b'T' {
-                p[j] = b'A';
-            }
+        for c in &mut p {
+            *c = match *c {
+                b'A' => b'T',
+                b'C' => b'G',
+                b'G' => b'C',
+                b'T' => b'A',
+                _ => panic!("non-ACGT: {c}"),
+            };
         }
         rc_primers.push(p);
     }
@@ -114,9 +229,9 @@ pub(super) fn make_contigs(
             ue[u as usize].push(e);
         }
     }
-    for u in 0..z.len() {
-        unique_sort(&mut ue[u]);
-        let es = &ue[u];
+    for ue_x in &mut ue {
+        unique_sort(ue_x);
+        let es = &*ue_x;
         let mut used = vec![false; es.len()];
         for i in 0..es.len() {
             if used[i] {
@@ -157,8 +272,8 @@ pub(super) fn make_contigs(
                 p.push(es[exts[0]]);
             }
             let mut pp = Vec::<i32>::new();
-            for i in 0..p.len() {
-                pp.push(p[i] as i32);
+            for &p_x in &p {
+                pp.push(p_x as i32);
                 // println!( "{}", p.iter().format(",")  ); // XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
             }
             simple_paths.push(pp);
@@ -319,7 +434,6 @@ pub(super) fn make_contigs(
 
     // Make a path for each UMI, and kill duplicates.
 
-    let min_contig_length: usize = min_contig_length.unwrap_or(300);
     let mut strong = Vec::<(i32, Vec<i32>)>::new();
 
     uber_strong_paths(x, umi_id, &mut strong);
@@ -340,8 +454,8 @@ pub(super) fn make_contigs(
     */
 
     let mut all = Vec::<Vec<i32>>::new();
-    for i in 0..strong.len() {
-        all.push(strong[i].1.clone());
+    for (_, strong_x) in &strong {
+        all.push(strong_x.clone());
     }
     all.append(&mut alt_strong);
 
@@ -352,10 +466,10 @@ pub(super) fn make_contigs(
     // Remove prohibited paths.
 
     let mut to_delete = vec![false; all.len()];
-    for i in 0..all.len() {
-        for j in 0..prohibited.len() {
-            if contains(&all[i], &prohibited[j]) {
-                to_delete[i] = true;
+    for (all_x, delete) in zip_eq(&all, &mut to_delete) {
+        for prohibited_x in &prohibited {
+            if contains(all_x, prohibited_x) {
+                *delete = true;
             }
         }
     }
@@ -365,23 +479,23 @@ pub(super) fn make_contigs(
 
     unique_sort(&mut all);
     if log_opts.print_strong {
-        for i in 0..strong.len() {
-            fwriteln!(log, "strong: {}", strong[i].1.iter().format(","));
+        for (_, strong_x) in &strong {
+            fwriteln!(log, "strong: {}", strong_x.iter().format(","));
         }
     }
 
     let mut con = vec![];
     let mut con2 = vec![];
     let mut conp = Vec::<Vec<i32>>::new();
-    for j in 0..all.len() {
-        let c = x.cat(&all[j]);
+    for all_x in &all {
+        let c = x.cat(all_x);
 
         // Require that contig contains a primer or a CDR3.
 
         let mut ok = false;
         let cb = c.to_ascii_vec();
-        for i in 0..rc_primers.len() {
-            if contains(&cb, &rc_primers[i]) {
+        for rc_primer in &rc_primers {
+            if contains(&cb, rc_primer) {
                 ok = true;
                 break;
             }
@@ -400,34 +514,33 @@ pub(super) fn make_contigs(
 
         if c.len() >= min_contig_length {
             con.push(c);
-            conp.push(all[j].clone());
+            conp.push(all_x.clone());
         }
     }
-    // unique_sort_sync( &con, &conp );
-    let mut cc = Vec::<(DnaString, Vec<i32>)>::new();
-    for i in 0..con.len() {
-        cc.push((con[i].clone(), conp[i].clone()));
-    }
-    cc.sort();
-    con.clear();
-    conp.clear();
-    let mut i = 0;
-    while i < cc.len() {
-        let j = next_diff1_2(&cc, i);
-        con.push(cc[i].0.clone());
-        conp.push(cc[i].1.clone());
-        i = j;
-    }
+
+    let (mut con, mut conp) = {
+        let mut cc: Vec<(DnaString, Vec<i32>)> = zip_eq(con, conp).sorted().collect();
+        let mut con = Vec::with_capacity(cc.len());
+        let mut conp = Vec::with_capacity(cc.len());
+        let mut i = 0;
+        while i < cc.len() {
+            let j = next_diff1_2(&cc, i);
+            con.push(std::mem::replace(&mut cc[i].0, DnaString::new()));
+            conp.push(std::mem::take(&mut cc[i].1));
+            i = j;
+        }
+        (con, conp)
+    };
 
     // Trim stuff before a UTR.  Also trim stuff after constant regions, which
     // is intended to address very rare cases where a contig is the concatenation
     // of two transcripts in reverse orientation.
 
     if !heur.free {
-        for j in 0..con.len() {
-            let ann = annotate_seq(&con[j], refdata, true, false, false);
+        for con_x in &mut con {
+            let ann = annotate_seq(con_x, refdata, true, false, false);
             if !ann.is_empty() {
-                let (mut start, mut stop) = (0, con[j].len());
+                let (mut start, mut stop) = (0, con_x.len());
                 let l = ann.len() - 1;
                 let (t1, t2) = (ann[0].ref_id as usize, ann[l].ref_id as usize);
                 if refdata.segtype[t1] == b'U' {
@@ -436,8 +549,8 @@ pub(super) fn make_contigs(
                 if refdata.segtype[t2] == b'C' {
                     stop = ann[l].tig_start as usize + ann[l].match_len as usize;
                 }
-                if start > 0 || stop < con[j].len() {
-                    con[j] = con[j].slice(start, stop).to_owned();
+                if start > 0 || stop < con_x.len() {
+                    *con_x = con_x.slice(start, stop).to_owned();
                 }
             }
         }
@@ -448,30 +561,28 @@ pub(super) fn make_contigs(
 
     if heur.prim_trim {
         let mut rc_primers = Vec::<String>::new(); // IS THIS DUPLICATED ABOVE?
-        for i in 0..primers.len() {
-            let mut p = primers[i].clone();
+        for primer in primers {
+            let mut p = primer.clone();
             p.reverse();
-            for j in 0..p.len() {
-                if p[j] == b'A' {
-                    p[j] = b'T';
-                } else if p[j] == b'C' {
-                    p[j] = b'G';
-                } else if p[j] == b'G' {
-                    p[j] = b'C';
-                } else if p[j] == b'T' {
-                    p[j] = b'A';
-                }
+            for x in &mut p {
+                *x = match *x {
+                    b'A' => b'T',
+                    b'C' => b'G',
+                    b'G' => b'C',
+                    b'T' => b'A',
+                    _ => panic!("non-ACGT: {x}"),
+                };
             }
             rc_primers.push(String::from_utf8(p).unwrap());
         }
-        for j in 0..con.len() {
-            let s: String = con[j].to_string();
-            for i in 0..rc_primers.len() {
-                let k = rc_primers[i].len();
+        for con_x in &mut con {
+            let s: String = con_x.to_string();
+            for rc_primer in &rc_primers {
+                let k = rc_primer.len();
                 if s.len() >= k {
                     for p in 0..s.len() - k + 1 {
-                        if p + k <= con[j].len() && s[p..p + k] == rc_primers[i] {
-                            con[j] = con[j].slice(0, p + k).to_owned();
+                        if p + k <= con_x.len() && s[p..p + k] == *rc_primer {
+                            *con_x = con_x.slice(0, p + k).to_owned();
                             break;
                         }
                     }
@@ -512,6 +623,7 @@ pub(super) fn make_contigs(
                 to_edge.insert(b.get_kmer(l), e);
             }
         }
+        #[expect(clippy::needless_range_loop)]
         for i in 0..con.len() {
             let mut edited = false;
             let mut last_match = false;
@@ -663,7 +775,7 @@ pub(super) fn make_contigs(
         let mut good = true;
         if !heur.free {
             let ann = annotate_seq(&con[i], refdata, true, false, true);
-            if !is_productive_contig(&con[i], refdata, &ann).0 {
+            if !is_productive_contig(&con[i], refdata, &ann, heur.allow_partial_v).0 {
                 good = false;
             }
             ann_all.push(ann);
@@ -704,15 +816,15 @@ pub(super) fn make_contigs(
     // ◼ There is another assignment of UMIs below, independent of this.
 
     let mut conps = conp.clone();
-    for i in 0..conps.len() {
-        unique_sort(&mut conps[i]);
+    for conps_x in &mut conps {
+        unique_sort(conps_x);
     }
     let mut umi_mcount_contig = Vec::<(i32, i32, i32)>::new();
-    for j in 0..con.len() {
+    for (j, conps_j) in conps.iter().enumerate() {
         let mut umi = Vec::<i32>::new();
         for e in 0..x.h.g.edge_count() {
             for i in 0..x.ids[e].len() {
-                if bin_member(&conps[j], &(e as i32)) {
+                if bin_member(conps_j, &(e as i32)) {
                     umi.push(umi_id[x.ids[e][i] as usize]);
                 }
             }
@@ -752,12 +864,12 @@ pub(super) fn make_contigs(
     let mut vmis = vec![1_000_000; con.len()];
     if !heur.free {
         for u in 0..con.len() {
-            for m in 0..ann_all[u].len() {
-                let t = ann_all[u][m].ref_id as usize;
+            for ann in &ann_all[u] {
+                let t = ann.ref_id as usize;
                 const EXCLUDE: usize = 15;
                 let r = &refdata.refs[t];
-                let start = ann_all[u][m].tig_start as usize;
-                if refdata.is_v(t) && ann_all[u][m].ref_start == 0 && r.len() >= EXCLUDE {
+                let start = ann.tig_start as usize;
+                if refdata.is_v(t) && ann.ref_start == 0 && r.len() >= EXCLUDE {
                     let mut mis = 0;
                     for z in 0..r.len() - EXCLUDE {
                         if start + z >= con[u].len() || con[u].get(start + z) != r.get(z) {
@@ -814,9 +926,8 @@ pub(super) fn make_contigs(
     for i in 0..jseqs.len() {
         let mut have_c = false;
         if !heur.free {
-            for j in 0..ann_all[i].len() {
-                let t = ann_all[i][j].ref_id as usize;
-                if refdata.is_c(t) {
+            for ann in &ann_all[i] {
+                if refdata.is_c(ann.ref_id as usize) {
                     have_c = true;
                 }
             }
@@ -878,11 +989,11 @@ pub(super) fn make_contigs(
     let mut to_delete: Vec<bool> = vec![false; con.len()];
     if heur.free {
         let mut all = Vec::<(i32, i32, usize)>::new();
-        for j in 0..con.len() {
+        for (j, con_j) in con.iter().enumerate() {
             let mut jseq_long = DnaString::new();
-            let cdr3 = get_cdr3(&con[j].slice(0, con[j].len()));
+            let cdr3 = get_cdr3(&con_j.slice(0, con_j.len()));
             if cdr3.len() == 1 {
-                let jseq = con[j]
+                let jseq = con_j
                     .slice(
                         cdr3[0].start_position_on_contig,
                         cdr3[0].start_position_on_contig + 3 * cdr3[0].aa_seq.len(),
@@ -893,7 +1004,7 @@ pub(super) fn make_contigs(
                 } else {
                     let ext = 100 - jseq.len();
                     let start = cdr3[0].start_position_on_contig.saturating_sub(ext);
-                    jseq_long = con[j]
+                    jseq_long = con_j
                         .slice(
                             start,
                             cdr3[0].start_position_on_contig + 3 * cdr3[0].aa_seq.len(),
@@ -1021,8 +1132,8 @@ pub(super) fn make_contigs(
 
     if log_opts.paths {
         fwriteln!(log, "\nFINAL GOOD CONTIG PATHS");
-        for j in 0..conp.len() {
-            fwriteln!(log, "{} = {}", j + 1, conp[j].iter().format(","));
+        for (j, conp_j) in conp.iter().enumerate() {
+            fwriteln!(log, "{} = {}", j + 1, conp_j.iter().format(","));
         }
     }
 
@@ -1074,17 +1185,19 @@ pub(super) fn make_contigs(
         for i in 0..con2.len() {
             let ann = annotate_seq(&con2[i], refdata, false, false, false);
             let mut ann2 = vec![false; con2[i].len() - x.h.k as usize + 1];
-            for j in 0..ann.len() {
-                let (start, len) = (ann[j].tig_start as usize, ann[j].match_len as usize);
+            for ann_x in &ann {
+                let (start, len) = (ann_x.tig_start as usize, ann_x.match_len as usize);
                 if start + len >= x.h.k as usize {
                     let stop = start + len - x.h.k as usize + 1;
-                    for l in start..stop {
-                        ann2[l] = true;
+                    if start < stop {
+                        for ann2_x in &mut ann2[start..stop] {
+                            *ann2_x = true;
+                        }
                     }
                 }
             }
-            for j in 0..ann2.len() {
-                if ann2[j] {
+            for &ann2_x in &ann2 {
+                if ann2_x {
                     ann_kmers2[i] += 1;
                 }
             }
@@ -1117,9 +1230,9 @@ pub(super) fn make_contigs(
             }
             i = j;
         }
-        for t1 in 0..con.len() {
+        for share_x in &share[..con.len()] {
             for t2 in 0..con2.len() {
-                if share[t1][t2] as f64 >= MIN_COV * ann_kmers2[t2] as f64 {
+                if share_x[t2] as f64 >= MIN_COV * ann_kmers2[t2] as f64 {
                     to_delete12[t2] = true;
                 }
             }
@@ -1127,16 +1240,7 @@ pub(super) fn make_contigs(
         erase_if(&mut con2, &to_delete12);
     }
 
-    // Move contigs.  Report total number.
-    // ◼ This is totally confusing.  We move bad contigs, but then in practice they
-    // ◼ appear to be deleted later.  It's not obvious from the code why the are
-    // ◼ guaranteed to be deleted later.
-
-    for x in con2.as_slice() {
-        con.push(x.clone());
-        jsupp.push(JunctionSupportCore::default());
-    }
-    barcode_data.ncontigs = con.len() as i32;
+    barcode_data.ncontigs = (con.len() + con2.len()) as i32;
 
     // Find maximal perfect matches of the reads to the contigs.  Only reads
     // that are placed on the graph are used.
@@ -1163,12 +1267,12 @@ pub(super) fn make_contigs(
         for l in 0..(b.len() - K + 1) {
             let x: Kmer20 = b.get_kmer(l);
             let low = lower_bound1_3(&bkmers_plus, &x) as usize;
-            for r in low..bkmers_plus.len() {
-                if bkmers_plus[r].0 != x {
+            for bkmers_plus_x in &bkmers_plus[low..] {
+                if bkmers_plus_x.0 != x {
                     break;
                 }
-                let t = bkmers_plus[r].1 as usize; // contig that the kmer matches to
-                let p = bkmers_plus[r].2 as usize; // start position of match on the contig
+                let t = bkmers_plus_x.1 as usize; // contig that the kmer matches to
+                let p = bkmers_plus_x.2 as usize; // start position of match on the contig
                 if l > 0 && p > 0 && b.get(l - 1) == conx[t].get(p - 1) {
                     continue;
                 }
@@ -1199,25 +1303,89 @@ pub(super) fn make_contigs(
     for u in umi_id {
         numi = max(numi, u + 1);
     }
-    let mut go = Vec::<Vec<i32>>::new();
-    for _u in 0..numi {
-        go.push(vec![0; conx.len()]);
-    }
+    // umi_contig_data[u] = sparse map from contig index --> match score and read IDs for UMI u.
+    // Used to classify each UMI: whether it maps uniquely or is tied across contigs,
+    // and whether tied contigs share the same reads (shared region) or different reads (split).
+    let mut umi_contig_data: Vec<HashMap<usize, UmiContigData>> =
+        (0..numi as usize).map(|_| HashMap::new()).collect();
+
     for x in &perf {
-        go[umi_id[x.read_id as usize] as usize][x.contig_id as usize] += -x.match_len;
+        let u = umi_id[x.read_id as usize] as usize;
+        let entry = umi_contig_data[u].entry(x.contig_id as usize).or_default();
+        entry.score += -x.match_len;
+        entry.reads.insert(x.read_id);
     }
-    for u in 0..numi {
-        let mut y = Vec::<(i32, i32)>::new();
-        for j in 0..conx.len() {
-            y.push((go[u as usize][j], j as i32));
-        }
-        reverse_sort(&mut y);
-        if !conx.is_empty() && y[0].0 > 0 {
-            cumi[y[0].1 as usize].push(u);
+    let mut umi_tie_categories: Vec<Option<UmiTieCategory>> = vec![None; numi as usize];
+
+    // Tied UMIs deferred to second pass: (umi_index, tied_contig_indices).
+    let mut tied_umis: Vec<(usize, Vec<usize>)> = Vec::new();
+
+    // ── First pass: assign unambiguous UMIs ─────────────────────────────────
+    if !conx.is_empty() {
+        for u in 0..numi {
+            let Some((category, top_contigs)) = classify_umi(&umi_contig_data[u as usize]) else {
+                continue;
+            };
+            match &category {
+                UmiTieCategory::UniqueSingleContig | UmiTieCategory::UniqueMultiContig => {
+                    // TODO: UniqueMultiContig UMIs are currently assigned to the top kmer-score winner.
+                    // In the future, assignment should be based on a likelihood defined using the
+                    // UMI's read distribution across contigs.
+                    cumi[top_contigs[0]].push(u);
+                }
+                UmiTieCategory::TiedAmbiguous { .. } | UmiTieCategory::TiedMultiContig { .. } => {
+                    tied_umis.push((u as usize, top_contigs));
+                }
+            }
+            umi_tie_categories[u as usize] = Some(category);
         }
     }
-    for t in 0..conx.len() {
-        unique_sort(&mut cumi[t]);
+
+    for cumi_x in &mut cumi {
+        unique_sort(cumi_x);
+    }
+
+    // ── Second pass: resolve tied UMIs using Laplace-smoothed prior ──────────
+    // Snapshot prior weights from first-pass cumi counts before any second-pass assignments.
+    let prior_weights: Vec<f64> = cumi.iter().map(|v| (1 + v.len()) as f64).collect();
+
+    for (umi_index, tied_contig_indices) in &tied_umis {
+        let weights: Vec<f64> = tied_contig_indices
+            .iter()
+            .map(|&t| prior_weights[t])
+            .collect();
+        let (winner_pos, resolved, dominant_fraction) = {
+            let category = umi_tie_categories[*umi_index].as_ref().unwrap();
+            resolve_tied_umi(category, &weights)
+        };
+
+        match &mut umi_tie_categories[*umi_index] {
+            Some(
+                UmiTieCategory::TiedAmbiguous {
+                    dominant_prior_fraction,
+                    tied_prior_weights,
+                    tie_resolved,
+                    ..
+                }
+                | UmiTieCategory::TiedMultiContig {
+                    dominant_prior_fraction,
+                    tied_prior_weights,
+                    tie_resolved,
+                    ..
+                },
+            ) => {
+                *dominant_prior_fraction = dominant_fraction;
+                *tied_prior_weights = weights;
+                *tie_resolved = resolved;
+            }
+            _ => unreachable!(),
+        }
+
+        if let Some(pos) = winner_pos {
+            // Unique MAP: assign to the prior winner.
+            cumi[tied_contig_indices[pos]].push(*umi_index as i32);
+            unique_sort(&mut cumi[tied_contig_indices[pos]]);
+        }
     }
 
     // Form pileup and then compute quality scores.  Also compute cids.  Note that the pileup
@@ -1260,14 +1428,10 @@ pub(super) fn make_contigs(
                     assigned.insert(id);
                     // position p on contig maps to position l on read
                     let r = &reads[id as usize];
-                    for m in 0..r.len() {
+                    for (m, &qual) in quals[id as usize].iter().enumerate() {
                         let cpos = m as i32 - l + p;
                         if cpos >= 0 && cpos < conx[t].len() as i32 {
-                            pilex[cpos as usize].push((
-                                u as UmiType,
-                                r.get(m),
-                                quals[id as usize][m],
-                            ));
+                            pilex[cpos as usize].push((u as UmiType, r.get(m), qual));
                         }
                     }
                 }
@@ -1291,8 +1455,8 @@ pub(super) fn make_contigs(
             }
             perfp += 1;
         }
-        for t in 0..conx.len() {
-            unique_sort(&mut cids[t]);
+        for cid in &mut cids {
+            unique_sort(cid);
         }
 
         // Validate UMIs.  For each productive contig, we create a list of UMIs which appear
@@ -1311,17 +1475,17 @@ pub(super) fn make_contigs(
             let ann = annotate_seq(&conx[t], refdata, true, false, true);
             let mut vstart = None;
             let mut jstop = None;
-            for i in 0..ann.len() {
-                let u = ann[i].ref_id;
+            for ann_x in &ann {
+                let u = ann_x.ref_id;
                 if refdata.is_v(u as usize) {
-                    vstart = Some(ann[i].tig_start);
+                    vstart = Some(ann_x.tig_start);
                     break;
                 }
             }
-            for i in (0..ann.len()).rev() {
-                let u = ann[i].ref_id;
+            for ann_x in ann.iter().rev() {
+                let u = ann_x.ref_id;
                 if refdata.is_j(u as usize) {
-                    jstop = Some(ann[i].tig_start + ann[i].match_len);
+                    jstop = Some(ann_x.tig_start + ann_x.match_len);
                     break;
                 }
             }
@@ -1390,8 +1554,8 @@ pub(super) fn make_contigs(
                             fwrite!(log, "XX");
                         } else {
                             let mut b = false;
-                            for m in j..k {
-                                if bad[m] {
+                            for &bad_x in &bad[j..k] {
+                                if bad_x {
                                     b = true;
                                 }
                             }
@@ -1423,8 +1587,8 @@ pub(super) fn make_contigs(
                 count[pile[j][k].1 as usize] += 1;
             }
             let mut calls = 0;
-            for k in 0..4 {
-                if count[k] > 0 {
+            for &calls_x in &count {
+                if calls_x > 0 {
                     calls += 1;
                 }
             }
@@ -1553,6 +1717,7 @@ pub(super) fn make_contigs(
         con2,
         jsupp,
         cumi,
+        umi_tie_categories,
     }
 }
 
@@ -1572,4 +1737,256 @@ struct ContigJunction {
     con_idx: usize,
     junction_seq: DnaString,
     contig_seq: DnaString,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn classify_umi_no_reads_mapped() {
+        assert!(classify_umi(&HashMap::new()).is_none());
+    }
+
+    #[test]
+    fn classify_umi_unique_single_contig() {
+        // Contig 0 wins (score 5). Contig 1 scores lower (3) and its reads
+        // are a subset of the winner's — no split evidence.
+        let umi_contig_data = HashMap::from([
+            (
+                0,
+                UmiContigData {
+                    score: 5,
+                    reads: HashSet::from([10, 11, 12]),
+                },
+            ),
+            (
+                1,
+                UmiContigData {
+                    score: 3,
+                    reads: HashSet::from([10, 11]),
+                },
+            ), // strict subset of winner's reads
+        ]);
+        let (cat, top) = classify_umi(&umi_contig_data).unwrap();
+        assert!(matches!(cat, UmiTieCategory::UniqueSingleContig));
+        assert_eq!(top, vec![0]);
+    }
+
+    #[test]
+    fn classify_umi_unique_multi_contig() {
+        // Contig 0 wins (score 5). Contig 1 scores lower (3) but has read 99
+        // which is not in contig 0's read set — that's split evidence.
+        let umi_contig_data = HashMap::from([
+            (
+                0,
+                UmiContigData {
+                    score: 5,
+                    reads: HashSet::from([10, 11]),
+                },
+            ),
+            (
+                1,
+                UmiContigData {
+                    score: 3,
+                    reads: HashSet::from([99]),
+                },
+            ), // distinct read not in winner's set
+        ]);
+        let (cat, top) = classify_umi(&umi_contig_data).unwrap();
+        assert!(matches!(cat, UmiTieCategory::UniqueMultiContig));
+        assert_eq!(top, vec![0]);
+    }
+
+    #[test]
+    fn classify_umi_tied_ambiguous_two() {
+        // Contigs 0 and 1 tied at score 5, both with the same read set.
+        // Shared reads → shared sequence region → TiedAmbiguous.
+        let umi_contig_data = HashMap::from([
+            (
+                0,
+                UmiContigData {
+                    score: 5,
+                    reads: HashSet::from([10, 11]),
+                },
+            ),
+            (
+                1,
+                UmiContigData {
+                    score: 5,
+                    reads: HashSet::from([10, 11]),
+                },
+            ),
+        ]);
+        let (cat, mut top) = classify_umi(&umi_contig_data).unwrap();
+        assert!(matches!(cat, UmiTieCategory::TiedAmbiguous { .. }));
+        top.sort();
+        assert_eq!(top, vec![0, 1]);
+    }
+
+    #[test]
+    fn classify_umi_tied_multi_contig_two() {
+        // Contigs 0 and 1 tied at score 5, with disjoint read sets.
+        // Different reads support each contig → TiedMultiContig.
+        let umi_contig_data = HashMap::from([
+            (
+                0,
+                UmiContigData {
+                    score: 5,
+                    reads: HashSet::from([10]),
+                },
+            ),
+            (
+                1,
+                UmiContigData {
+                    score: 5,
+                    reads: HashSet::from([20]),
+                },
+            ),
+        ]);
+        let (cat, mut top) = classify_umi(&umi_contig_data).unwrap();
+        assert!(matches!(cat, UmiTieCategory::TiedMultiContig { .. }));
+        top.sort();
+        assert_eq!(top, vec![0, 1]);
+    }
+
+    #[test]
+    fn classify_umi_tied_ambiguous_three_way() {
+        // Three contigs tied at score 3, all sharing the same read set.
+        // Tests the all-same check extends beyond two contigs.
+        let umi_contig_data = HashMap::from([
+            (
+                0,
+                UmiContigData {
+                    score: 3,
+                    reads: HashSet::from([5, 6]),
+                },
+            ),
+            (
+                1,
+                UmiContigData {
+                    score: 3,
+                    reads: HashSet::from([5, 6]),
+                },
+            ),
+            (
+                2,
+                UmiContigData {
+                    score: 3,
+                    reads: HashSet::from([5, 6]),
+                },
+            ),
+        ]);
+        let (cat, mut top) = classify_umi(&umi_contig_data).unwrap();
+        assert!(matches!(cat, UmiTieCategory::TiedAmbiguous { .. }));
+        top.sort();
+        assert_eq!(top, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn classify_umi_tied_ambiguous_with_lower_scoring_distinct_contig() {
+        // Contigs 0 and 1 tied at the top score with identical read sets → TiedAmbiguous.
+        // Contig 2 has a lower score and a distinct read. Because the all-same check only
+        // examines the top tied contigs, contig 2's read does not affect the classification —
+        // the UMI is multi-contig but still TiedAmbiguous for the purpose of tie-breaking.
+        let umi_contig_data = HashMap::from([
+            (
+                0,
+                UmiContigData {
+                    score: 5,
+                    reads: HashSet::from([10, 11]),
+                },
+            ),
+            (
+                1,
+                UmiContigData {
+                    score: 5,
+                    reads: HashSet::from([10, 11]),
+                },
+            ),
+            (
+                2,
+                UmiContigData {
+                    score: 2,
+                    reads: HashSet::from([99]),
+                },
+            ), // distinct, but lower-scoring — ignored by tie check
+        ]);
+        let (cat, mut top) = classify_umi(&umi_contig_data).unwrap();
+        assert!(matches!(cat, UmiTieCategory::TiedAmbiguous { .. }));
+        top.sort();
+        assert_eq!(top, vec![0, 1]);
+    }
+
+    /// Construct a `TiedAmbiguous` variant with `n` tied contigs and placeholder values for the
+    /// second-pass fields, mirroring how `classify_umi` initializes tied UMIs before resolution.
+    fn tied_ambiguous(n: usize) -> UmiTieCategory {
+        UmiTieCategory::TiedAmbiguous {
+            n_tied_contigs: n,
+            dominant_prior_fraction: -1.0,
+            tied_prior_weights: vec![],
+            tie_resolved: false,
+        }
+    }
+
+    /// Construct a `TiedMultiContig` variant with `n` tied contigs and placeholder values for the
+    /// second-pass fields, mirroring how `classify_umi` initializes tied UMIs before resolution.
+    fn tied_multi_contig(n: usize) -> UmiTieCategory {
+        UmiTieCategory::TiedMultiContig {
+            n_tied_contigs: n,
+            dominant_prior_fraction: -1.0,
+            tied_prior_weights: vec![],
+            tie_resolved: false,
+        }
+    }
+
+    #[test]
+    fn resolve_tied_umi_ambiguous_clear_winner() {
+        // One contig has a heavier prior → unique MAP winner. Test both positions
+        // to confirm the winner index is not hardcoded to 0.
+        let (winner, resolved, frac) = resolve_tied_umi(&tied_ambiguous(2), &[3.0, 1.0]);
+        assert_eq!(winner, Some(0));
+        assert!(resolved);
+        assert_eq!(frac, 0.75);
+
+        let (winner, resolved, frac) = resolve_tied_umi(&tied_ambiguous(2), &[1.0, 4.0]);
+        assert_eq!(winner, Some(1));
+        assert!(resolved);
+        assert_eq!(frac, 0.8);
+    }
+
+    #[test]
+    fn resolve_tied_umi_ambiguous_flat_prior() {
+        // Both tied contigs have equal weight (no first-pass UMIs on either).
+        // No unique MAP winner → UMI is dropped.
+        let (winner, resolved, frac) = resolve_tied_umi(&tied_ambiguous(2), &[1.0, 1.0]);
+        assert_eq!(winner, None);
+        assert!(!resolved);
+        assert_eq!(frac, 0.5);
+    }
+
+    #[test]
+    fn resolve_tied_umi_ambiguous_three_way() {
+        // Three-way tie: one contig dominates in the prior (weights [5, 1, 1] → winner),
+        // all equal (weights [1, 1, 1] → dropped).
+        let (winner, resolved, frac) = resolve_tied_umi(&tied_ambiguous(3), &[5.0, 1.0, 1.0]);
+        assert_eq!(winner, Some(0));
+        assert!(resolved);
+        assert_eq!(frac, 5.0 / 7.0);
+
+        let (winner, resolved, frac) = resolve_tied_umi(&tied_ambiguous(3), &[1.0, 1.0, 1.0]);
+        assert_eq!(winner, None);
+        assert!(!resolved);
+        assert_eq!(frac, 1.0 / 3.0);
+    }
+
+    #[test]
+    fn resolve_tied_umi_multi_contig_always_dropped() {
+        // TiedMultiContig UMIs are always dropped — split read evidence makes them
+        // unresolvable even when the prior strongly favors one contig.
+        let (winner, resolved, _frac) = resolve_tied_umi(&tied_multi_contig(2), &[5.0, 1.0]);
+        assert_eq!(winner, None);
+        assert!(!resolved);
+    }
 }

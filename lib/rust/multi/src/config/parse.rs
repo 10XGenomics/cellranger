@@ -1,6 +1,5 @@
-#![deny(missing_docs)]
 use super::scsv::{Span, eof, rstrip_space, space0, space1, take_until_eof};
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use nom::IResult;
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till};
@@ -150,7 +149,7 @@ pub(crate) fn parse_prefixed_range(input: Span<'_>) -> Result<Vec<String>> {
             b..=b
         };
         let prefix = &input.fragment()[..m.start()];
-        return Ok(range.map(|n| format!("{prefix}{n}")).collect::<Vec<_>>());
+        return Ok(range.map(|n| format!("{prefix}{n}")).collect());
     }
     Ok(vec![input.to_string()])
 }
@@ -178,14 +177,13 @@ impl WellIndex {
     }
     fn new(col: usize, row: char, plate_layout: &PlateLayout) -> Result<WellIndex> {
         let well_index = WellIndex { col, row };
-        if well_index >= plate_layout.well_min && well_index <= plate_layout.well_max {
-            return Ok(well_index);
-        }
-        anyhow::bail!(
+        ensure!(
+            well_index >= plate_layout.well_min && well_index <= plate_layout.well_max,
             "Invalid well coordinate. Well coordinates must be between {} and {}.",
             plate_layout.well_min,
             plate_layout.well_max
-        )
+        );
+        Ok(well_index)
     }
 }
 impl Display for WellIndex {
@@ -210,9 +208,10 @@ impl PlateLayout {
         /* Expands a range of plate coordinates by traversing columns.
         e.g. Given a range 1B to 3C, return all wells from 1B through 1H (assuming a 96 well plate),
         the entirety of column 2, and 3A through 3C. This logic is consistent with how samples are specified for Scale. */
-        if start_well > end_well {
-            anyhow::bail!("Invalid range. Range start must be less than or equal to range end.")
-        }
+        ensure!(
+            start_well <= end_well,
+            "Invalid range. Range start must be less than or equal to range end."
+        );
         let mut wells: Vec<WellIndex> = Vec::new();
         let mut current_well = Some(start_well);
 
@@ -385,18 +384,12 @@ mod tests {
     fn test_parse_vec() -> Result<()> {
         let s = span("a|b|c");
         let r = parse_vec(s)?;
-        let r = r
-            .iter()
-            .map(nom_locate::LocatedSpan::fragment)
-            .collect::<Vec<_>>();
+        let r: Vec<_> = r.iter().map(nom_locate::LocatedSpan::fragment).collect();
         assert_eq!(r, vec![&"a", &"b", &"c"]);
 
         let s = span("a");
         let r = parse_vec(s)?;
-        let r = r
-            .iter()
-            .map(nom_locate::LocatedSpan::fragment)
-            .collect::<Vec<_>>();
+        let r: Vec<_> = r.iter().map(nom_locate::LocatedSpan::fragment).collect();
         assert_eq!(r, vec![&"a"]);
 
         Ok(())

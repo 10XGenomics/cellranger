@@ -1,7 +1,6 @@
-#!/usr/bin/env python
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
+"""Stage RUN_KMEANS: k-means clustering of the PCA-reduced matrix."""
 
 import numpy as np
 
@@ -30,13 +29,13 @@ stage RUN_KMEANS(
     in  string library,
     in  int    which_pca,
 ) using (
-    mem_gb   = 3,
+    mem_gb   = 2,
     volatile = strict,
 )
 """
 
 
-def split(args):
+def split(args):  # noqa: ANN001, ANN201
     pcas = cr_pca.load_pca_from_h5(args.pca_h5)
     num_barcodes, num_pcs = pcas[0].transformed_pca_matrix.shape
     mem_gib = 1 + round(34 * num_pcs * num_barcodes / 1024**3, 1)
@@ -67,7 +66,7 @@ def split(args):
                 "n_clusters": n_clusters,
                 "__mem_gb": mem_gib,
             }
-            for which_pca, (library_type, pca) in enumerate(zip(library_types, pcas))
+            for which_pca, (library_type, pca) in enumerate(zip(library_types, pcas, strict=False))
             for n_clusters in range(analysis_constants.MIN_N_CLUSTERS, 1 + max_clusters)
             if pca is not None
         ],
@@ -75,7 +74,7 @@ def split(args):
     }
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     np.random.seed(args.random_seed)
 
     pca_mat = cr_pca.load_pca_from_h5(args.pca_h5)[args.which_pca].transformed_pca_matrix
@@ -107,7 +106,7 @@ def main(args, outs):
     cr_clustering.save_clustering_csv(outs.kmeans_csv, clustering_key, kmeans.clusters, barcodes)
 
 
-def join(args, outs, chunk_defs, chunk_outs):
+def join(args, outs, chunk_defs, chunk_outs):  # noqa: ANN001, ANN201, ARG001 FIXME
     chunk_h5s = [chunk_out.kmeans_h5 for chunk_out in chunk_outs]
     chunk_csv_dirs = [chunk_out.kmeans_csv for chunk_out in chunk_outs]
 

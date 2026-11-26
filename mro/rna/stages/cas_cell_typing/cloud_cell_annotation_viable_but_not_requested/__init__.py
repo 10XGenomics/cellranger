@@ -15,15 +15,17 @@ __MRO__ = """
 stage CLOUD_CELL_ANNOTATION_VIABLE_BUT_NOT_REQUESTED(
     in  h5     filtered_matrix,
     in  bool   skip_cell_annotation,
-    in  string tenx_cloud_token_path,
+    in  path   tenx_cloud_token_path,
     out bool   cloud_cell_annotation_viable_but_not_requested,
     out json   metrics,
     src py     "stages/cas_cell_typing/cloud_cell_annotation_viable_but_not_requested",
+) using (
+    mem_gb = 2,
 )
 """
 
 
-def main(args, outs):
+def main(args, outs):  # noqa: ANN001, ANN201
     if not args.filtered_matrix:
         martian.clear(outs)
         return
@@ -35,7 +37,7 @@ def main(args, outs):
     )
     try:
         token_info = cloud_utils.extract_token_info(args.tenx_cloud_token_path)
-    except Exception as token_exc:  # pylint: disable=broad-except
+    except Exception as token_exc:  # noqa: BLE001
         print(token_exc)
         token_info = cloud_utils.TokenInfo(successful=False)
     if (

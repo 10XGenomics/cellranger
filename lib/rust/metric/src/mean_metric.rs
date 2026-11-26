@@ -1,6 +1,5 @@
 //! This module defines the `MeanMetric` struct. This struct
 //! helps accumulate a mean value over observations.
-#![deny(missing_docs)]
 
 use crate::Metric;
 use metric_derive::Metric;
@@ -48,6 +47,16 @@ impl MeanMetric {
     pub fn mean(self) -> f64 {
         self.numerator / (self.denominator as f64)
     }
+
+    /// The sum of the recorded observations.
+    pub fn numerator(self) -> f64 {
+        self.numerator
+    }
+
+    /// The number of recorded observations.
+    pub fn denominator(self) -> usize {
+        self.denominator
+    }
 }
 
 /// Calculate a mean metric from an iterator over integers.
@@ -91,7 +100,6 @@ mod tests {
 
     #[test]
     fn test_from_iter() {
-        #![allow(clippy::from_iter_instead_of_collect)]
         assert_eq!(MeanMetric::from_iter(0..10).mean(), 4.5);
         let xs: Vec<_> = (0..10).collect();
         assert_eq!(MeanMetric::from_iter(&xs).mean(), 4.5);

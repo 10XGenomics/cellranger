@@ -1,20 +1,20 @@
-//! FillClonotypeInfo stage code
-#![expect(missing_docs)]
+//! Martian stage FILL_CLONOTYPE_INFO
 
 use crate::assigner::ProtoBinFile;
 use anyhow::Result;
-use cr_types::clonotype::ClonotypeId;
-use enclone_proto::proto_io::ClonotypeIter;
+use cr_types::ClonotypeId;
+use enclone_proto::ClonotypeIter;
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::json_file::JsonFile;
 use martian_filetypes::{LazyFileTypeIO, LazyWrite};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use vdj_ann::annotate::{ClonotypeInfo, ContigAnnotation, Region};
-use vdj_reference::VdjRegion;
+use vdj_ann::{ClonotypeInfo, ContigAnnotation, Region};
+use vdj_types::VdjRegion;
 
 #[derive(Debug, Clone, Serialize, Deserialize, MartianStruct)]
+#[expect(missing_docs)]
 pub struct FillClonotypeInfoStageInputs {
     pub sample_id: Option<String>,
     pub contig_annotations: JsonFile<Vec<ContigAnnotation>>,
@@ -71,9 +71,10 @@ fn update_region(
     })
 }
 
+/// Martian stage FILL_CLONOTYPE_INFO
 pub struct FillClonotypeInfo;
 
-#[make_mro(mem_gb = 2)]
+#[make_mro(mem_gb = 2, volatile = strict)]
 impl MartianMain for FillClonotypeInfo {
     type StageInputs = FillClonotypeInfoStageInputs;
     type StageOutputs = FillClonotypeInfoStageOutputs;
@@ -81,17 +82,17 @@ impl MartianMain for FillClonotypeInfo {
         let all_contig_ann_json_file = rover.make_path("all_contig_annotations.json");
 
         // Denovo
-        if args.enclone_output.is_none() {
+        let Some(enclone_output) = args.enclone_output else {
             std::fs::copy(&args.contig_annotations, &all_contig_ann_json_file)?;
             return Ok(FillClonotypeInfoStageOutputs {
                 all_contig_annotations_json: all_contig_ann_json_file,
             });
-        }
+        };
 
         let mut cell_barcodes = HashSet::new();
         // Create a map from contig ids to FieldsToFill.
         let mut contig_fields = HashMap::<String, FieldsToFill>::new();
-        for (i, cl) in ClonotypeIter::from_file(args.enclone_output.unwrap())?.enumerate() {
+        for (i, cl) in ClonotypeIter::from_file(&enclone_output)?.enumerate() {
             for (j, ex_cl) in cl.exact_clonotypes.into_iter().enumerate() {
                 cell_barcodes.extend(ex_cl.cell_barcodes);
                 for chain_info in ex_cl.chains {

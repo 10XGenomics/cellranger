@@ -1,22 +1,17 @@
-//!
 //! A thin wrapper around orbit used for chemistry detection to distinguish between 3' and 5'
-//!
-#![deny(missing_docs)]
 
 use super::chemistry_filter::{ChemistryFilter, DetectChemistryUnit};
 use super::errors::DetectChemistryErrors;
 use crate::detect_chemistry::chemistry_filter::DetectChemistryCandidates;
 use anyhow::Result;
-use barcode::whitelist::ReqStrand;
-use cr_types::AlignerParam;
-use cr_types::chemistry::ChemistryName;
-use fastq_set::WhichEnd;
-use fastq_set::read_pair::{ReadPair, ReadPart, WhichRead};
+use barcode::ReqStrand;
+use cr_types::{AlignerParam, ChemistryName};
+use fastq_set::{ReadPair, ReadPart, WhichEnd, WhichRead};
 use metric::{TxHashSet, set};
 use orbit::{StarAligner, StarReference, StarSettings};
 use std::fmt;
 use std::path::Path;
-use tx_annotation::transcript::{AnnotationParams, TranscriptAnnotator};
+use tx_annotation::{AnnotationParams, TranscriptAnnotator};
 
 #[derive(Debug, Default)]
 pub(crate) struct MappingStats {
@@ -155,9 +150,6 @@ impl ReadMappingFilter {
             );
             mapping_stats.total_reads += 1;
 
-            #[allow(clippy::absurd_extreme_comparisons)]
-            // Allow the lint so that the logic remains the same if HIGH_CONF_MAPQ
-            // is changed from 255
             if let Some(rec) = read_recs
                 .into_iter()
                 .find(|rec| rec.mapq() >= self.annotator.params.aligner.high_conf_mapq())

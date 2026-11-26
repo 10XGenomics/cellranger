@@ -1,5 +1,4 @@
 //! Martian stage WRITE_GENE_INDEX
-#![deny(missing_docs)]
 
 use anyhow::Result;
 use martian::prelude::*;
@@ -32,7 +31,7 @@ impl MartianMain for WriteGeneIndex {
         };
 
         let gene_index: JsonFile<()> = rover.make_path("gene_index");
-        transcriptome::python_gene_index::write_gene_index(reference_path, &gene_index)?;
+        transcriptome::write_gene_index(reference_path, &gene_index)?;
         Ok(StageOutputs {
             gene_index: Some(gene_index),
         })

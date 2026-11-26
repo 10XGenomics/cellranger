@@ -1,12 +1,9 @@
-#![deny(missing_docs)]
-use cr_types::rna_read::RnaRead;
+use cr_types::RnaRead;
 use fastq_set::WhichEnd::{FivePrime, ThreePrime};
-use fastq_set::adapter_trimmer::{Adapter, AdapterLoc, ReadAdapterCatalog};
-use fastq_set::adapters::{
-    ILLUMINA_P5_RC, ILLUMINA_P7_RC, ILLUMINA_R1_RC, ILLUMINA_R2_RC, POLY_A, POLY_T, RT_PRIMER,
-    RT_PRIMER_RC, SPACER, SPACER_RC,
+use fastq_set::{
+    Adapter, AdapterLoc, ILLUMINA_P5_RC, ILLUMINA_P7_RC, ILLUMINA_R1_RC, ILLUMINA_R2_RC, POLY_A,
+    POLY_T, RT_PRIMER, RT_PRIMER_RC, ReadAdapterCatalog, SPACER, SPACER_RC, WhichRead,
 };
-use fastq_set::read_pair::WhichRead;
 use metric::{PercentMetric, TxHashMap};
 
 pub(super) fn get_vdj_adapters() -> TxHashMap<WhichRead, Vec<Adapter>> {

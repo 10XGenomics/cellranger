@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-#
 # Copyright (c) 2022 10X Genomics, Inc. All rights reserved.
 #
 
@@ -25,11 +23,11 @@ VERSION_KEY = "version"
 VERSION = 2
 
 
-def format_library_type(library_type: str | None):
+def format_library_type(library_type: str | None):  # noqa: ANN201
     return library_type.lower().replace(" ", "_") if library_type else ""
 
 
-def get_library_type(assay):
+def get_library_type(assay):  # noqa: ANN001, ANN201
     """Get library type based on the assay type."""
     if assay == "atac":
         library_type = ATACSEQ_LIBRARY_TYPE
@@ -42,7 +40,14 @@ def get_library_type(assay):
     return library_type
 
 
-def __encode_h5_arr(f: tables.File, arr, field: str, group: str, key: str, subgroup: tables.Group):
+def __encode_h5_arr(  # noqa: ANN202
+    f: tables.File,
+    arr,  # noqa: ANN001
+    field: str,
+    group: str,
+    key: str,
+    subgroup: tables.Group,
+):
     # XML encode strings so we can store them as HDF5 ASCII
     if isinstance(arr, str):
         arr = np.bytes_(arr.encode("ascii", "xmlcharrefreplace"))
@@ -50,7 +55,7 @@ def __encode_h5_arr(f: tables.File, arr, field: str, group: str, key: str, subgr
         arr = np.bytes_(arr)
 
     if not hasattr(arr, "dtype"):
-        raise ValueError(f"{group}/{key} must be a numpy array or scalar")
+        raise ValueError(f"{group}/{key} must be a numpy array or scalar")  # noqa: TRY003
 
     atom = tables.Atom.from_dtype(arr.dtype)
     if len(arr.shape) > 0:
@@ -63,12 +68,12 @@ def __encode_h5_arr(f: tables.File, arr, field: str, group: str, key: str, subgr
         f.create_array(subgroup, field, arr)
 
 
-def save_h5(f: tables.File, group: str, key: str, namedtuple: NamedTuple):
+def save_h5(f: tables.File, group: str, key: str, namedtuple: NamedTuple):  # noqa: ANN201
     """Save a namedtuple to an h5 file under a group and subgroup."""
     if VERSION_KEY in f.root:
         version = int(getattr(f.root, VERSION_KEY))
         if version != VERSION:
-            raise ValueError(
+            raise ValueError(  # noqa: TRY003
                 f"Attempted to write analysis HDF5 version {VERSION} data to a version {version} file"
             )
     else:
@@ -79,7 +84,7 @@ def save_h5(f: tables.File, group: str, key: str, namedtuple: NamedTuple):
         __encode_h5_arr(f, getattr(namedtuple, field), field, group, key, subgroup)
 
 
-def _string_or_num(value: str | bytes | int | float):
+def _string_or_num(value: str | bytes | float):  # noqa: ANN202
     if isinstance(value, str):
         return value
     elif isinstance(value, bytes):
@@ -88,7 +93,7 @@ def _string_or_num(value: str | bytes | int | float):
 
 
 def _string_or_num_list(
-    value: str | bytes | int | float | Iterable[str | bytes | int | float],
+    value: str | bytes | float | Iterable[str | bytes | int | float],
 ) -> list[str | int | float]:
     """Convert a string or collection into a list of str or numbers.
 
@@ -110,7 +115,7 @@ def _string_or_num_list(
     return [_string_or_num(value)]
 
 
-def save_matrix_csv(
+def save_matrix_csv(  # noqa: ANN201
     filename: str | bytes,
     arr: Iterable[str | bytes | int | float | Iterable[str | bytes | int | float]],
     header: Iterable[str],
@@ -128,20 +133,24 @@ def save_matrix_csv(
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(header)
         # Iterate over the given arr, default iteration is by-row
-        for row_vec, prefix in zip(arr, prefixes):
+        for row_vec, prefix in zip(arr, prefixes, strict=False):
             row = _string_or_num_list(prefix)
             row.extend(_string_or_num_list(row_vec))
             writer.writerow(row)
 
 
-def __get_table_node(group: tables.Group, field: str):
+def __get_table_node(group: tables.Group, field: str):  # noqa: ANN202
     try:
         field_value = getattr(group, field).read()
         if field_value.shape == ():
             return field_value.item()
-        return field_value
+        return field_value  # noqa: TRY300
     except tables.NoSuchNodeError:
-        return getattr(group._v_attrs, field, None)  # pylint: disable=protected-access
+        return getattr(
+            group._v_attrs,  # noqa: SLF001, pylint: disable=protected-access
+            field,
+            None,
+        )
 
 
 def load_h5_namedtuple[T: NamedTuple](group: tables.Group, namedtuple: type[T]) -> T:
@@ -149,9 +158,9 @@ def load_h5_namedtuple[T: NamedTuple](group: tables.Group, namedtuple: type[T]) 
     return namedtuple._make([__get_table_node(group, field) for field in namedtuple._fields])
 
 
-def load_h5_iter[
-    T: NamedTuple
-](group: tables.Group, namedtuple: type[T]) -> Generator[tuple[str, T], None, None]:
+def load_h5_iter[T: NamedTuple](
+    group: tables.Group, namedtuple: type[T]
+) -> Generator[tuple[str, T], None, None]:
     """Iterate through the subgroups of a group, converting each to the given type.
 
     Args:
@@ -162,29 +171,30 @@ def load_h5_iter[
         Generator[Tuple[str, T1], None, None]: _description_
     """
     for subgroup in group:
-        yield subgroup._v_name[1:], load_h5_namedtuple(  # pylint: disable=protected-access
-            subgroup, namedtuple
+        yield (
+            subgroup._v_name[1:],  # noqa: SLF001, pylint: disable=protected-access
+            load_h5_namedtuple(subgroup, namedtuple),
         )
 
 
-def h5_path(base_path):
+def h5_path(base_path):  # noqa: ANN001, ANN201
     return os.path.join(base_path, "analysis.h5")
 
 
-def _combine_h5_group(fins: Iterable[tables.File], fout: tables.File, group: str):
+def _combine_h5_group(fins: Iterable[tables.File], fout: tables.File, group: str):  # noqa: ANN202
     group_out = fout.create_group(fout.root, group)
     for fin in fins:
         # Skip non-existent input groups
         if group not in fin.root:
             continue
 
-        group_in = fin.root._v_groups[group]  # pylint: disable=protected-access
+        group_in = fin.root._v_groups[group]  # noqa: SLF001, pylint: disable=protected-access
 
         # NOTE - this throws an exception if a child group already exists
         fin.copy_children(group_in, group_out, recursive=True)
 
 
-def combine_h5_files(in_files: Iterable[str], out_file: str, groups: Iterable[str]):
+def combine_h5_files(in_files: Iterable[str], out_file: str, groups: Iterable[str]):  # noqa: ANN201
     """Merge a set of groups from a set of h5 files.
 
     Args:
@@ -206,9 +216,9 @@ def open_h5_for_writing(filename: str) -> tables.File:
     return tables.open_file(filename, "w", filters=filters)
 
 
-def save_dimension_reduction_h5[
-    T: NamedTuple
-](data_map: Mapping[int, T], fname: str, group_name: str, library_type: str | None = None):
+def save_dimension_reduction_h5[T: NamedTuple](  # noqa: ANN201
+    data_map: Mapping[int, T], fname: str, group_name: str, library_type: str | None = None
+):
     """Save dimensionality reduction into HDF5."""
     filters = tables.Filters(complevel=h5_constants.H5_COMPRESSION_LEVEL)
     with tables.open_file(fname, "w", filters=filters) as f:
@@ -228,17 +238,19 @@ def load_dimension_reduction_from_h5(
 
 
 @overload
-def load_dimension_reduction_from_h5[
-    T: NamedTuple
-](filename: str, group_name: str, ntuple: type[T]) -> T: ...
+def load_dimension_reduction_from_h5[T: NamedTuple](
+    filename: str, group_name: str, ntuple: type[T]
+) -> T: ...
 
 
-def load_dimension_reduction_from_h5[
-    T: NamedTuple
-](filename: str, group_name: str, ntuple: type[T]):
+def load_dimension_reduction_from_h5[T: NamedTuple](
+    filename: str, group_name: str, ntuple: type[T]
+):
     """Iterate over the output of dim reduction and return a list of all projections if PCA."""
     with tables.open_file(filename, "r") as f:
-        group: tables.Group = f.root._v_groups[group_name]  # pylint: disable=protected-access
+        group: tables.Group = f.root._v_groups[  # noqa: SLF001, pylint: disable=protected-access
+            group_name
+        ]
         if ntuple != PCA:  # "lsa", "plsa", etc
             # Just take the first object, assuming we never have multiple
             for _, pca in load_h5_iter(group, ntuple):
@@ -264,5 +276,7 @@ def load_dimension_reduction_from_h5[
         elif atac_pca:
             pca_components = [atac_pca]
         else:
-            raise ValueError("Expected at least one of gene_expression, antibody_capture, or peaks")
+            raise ValueError(  # noqa: TRY003
+                "Expected at least one of gene_expression, antibody_capture, or peaks"
+            )
         return pca_components

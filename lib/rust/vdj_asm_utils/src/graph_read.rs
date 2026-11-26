@@ -1,4 +1,3 @@
-#![expect(missing_docs)]
 use crate::constants::{ReadType, UmiType};
 use crate::sw;
 #[cfg(test)]
@@ -18,17 +17,25 @@ macro_rules! flag {
     };
 }
 
+/// A read, as represented in the VDJ assembly graph
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Read {
+    /// The read name
     pub name: String,
+    /// The read sequence
     pub seq: DnaString,
+    /// The read quality scores
     pub quals: Vec<u8>,
+    /// A numeric ID for the read
     pub id: ReadType,
+    /// The UMI this read is assigned to
     pub umi: UmiType,
+    /// SAM-style flags for this read
     pub flags: u16,
 }
 
 impl Read {
+    /// Create a new `Read`
     pub fn new(id: ReadType, umi: UmiType, name: String, seq: DnaString, quals: Vec<u8>) -> Read {
         Read {
             name,
@@ -76,8 +83,8 @@ impl Read {
     #[cfg(test)]
     fn to_bam_record(
         &self,
-        alignment: &Option<sw::AlignmentPacket>,
-        mate_alignment: &Option<sw::AlignmentPacket>,
+        alignment: Option<&sw::AlignmentPacket>,
+        mate_alignment: Option<&sw::AlignmentPacket>,
     ) -> bam::record::Record {
         bam_utils::read_to_bam_record(self, alignment, mate_alignment)
     }
@@ -189,8 +196,8 @@ mod tests {
 
             {
                 // Test 1: both reads mapped
-                let new_rec1 = read1.to_bam_record(&al_pack1, &al_pack2);
-                let new_rec2 = read2.to_bam_record(&al_pack2, &al_pack1);
+                let new_rec1 = read1.to_bam_record(al_pack1.as_ref(), al_pack2.as_ref());
+                let new_rec2 = read2.to_bam_record(al_pack2.as_ref(), al_pack1.as_ref());
                 assert_eq!(new_rec1.insert_size(), 250);
                 assert_eq!(new_rec2.insert_size(), -250);
                 assert!(!new_rec1.is_unmapped());
@@ -227,7 +234,7 @@ mod tests {
 
             {
                 // Test 2: First read mapped, second unmapped. Make sure tids are set correctly.
-                let new_rec1 = read1.to_bam_record(&al_pack1, &None);
+                let new_rec1 = read1.to_bam_record(al_pack1.as_ref(), None);
                 assert!(!new_rec1.is_unmapped());
                 assert!(new_rec1.is_mate_unmapped());
                 assert_eq!(new_rec1.insert_size(), 0);
@@ -242,7 +249,7 @@ mod tests {
 
             {
                 // Test 3: First read unmapped, second mapped. Make sure tids are set correctly.
-                let new_rec1 = read1.to_bam_record(&None, &al_pack2);
+                let new_rec1 = read1.to_bam_record(None, al_pack2.as_ref());
                 assert!(new_rec1.is_unmapped());
                 assert!(!new_rec1.is_mate_unmapped());
                 // unmapped mate should have the coordinates of the mapped one
@@ -252,20 +259,20 @@ mod tests {
                 assert_eq!(new_rec1.qname(), rec1.qname());
                 assert_eq!(new_rec1.qual(), rec1.qual());
 
-                let new_rec2 = read2.to_bam_record(&None, &al_pack2);
+                let new_rec2 = read2.to_bam_record(None, al_pack2.as_ref());
                 assert_eq!(new_rec2.seq().as_bytes(), rec2.seq().as_bytes());
             }
 
             {
                 // Test 4: Both reads unmapped. Make sure tids and flags are set correctly.
                 // Make sure insert size is set to 0.
-                let new_rec1 = read1.to_bam_record(&None, &None);
+                let new_rec1 = read1.to_bam_record(None, None);
                 assert!(new_rec1.is_unmapped());
                 assert!(new_rec1.is_mate_unmapped());
                 assert_eq!(new_rec1.tid(), -1);
                 assert_eq!(new_rec1.mtid(), -1);
 
-                let new_rec2 = read2.to_bam_record(&None, &None);
+                let new_rec2 = read2.to_bam_record(None, None);
                 assert_eq!(new_rec2.seq().as_bytes(), rec2.seq().as_bytes());
 
                 assert_eq!(new_rec1.insert_size(), 0);
@@ -321,8 +328,8 @@ mod tests {
                 };
                 let al_pack2 = Some(sw::AlignmentPacket::new(0, al2));
 
-                let new_rec1 = read1.to_bam_record(&al_pack1, &al_pack2);
-                let new_rec2 = read2.to_bam_record(&al_pack2, &al_pack1);
+                let new_rec1 = read1.to_bam_record(al_pack1.as_ref(), al_pack2.as_ref());
+                let new_rec2 = read2.to_bam_record(al_pack2.as_ref(), al_pack1.as_ref());
                 assert_eq!(new_rec1.insert_size(), 200);
                 assert_eq!(new_rec2.insert_size(), -200);
 
@@ -347,8 +354,8 @@ mod tests {
                 };
                 let al_pack2 = Some(sw::AlignmentPacket::new(0, al2));
 
-                let new_rec1 = read1.to_bam_record(&al_pack1, &al_pack2);
-                let new_rec2 = read2.to_bam_record(&al_pack2, &al_pack1);
+                let new_rec1 = read1.to_bam_record(al_pack1.as_ref(), al_pack2.as_ref());
+                let new_rec2 = read2.to_bam_record(al_pack2.as_ref(), al_pack1.as_ref());
                 assert_eq!(new_rec1.insert_size(), 110);
                 assert_eq!(new_rec2.insert_size(), -110);
 
@@ -373,8 +380,8 @@ mod tests {
                 };
                 let al_pack2 = Some(sw::AlignmentPacket::new(0, al2));
 
-                let new_rec1 = read1.to_bam_record(&al_pack1, &al_pack2);
-                let new_rec2 = read2.to_bam_record(&al_pack2, &al_pack1);
+                let new_rec1 = read1.to_bam_record(al_pack1.as_ref(), al_pack2.as_ref());
+                let new_rec2 = read2.to_bam_record(al_pack2.as_ref(), al_pack1.as_ref());
                 assert_eq!(new_rec1.insert_size(), 102);
                 assert_eq!(new_rec2.insert_size(), 102); // Is that the right behavior??
             }

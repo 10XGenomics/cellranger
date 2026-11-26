@@ -1,14 +1,12 @@
 //! Flag defective reference sequences.
 // Copyright (c) 2021 10x Genomics, Inc. All rights reserved.
-#![deny(missing_docs)]
 
 use crate::core::defs::EncloneControl;
 use amino::nucleotide_to_aminoacid_sequence;
 use itertools::Itertools;
 use log::debug;
 use string_utils::TextUtils;
-use vdj_ann::refx::RefData;
-use vdj_ann::vdj_features::{cdr2_start, cdr3_score, fr3_start, score_fwr3, score4};
+use vdj_ann::{RefData, cdr2_start, cdr3_score, fr3_start, score_fwr3, score4};
 use vector_utils::unique_sort;
 
 pub(crate) fn flag_defective(ctl: &EncloneControl, refdata: &RefData, broken: &mut Vec<bool>) {
@@ -24,7 +22,7 @@ pub(crate) fn flag_defective(ctl: &EncloneControl, refdata: &RefData, broken: &m
     let mut rlast = 0;
     let mut ilast = 0;
     for line in F.lines() {
-        let fields = line.split(',').collect::<Vec<&str>>();
+        let fields: Vec<&str> = line.split(',').collect();
         let r = fields[0].force_usize();
         let i = fields[1].force_usize();
         let count = fields[3].force_usize() as u32;
@@ -57,20 +55,19 @@ pub(crate) fn flag_defective(ctl: &EncloneControl, refdata: &RefData, broken: &m
     {
         // Determine chain type and exclude those other than IGH, IGK, IGL, TRA and TRB.
 
-        let chain_type;
-        if rtype == 0 {
-            chain_type = "IGH";
+        let chain_type = if rtype == 0 {
+            "IGH"
         } else if rtype == 1 {
-            chain_type = "IGK";
+            "IGK"
         } else if rtype == 2 {
-            chain_type = "IGL";
+            "IGL"
         } else if rtype == 3 {
-            chain_type = "TRA";
+            "TRA"
         } else if rtype == 4 {
-            chain_type = "TRB";
+            "TRB"
         } else {
             continue;
-        }
+        };
 
         // Look for problems.
 
@@ -213,19 +210,18 @@ pub(crate) fn flag_defective(ctl: &EncloneControl, refdata: &RefData, broken: &m
                 }
             }
             if reasons.is_empty() {
-                let r;
-                if chain_type == "IGH" {
-                    r = 0;
+                let r = if chain_type == "IGH" {
+                    0
                 } else if chain_type == "IGK" {
-                    r = 1;
+                    1
                 } else if chain_type == "IGL" {
-                    r = 2;
+                    2
                 } else if chain_type == "TRA" {
-                    r = 3;
+                    3
                 } else {
                     assert_eq!(chain_type, "TRB");
-                    r = 4;
-                }
+                    4
+                };
                 let score = score_fwr3(&aa, r, &freqs);
                 if score < 8.0 && score4(&aa, r) < 5 {
                     reasons.push("appears to be frameshifted or truncated");

@@ -22,8 +22,17 @@ workspace = true
 [dependencies.digest-io]
 workspace = true
 
+[dependencies.fastq]
+workspace = true
+
 [dependencies.fastq_set]
 path = '../fastq_set'
+
+[dependencies.indexmap]
+workspace = true
+
+[dependencies.io]
+path = '../io'
 
 [dependencies.itertools]
 workspace = true
@@ -87,6 +96,14 @@ path = '../transcriptome'
 
 [dependencies.umi]
 path = '../umi'
+
+[dependencies.universal_io]
+path = '../universal_io'
+
+[features]
+default = ['tenx_source_available']
+tenx_internal = []
+tenx_source_available = []
 
 [lib]
 test = false

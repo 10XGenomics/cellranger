@@ -5,7 +5,9 @@
 @include "sc_multi_core.mro"
 @include "sc_multi_cs.mro"
 @include "_cell_annotation_common_stages.mro"
+@include "_common_stages.mro"
 @include "_cr_lib_stages.mro"
+@include "_sc_multi_defs.mro"
 @include "_sc_rna_counter_stages.mro"
 
 pipeline _STRUCTIFY(
@@ -44,7 +46,7 @@ stage CELLRANGER_PREFLIGHT(
     in  string           targeting_method,
     src py               "stages/common/cellranger_preflight",
 ) using (
-    mem_gb   = 8,
+    mem_gb   = 5,
     volatile = strict,
 )
 
@@ -68,7 +70,6 @@ pipeline SC_RNA_COUNTER_CS(
     in  int            r2_length,
     in  string         targeting_method,
     in  string         aligner,
-    in  string         minimap_preset,
     in  int            trim_polya_min_score,
     in  int            trim_tso_min_score,
     in  csv            feature_reference,
@@ -77,7 +78,7 @@ pipeline SC_RNA_COUNTER_CS(
     in  int            max_mito_percent,
     in  bool           disable_ab_aggregate_detection,
     in  int            min_crispr_umi_threshold,
-    in  string         tenx_cloud_token_path,
+    in  path           tenx_cloud_token_path,
     in  string         cell_annotation_model           "The model used for Cell Annotation Service.  If null, use the default model.",
     in  bool           skip_cell_annotation            "An override to skip cell annotation.",
     out html           web_summary                     "Run summary HTML",
@@ -164,10 +165,6 @@ pipeline SC_RNA_COUNTER_CS(
         target_set     = self.target_set,
     )
 
-    call WRITE_GENE_INDEX(
-        reference_path = self.reference_path,
-    )
-
     call COPY_CHEMISTRY_SPEC(
         sample_defs          = self.sample_def,
         chemistry_spec       = self.chemistry,
@@ -181,7 +178,8 @@ pipeline SC_RNA_COUNTER_CS(
             sample_id:        self.sample_id,
         },
         count_input  = {
-            aligner:                     self.aligner,
+            # Align-first is not supported for standalone count; always sort-first.
+            align_first:                 false,
             cell_annotation_model:       self.cell_annotation_model,
             check_library_compatibility: self.check_library_compatibility,
             chemistry_specs:             COPY_CHEMISTRY_SPEC.chemistry_specs,
@@ -194,16 +192,16 @@ pipeline SC_RNA_COUNTER_CS(
                 non_singlet_barcodes: null,
                 sample_barcodes:      null,
             },
-            gene_index:                  WRITE_GENE_INDEX.gene_index,
+            gene_index:                  null,
             global_minimum_umis:         self.global_minimum_umis,
             include_introns:             self.include_introns,
             is_not_multiplexed:          true,
             max_mito_percent:            self.max_mito_percent,
             min_assignment_confidence:   null,
+            # DEFAULT_MIN_CRISPR_READS_PER_UMI
+            min_crispr_reads_per_umi:    0,
             min_crispr_umi_threshold:    self.min_crispr_umi_threshold,
-            minimap_preset:              self.minimap_preset,
             no_bam:                      self.no_bam,
-            no_minimap:                  true,
             no_secondary_analysis:       self.no_secondary_analysis,
             r1_length:                   self.r1_length,
             r2_length:                   self.r2_length,
@@ -249,9 +247,32 @@ pipeline SC_RNA_COUNTER_CS(
         disabled = _STRUCTIFY.config.disable_count,
     )
 
+    # SC_MULTI_CORE takes the feature and cell annotation flags in
+    # static_config; here they are derived from the libraries at runtime.
+    call DISABLE_FEATURE_STAGES as DISABLE_COUNT_FEATURE_STAGES(
+        sample_def            = FULL_COUNT_INPUTS.sample_def,
+        disable_multi         = true,
+        disable_count         = false,
+        is_pd                 = false,
+        in_disable_targeted   = null,
+        no_secondary_analysis = FULL_COUNT_INPUTS.no_secondary_analysis,
+        static_config         = null,
+    )
+
+    call DISABLE_MULTI_CORE_STAGES as DISABLE_COUNT_CORE_STAGES(
+        is_pd                 = false,
+        disable_gex           = DISABLE_COUNT_FEATURE_STAGES.disable_gex,
+        disable_multi_count   = true,
+        disable_count         = false,
+        no_secondary_analysis = FULL_COUNT_INPUTS.no_secondary_analysis,
+        skip_cell_annotation  = FULL_COUNT_INPUTS.skip_cell_annotation,
+        static_config         = null,
+    )
+
     call SC_MULTI_CORE(
         common_input              = _STRUCTIFY.common_input,
         count_input               = FULL_COUNT_INPUTS,
+        aligner                   = self.aligner,
         count_cell_calling_config = {
             cell_barcodes:                        null,
             disable_ab_aggregate_detection:       self.disable_ab_aggregate_detection,
@@ -282,6 +303,23 @@ pipeline SC_RNA_COUNTER_CS(
         vdj_inputs                = [],
         vdj_gen_inputs            = null,
         basic_config              = _STRUCTIFY.config,
+        static_config             = {
+            disable_antibody:                          DISABLE_COUNT_FEATURE_STAGES.disable_antibody,
+            disable_antigen:                           DISABLE_COUNT_FEATURE_STAGES.disable_antigen,
+            disable_cell_annotation:                   FULL_COUNT_INPUTS.skip_cell_annotation,
+            disable_count:                             false,
+            disable_crispr_secondary_analysis:         DISABLE_COUNT_FEATURE_STAGES.disable_crispr_secondary_analysis,
+            disable_library_cas:                       DISABLE_COUNT_CORE_STAGES.disable_library_cas_celltyping,
+            disable_library_count_analyzer:            false,
+            disable_library_crispr_secondary_analysis: DISABLE_COUNT_FEATURE_STAGES.disable_library_crispr_secondary_analysis,
+            disable_multiplexing:                      DISABLE_COUNT_FEATURE_STAGES.disable_multiplexing,
+            disable_rtl:                               true,
+            disable_vdj:                               true,
+            disable_vdj_b:                             true,
+            disable_vdj_t:                             true,
+            disable_vdj_t_gd:                          true,
+            not_multiplexed:                           FULL_COUNT_INPUTS.is_not_multiplexed,
+        },
         multi_config              = null,
         is_pd                     = false,
         count_allowed_chems       = FULL_COUNT_INPUTS.count_allowed_chems,

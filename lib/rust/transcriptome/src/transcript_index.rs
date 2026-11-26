@@ -1,4 +1,3 @@
-#![expect(missing_docs)]
 use crate::transcriptome::Transcriptome;
 use anyhow::Result;
 use martian_filetypes::LazyFileTypeIO;
@@ -6,21 +5,28 @@ use martian_filetypes::tabular_file::TsvFile;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Index mapping transcript IDs to genes and lengths.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranscriptIndex {
+    /// Map from transcript ID to gene.
     pub transcript_genes: HashMap<String, Gene>,
+    /// Map from transcript ID to length.
     pub transcript_lengths: HashMap<String, i64>,
 }
 
+/// A gene with ID and name.
 #[derive(Hash, Eq, PartialEq, Debug, Clone, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct Gene {
+    /// The gene ID.
     pub id: String,
+    /// The gene name.
     pub name: String,
 }
 
 // A summary representation of the Gene/Transcript table. Used in previous versions of CR.
 // retained here for testing purposes
 impl TranscriptIndex {
+    /// Create a new TranscriptIndex from a tab file.
     pub fn new(tab_file: &TsvFile<GeneTranscriptRow>) -> Result<TranscriptIndex> {
         let mut transcript_lengths = HashMap::new();
         let mut transcript_genes = HashMap::new();
@@ -42,16 +48,19 @@ impl TranscriptIndex {
         })
     }
 
+    /// Get the gene corresponding to a transcript.
     pub fn get_gene_from_transcript(&self, tx: &str) -> &Gene {
         self.transcript_genes
             .get(tx)
             .unwrap_or_else(|| panic!("Error: No corresponding gene for transcript: {tx}"))
     }
 
+    /// Get the length of a transcript.
     pub fn get_transcript_length(&self, tx: &str) -> i64 {
         self.transcript_lengths[tx]
     }
 
+    /// Create a TranscriptIndex from a Transcriptome.
     pub fn from_transcriptome(txome: &Transcriptome) -> TranscriptIndex {
         let mut transcript_lengths = HashMap::new();
         let mut transcript_genes = HashMap::new();

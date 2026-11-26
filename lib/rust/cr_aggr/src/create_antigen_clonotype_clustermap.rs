@@ -1,9 +1,8 @@
-//! CreateClonotypeClustermap stage code
-#![expect(missing_docs)]
+//! Martian stage CREATE_CLONOTYPE_CLUSTERMAP
 
 use anyhow::Result;
 use cr_websummary::ChartWithHelp;
-use cr_websummary::multi::antigen::{AntigenSpecificityRow, clonotype_specificity_heatmap};
+use cr_websummary::antigen::{AntigenSpecificityRow, clonotype_specificity_heatmap};
 use martian::prelude::*;
 use martian_derive::{MartianStruct, make_mro};
 use martian_filetypes::FileTypeWrite;
@@ -21,10 +20,10 @@ pub struct CreateClonotypeClustermapOutputs {
     antigen_clonotype_clustermap: Option<JsonFile<ChartWithHelp>>,
 }
 
-// This is our stage struct
+/// Martian stage CREATE_CLONOTYPE_CLUSTERMAP
 pub struct CreateClonotypeClustermap;
 
-#[make_mro(stage_name = CREATE_CLONOTYPE_CLUSTERMAP)]
+#[make_mro(stage_name = CREATE_CLONOTYPE_CLUSTERMAP, volatile = strict)]
 impl MartianMain for CreateClonotypeClustermap {
     type StageInputs = CreateClonotypeClustermapInputs;
     type StageOutputs = CreateClonotypeClustermapOutputs;

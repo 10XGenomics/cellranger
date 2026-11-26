@@ -9,6 +9,10 @@ int cpu_supports_popcnt() {
   return __builtin_cpu_supports("popcnt");
 }
 
-int cpu_supports_avx() {
-  return __builtin_cpu_supports("avx");
+int cpu_supports_avx2() {
+  return __builtin_cpu_supports("avx2");
+}
+
+int cpu_supports_avx512f() {
+  return __builtin_cpu_supports("avx512f");
 }

@@ -1,7 +1,6 @@
 //! This module defines the `CountMetric` struct. As the name implies, this struct
 //! is geared toward tracking counts, typically read counts. Internally it is
 //! represented using an `i64` variable.
-#![deny(missing_docs)]
 
 use crate::{JsonReport, JsonReporter, Metric};
 use serde::{Deserialize, Serialize};

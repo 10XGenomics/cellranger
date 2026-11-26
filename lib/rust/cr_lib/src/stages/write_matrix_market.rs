@@ -1,15 +1,12 @@
 //! Martian stage WRITE_MATRIX_MARKET.
-#![deny(missing_docs)]
 
 use crate::env;
-use crate::utils::estimate_mem::barcode_mem_gib;
+use crate::utils::barcode_mem_gib;
 use anyhow::Result;
 use barcode::Barcode;
-use cr_types::barcode_index::BarcodeIndex;
-use cr_types::reference::feature_reference::{FeatureReference, FeatureType};
-use cr_types::types::FeatureBarcodeCount;
 use cr_types::{
-    BarcodeIndexOutput, BarcodeThenFeatureOrder, CountShardFile, FeatureReferenceFormat,
+    BarcodeIndex, BarcodeIndexOutput, BarcodeThenFeatureOrder, CountShardFile, FeatureBarcodeCount,
+    FeatureReference, FeatureReferenceFormat, FeatureType,
 };
 use martian::{MartianFileType, MartianRover, MartianStage, MartianVoid, Resource, StageDef};
 use martian_derive::{MartianStruct, make_mro};

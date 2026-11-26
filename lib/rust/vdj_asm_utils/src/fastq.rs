@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use itertools::Itertools;
 use std::collections::HashMap;
 

@@ -12,6 +12,8 @@ stage BUILD_AGGR_WEB_SUMMARY(
     in  json diversity_chart,
     out json web_summary_data,
     src py   "stages/vdj/build_aggr_web_summary",
+) using (
+    volatile = strict,
 )
 
 stage BUILD_ANTIGEN_AGGR_WEB_SUMMARY(
@@ -20,12 +22,16 @@ stage BUILD_ANTIGEN_AGGR_WEB_SUMMARY(
     in  json clonotype_clustermap_json,
     out json antigen_tab,
     src py   "stages/aggregator/build_antigen_aggr_web_summary",
+) using (
+    volatile = strict,
 )
 
 stage CALCULATE_CLONOTYPE_DIVERSITY(
     in  json per_origin_clonotype_hist,
     out json plotly_diversity_chart,
     src py   "stages/vdj/clonotype_diversity",
+) using (
+    volatile = strict,
 )
 
 pipeline ANTIGEN_AGGR(
